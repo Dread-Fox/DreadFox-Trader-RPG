@@ -1,0 +1,8 @@
+{
+  "account_number": "from local.json",
+  "live": true,
+  "allowlist": [],
+  "max_dollars_per_order": 400,
+  "max_open_positions": 1,
+  "sell_scope": "any"
+}

@@ -1,0 +1,6 @@
+{
+  "trading_account": "YOUR_ROBINHOOD_ACCOUNT_NUMBER",
+  "mcp_account": "YOUR_MCP_ACCOUNT_NUMBER",
+  "ntfy_topic": "dreadfox-<random>",
+  "ntfy_reply_topic": "dreadfox-<random>-reply"
+}

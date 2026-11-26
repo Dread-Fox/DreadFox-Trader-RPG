@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Dread Fox: sprite preview</title>
+<style>
+  body { background:#0d0a12; color:#e8d9b0; font-family: ui-monospace, monospace; margin:24px; }
+  h1 { color:#d9a441; letter-spacing:2px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(240px,1fr)); gap:18px; }
+  .card { background:#17121f; border:1px solid #3a2a3f; border-radius:8px; padding:12px; text-align:center; }
+  .card img { width:220px; image-rendering:pixelated; }
+  .card b { display:block; color:#d9a441; margin-top:6px; }
+  .card small { color:#a08f9f; }
+  .portraits img { width:180px; }
+  .bar { display:flex; height:16px; width:400px; border:2px solid #5a4a3f; margin:8px 0; }
+  .cash { background:#2f6fe0; } .gold { background:#d9a441; } .red { background:#c0302a; }
+</style>
+</head>
+<body>
+<h1>DREAD FOX · Trader</h1>
+
+<h3>Agent states</h3>
+<div class="grid">
+  <div class="card"><img src="anim/idle.webp"><b>idle</b><small>waiting / no setup today</small></div>
+  <div class="card"><img src="anim/review.webp"><b>review</b><small>reviewing positions &amp; memory</small></div>
+  <div class="card"><img src="anim/research.webp"><b>research</b><small>reading news, recalling past raids</small></div>
+  <div class="card"><img src="anim/ponder.webp"><b>ponder</b><small>Attacker vs. Warden debate</small></div>
+  <div class="card"><img src="anim/raid.webp"><b>raid</b><small>order placed</small></div>
+  <div class="card"><img src="anim/done.webp"><b>done</b><small>run finished / raid closed</small></div>
+</div>
+
+<h3>Portrait · health states</h3>
+<div class="grid portraits">
+  <div class="card"><img src="anim/portrait_healthy.webp"><b>healthy</b><small>amber eye glows</small></div>
+  <div class="card"><img src="anim/portrait_wounded.webp"><b>wounded</b><small>scarred eye flares red</small></div>
+  <div class="card"><img src="anim/portrait_critical.webp"><b>critical</b><small>colour drains, dim</small></div>
+</div>
+
+<h3>Health bar</h3>
+<div>All mana (cash) <div class="bar"><div class="cash" style="width:100%"></div></div></div>
+<div>Half invested, up <div class="bar"><div class="cash" style="width:48%"></div><div class="gold" style="width:52%"></div></div></div>
+<div>Half invested, down <div class="bar"><div class="cash" style="width:50%"></div><div class="red" style="width:50%"></div></div></div>
+</body>
+</html>

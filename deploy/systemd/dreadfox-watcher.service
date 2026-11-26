@@ -1,0 +1,12 @@
+[Unit]
+Description=Dread Fox watcher: wakes the Fox on price/position/news triggers
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/Zenko_Agent
+ExecStart=%h/Zenko_Agent/.venv/bin/python -m dreadfox.watcher
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=default.target

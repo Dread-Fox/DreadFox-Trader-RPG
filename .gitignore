@@ -1,0 +1,18 @@
+# environment
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# private per-machine settings (account numbers, ntfy topics)
+local.json
+
+# live "save game" / runtime data (stays on the machine)
+dreadfox/journal.jsonl
+dreadfox/memory.db
+dreadfox/state/
+dreadfox/logs/
+dreadfox/KILL
+rh_individual/journal.jsonl
+rh_individual/KILL
+dreadfox/assets/screenshots/

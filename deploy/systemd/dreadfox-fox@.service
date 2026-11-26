@@ -1,0 +1,8 @@
+[Unit]
+Description=Dread Fox run: %i session
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/Zenko_Agent/dreadfox/run_fox.sh %i
+TimeoutStartSec=45min

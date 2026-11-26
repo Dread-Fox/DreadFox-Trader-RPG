@@ -1,0 +1,234 @@
+"""Dread Fox watcher: cheap polling (no AI) that wakes the Fox on hard triggers.
+
+Triggers (settings in config.json -> "triggers"):
+  move      held/unlocked ticker moves ±3% from previous close, then every further ±2%
+  pnl       a position's unrealized gain/loss crosses ±5% / ±10%
+  near_stop price within 1% of an open raid's stop
+  goal      an open raid reached the +goal (switch to trailing now)
+  vanished  a raid's shares are gone (stop filled / sold): reconcile
+  news      new headline on a held/unlocked ticker
+Rate limits: min gap between event runs, per-trigger cooldown, daily cap, one run at a time.
+
+Run as a service: .venv/bin/python -m dreadfox.watcher
+"""
+import json
+import subprocess
+import sys
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from dreadfox import game, raid
+
+ET = ZoneInfo("America/New_York")
+HERE = Path(__file__).resolve().parent
+STATE_FILE = game.STATE / "watcher.json"
+TRIG_DIR = game.STATE / "triggers"
+RUNNER = HERE / "run_fox.sh"
+
+
+def _band(pct: float, base: float, step: float) -> int:
+    """0 inside ±base; ±1 at base, ±2 at base+step, ..."""
+    a = abs(pct)
+    if a < base:
+        return 0
+    n = int((a - base) // step) + 1
+    return n if pct > 0 else -n
+
+
+def _mark(pct: float, marks: list) -> float:
+    hit = [m for m in sorted(marks) if abs(pct) >= m]
+    return (hit[-1] if pct > 0 else -hit[-1]) if hit else 0.0
+
+
+def evaluate(st: dict, cfg: dict, quotes: dict, positions: dict, raids: list, news: dict) -> list:
+    """Pure trigger logic. Mutates st (per-day memory of what already fired). Returns new triggers.
+    quotes: {sym: {"price", "prev_close"}}; positions: {sym: {"qty", "avg_cost"}}
+    raids: open raids from the journal; news: {sym: [{"id", "title", "published_at"}]}"""
+    t = cfg["triggers"]
+    s = cfg["strategy"]
+    out = []
+    bands, marks, once = st.setdefault("bands", {}), st.setdefault("marks", {}), st.setdefault("once", {})
+    seen = st.setdefault("news_seen", {})
+
+    for sym, q in quotes.items():
+        if not q.get("prev_close"):
+            continue
+        pct = (q["price"] / q["prev_close"] - 1) * 100
+        b = _band(pct, t["move_from_prev_close_pct"], t["move_step_pct"])
+        old = bands.get(sym, 0)
+        if b != 0 and (abs(b) > abs(old) or (b > 0) != (old > 0)):
+            out.append({"kind": "move", "symbol": sym, "detail": f"{pct:+.2f}% vs previous close ({q['price']})"})
+        bands[sym] = b if abs(b) >= abs(old) or (b > 0) != (old > 0) else old
+
+    for sym, p in positions.items():
+        q = quotes.get(sym)
+        if not q or not p.get("avg_cost"):
+            continue
+        pnl = (q["price"] / p["avg_cost"] - 1) * 100
+        m = _mark(pnl, t["position_pnl_marks_pct"])
+        old = marks.get(sym, 0.0)
+        if m != 0 and (abs(m) > abs(old) or (m > 0) != (old > 0)):
+            out.append({"kind": "pnl", "symbol": sym, "detail": f"position {pnl:+.2f}% vs cost {p['avg_cost']}"})
+            marks[sym] = m
+
+    for r in raids:
+        sym, tid = r["symbol"], r["trade_id"]
+        held = positions.get(sym, {}).get("qty", 0)
+        if held < float(r["qty"]) and not once.get(f"vanished:{tid}"):
+            out.append({"kind": "vanished", "symbol": sym, "trade_id": tid,
+                        "detail": f"account holds {held} < raid qty {r['qty']}"})
+            once[f"vanished:{tid}"] = True
+            continue
+        q = quotes.get(sym)
+        if not q:
+            continue
+        if not r.get("trailing") and q["price"] >= r["entry"] * (1 + s["trail_trigger_pct"] / 100) \
+                and not once.get(f"goal:{tid}"):
+            out.append({"kind": "goal", "symbol": sym, "trade_id": tid,
+                        "detail": f"price {q['price']} reached +{s['trail_trigger_pct']}% goal"})
+            once[f"goal:{tid}"] = True
+        if not r.get("trailing") and q["price"] <= r["stop"] * (1 + t["near_stop_pct"] / 100) \
+                and not once.get(f"near:{tid}"):
+            out.append({"kind": "near_stop", "symbol": sym, "trade_id": tid,
+                        "detail": f"price {q['price']} within {t['near_stop_pct']}% of stop {r['stop']}"})
+            once[f"near:{tid}"] = True
+
+    for sym, items in news.items():
+        known = set(seen.get(sym, []))
+        first_look = sym not in seen
+        fresh = [n for n in items if n["id"] not in known]
+        seen[sym] = list(known | {n["id"] for n in items})[-200:]
+        if fresh and not first_look:            # the first poll only learns what already exists
+            out.append({"kind": "news", "symbol": sym,
+                        "detail": f"{len(fresh)} new item(s)",
+                        "headlines": [n["title"][:200] for n in fresh[:5]]})
+    return out
+
+
+def allowed(st: dict, cfg: dict, trig: dict, now: datetime) -> bool:
+    t = cfg["triggers"]
+    if st.get("runs_today", 0) >= t["max_event_runs_per_day"]:
+        return False
+    last = st.get("last_run")
+    if last and now - datetime.fromisoformat(last) < timedelta(minutes=t["min_minutes_between_event_runs"]):
+        return False
+    key = f"{trig['kind']}:{trig['symbol']}"
+    cd = st.setdefault("cooldown", {}).get(key)
+    if cd and now - datetime.fromisoformat(cd) < timedelta(minutes=t["cooldown_minutes_per_trigger"]):
+        return False
+    return True
+
+
+# ---------------- live loop (robin_stocks for cheap polling) ----------------
+
+def _fetch(rh, symbols):
+    quotes = {}
+    for q in rh.get_quotes(symbols) or []:
+        if not q:
+            continue
+        px = q.get("last_extended_hours_trade_price") or q.get("last_trade_price")
+        reg = q.get("last_trade_price")
+        quotes[q["symbol"]] = {"price": float(px or reg), "prev_close": float(q.get("adjusted_previous_close") or 0)}
+    return quotes
+
+
+def _news(rh, symbols):
+    out = {}
+    for s in symbols:
+        items = rh.get_news(s) or []
+        out[s] = [{"id": n.get("uuid") or n.get("url"), "title": n.get("title", ""),
+                   "published_at": n.get("published_at", "")} for n in items[:20]]
+    return out
+
+
+def _load_state(today: str) -> dict:
+    st = json.loads(STATE_FILE.read_text()) if STATE_FILE.exists() else {}
+    if st.get("day") != today:                  # new trading day: reset per-day memory, keep news seen
+        st = {"day": today, "news_seen": st.get("news_seen", {})}
+    return st
+
+
+def main():
+    import rh_individual.broker as broker
+    cfg = game.cfg()
+    TRIG_DIR.mkdir(parents=True, exist_ok=True)
+    proc = None
+    pending = []
+    last_news = 0.0
+    logged_in = False
+    while True:
+        cfg = game.cfg()
+        t = cfg["triggers"]
+        now = datetime.now(ET)
+        start, end = (datetime.strptime(x, "%H:%M").time() for x in t["active_hours_et"])
+        if now.weekday() >= 5 or not (start <= now.time() <= end):
+            time.sleep(60)
+            continue
+        if not logged_in:
+            try:
+                broker.login()
+                logged_in = True
+            except Exception as e:                   # not logged in yet: wait for the user
+                print(f"watcher: login unavailable ({e}); retrying in 10 min", flush=True)
+                time.sleep(600)
+                continue
+        rh = broker.rh
+        st = _load_state(now.date().isoformat())
+        try:
+            lim = json.loads((game.STATE / "limits.json").read_text())
+            positions = {}
+            from rh_individual.local_settings import get as local
+            acct_no = local("trading_account")
+            for p in rh.get_open_stock_positions(account_number=acct_no) or []:
+                q = float(p["quantity"])
+                if q > 0:
+                    positions[rh.get_symbol_by_url(p["instrument"])] = {
+                        "qty": q, "avg_cost": float(p.get("average_buy_price") or 0)}
+            raids = raid.open_raids()
+            symbols = sorted(set(lim["allowlist"]) | set(positions) | {r["symbol"] for r in raids})
+            if not symbols:
+                time.sleep(t["poll_quotes_sec"])
+                continue
+            quotes = _fetch(rh, symbols)
+            try:                                   # keep the widget's health bar live between runs
+                prof = rh.load_account_profile(account_number=acct_no)
+                game.write_account({"account": acct_no, "cash": float(prof["portfolio_cash"]),
+                                    "positions": [{"symbol": s_, "qty": p_["qty"], "avg_cost": p_["avg_cost"],
+                                                   "price": quotes[s_]["price"]}
+                                                  for s_, p_ in positions.items() if s_ in quotes]})
+                game.sync()
+            except Exception as e:
+                print(f"watcher: account refresh failed: {e}", flush=True)
+            news = {}
+            if time.time() - last_news >= t["poll_news_sec"]:
+                news = _news(rh, symbols)
+                last_news = time.time()
+            pending += evaluate(st, cfg, quotes, positions, raids, news)
+        except Exception as e:
+            print(f"watcher: poll error {type(e).__name__}: {e}", flush=True)
+            logged_in = False if "401" in str(e) or "login" in str(e).lower() else logged_in
+
+        running = proc is not None and proc.poll() is None
+        if pending and not running:
+            nowl = datetime.now().astimezone()
+            fire = [p for p in pending if allowed(st, cfg, p, nowl)]
+            if fire:
+                f = TRIG_DIR / f"{nowl:%Y%m%d-%H%M%S}.json"
+                f.write_text(json.dumps(fire, indent=2))
+                for p in fire:
+                    st.setdefault("cooldown", {})[f"{p['kind']}:{p['symbol']}"] = nowl.isoformat()
+                st["last_run"] = nowl.isoformat()
+                st["runs_today"] = st.get("runs_today", 0) + 1
+                summary = "; ".join(f"{p['kind']} {p['symbol']}" for p in fire)
+                print(f"watcher: waking the Fox: {summary}", flush=True)
+                proc = subprocess.Popen([str(RUNNER), "event", str(f)])
+                pending = [p for p in pending if p not in fire]
+            pending = pending[-50:]
+        STATE_FILE.write_text(json.dumps(st, indent=2))
+        time.sleep(t["poll_quotes_sec"])
+
+
+if __name__ == "__main__":
+    sys.exit(main())

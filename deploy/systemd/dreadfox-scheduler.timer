@@ -1,0 +1,10 @@
+[Unit]
+Description=Dread Fox scheduler: weekdays 05:30 Mountain (before the earliest session)
+
+[Timer]
+OnCalendar=Mon..Fri 05:30
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

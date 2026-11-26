@@ -1,0 +1,6 @@
+numpy==2.5.5
+pillow==13.0.0
+PyOTP==2.12.1
+pytest==9.2.0
+robin-stocks==3.4.0
+scipy==1.18.1

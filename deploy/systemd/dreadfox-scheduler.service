@@ -1,0 +1,8 @@
+[Unit]
+Description=Dread Fox: plan today's sessions from the market calendar
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Zenko_Agent
+ExecStart=%h/Zenko_Agent/.venv/bin/python -m dreadfox.schedule_today
