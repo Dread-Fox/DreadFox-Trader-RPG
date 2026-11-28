@@ -103,6 +103,48 @@ def blocking() -> str | None:
     return None
 
 
+def _locked(fn):
+    """One ward evaluation at a time across processes (app + watcher), so an alert is sent once."""
+    def wrap(*a, **k):
+        import fcntl
+        game.STATE.mkdir(exist_ok=True)
+        with open(game.STATE / "wards.lock", "w") as lk:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            return fn(*a, **k)
+    return wrap
+
+
+@_locked
+def status_from_account(rh=None, max_age_min: float = 10) -> dict:
+    """Brink Ward status from the latest account snapshot (state/account.json) when the watcher isn't
+    polling (nights, weekends, holidays): read-only, never sells. Alerts once when the level changes."""
+    st = _load()
+    if st and time.time() - st.get("t", 0) < max_age_min * 60:
+        return st
+    acct = json.loads(game.ACCOUNT.read_text())
+    positions = {p["symbol"]: {"qty": p["qty"], "avg_cost": p["avg_cost"]} for p in acct["positions"]}
+    prices = {p["symbol"]: float(p["price"]) for p in acct["positions"]}
+    if rh is None:
+        import rh_individual.broker as broker
+        broker.login()
+        rh = broker.rh
+    ratios = maintenance_ratios(rh, sorted(positions))
+    cu = cushion(float(acct["cash"]), positions, prices, ratios)
+    level = brink_level(game.cfg(), cu["cushion_pct"])
+    if level != st.get("brink") and level in ("warning", "danger"):
+        from dreadfox import notify
+        notify.send("Brink Ward", f"margin cushion ${cu['cushion']:,.0f} ({cu['cushion_pct']}% of equity "
+                                  f"${cu['equity']:,.0f}); borrowed ${cu['borrowed']:,.0f}. New buys blocked"
+                                  + ("; gains will be sold when the market opens if they can be." if level == "danger"
+                                     else "."), "urgent" if level == "danger" else "high", "rotating_light")
+        st["brink_alert_t"] = time.time()
+    st.update({"t": time.time(), "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), "cushion": cu,
+               "brink": level, "source": f"account snapshot {acct.get('ts', '')[:16]}"})
+    STATE_F.write_text(json.dumps(st, indent=1))
+    return st
+
+
+@_locked
 def run(broker, cash: float, positions: dict, quotes: dict, log=print) -> list:
     """Called by the watcher each poll. Returns triggers (windfall) for the Fox."""
     from dreadfox import notify
@@ -163,6 +205,6 @@ def run(broker, cash: float, positions: dict, quotes: dict, log=print) -> list:
                               f"${room:,.0f} (equity ${cu['equity']:,.0f})"})
     st["windfall_room"] = round(room, 2)
     st.update({"t": now, "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), "cushion": cu,
-               "brink": level, "day_change_pct": round(change, 2), "room": round(room, 2)})
+               "brink": level, "day_change_pct": round(change, 2), "room": round(room, 2), "source": "live"})
     STATE_F.write_text(json.dumps(st, indent=1))
     return out

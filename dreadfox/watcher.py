@@ -244,12 +244,20 @@ def main():
     pending = []
     last_news = 0.0
     logged_in = False
+    last_ward_check = 0.0
     while True:
         cfg = game.cfg()
         t = cfg["triggers"]
         now = datetime.now(ET)
         start, end = (datetime.strptime(x, "%H:%M").time() for x in t["active_hours_et"])
         if now.weekday() >= 5 or not (start <= now.time() <= end):
+            if time.time() - last_ward_check > 15 * 60:       # keep the Brink Ward status current off-hours
+                last_ward_check = time.time()
+                try:
+                    from dreadfox import wards
+                    wards.status_from_account(max_age_min=14)
+                except Exception as e:
+                    print(f"watcher: off-hours ward check failed: {e}", flush=True)
             time.sleep(60)
             continue
         if not logged_in:

@@ -215,6 +215,7 @@ class App:
         self._draw_wards()
         self.refresh()
         self._rh_check()
+        self._ward_check()
 
     # ---------- helpers ----------
     def px(self, v):
@@ -281,6 +282,8 @@ class App:
         F, px = self.F, self.px
         pg = tk.Frame(self.body, bg=BG)
         self.pages["overview"] = pg
+        self.banner = tk.Label(pg, text="", bg="#8a1c1c", fg="#fff0e0", font=F(12, "bold"), anchor="w",
+                               justify="left", padx=px(10), pady=px(6))
         self.ov_left = tk.Frame(pg, bg=BG)
         self.ov_right = tk.Frame(pg, bg=BG)
         self.title = tk.Label(self.ov_left, text="DREAD FOX", fg=GOLD_T, bg=BG, font=F(15, "bold"))
@@ -328,6 +331,7 @@ class App:
         for cv in (self.bar, self.mana_bar):
             cv.bind("<Configure>", lambda e: self.hb and self._draw_bar())
         R.bind("<Configure>", lambda e: self._wrap_right(e.width))
+        pg.bind("<Configure>", lambda e: self.banner.config(wraplength=max(200, e.width - self.px(30))))
         cv_ = ChatView(R, self, lines=6)
         cv_.box.pack(fill="both", expand=True, padx=px(8), pady=(0, px(8)))
         self.chats.append(cv_)
@@ -344,18 +348,23 @@ class App:
         for i in range(2):
             pg.grid_columnconfigure(i, weight=0)
             pg.grid_rowconfigure(i, weight=0)
+        for i in range(3):
+            pg.grid_rowconfigure(i, weight=0)
+        self.banner.grid(row=0, column=0, columnspan=2, sticky="ew")   # shown only when a ward warns
+        if not self.banner.cget("text"):
+            self.banner.grid_remove()
         if self.compact:                                   # one column: Fox on top, stats + chat below
-            self.ov_left.grid(row=0, column=0, sticky="nsew")
-            self.ov_right.grid(row=1, column=0, sticky="nsew")
+            self.ov_left.grid(row=1, column=0, sticky="nsew")
+            self.ov_right.grid(row=2, column=0, sticky="nsew")
             pg.grid_columnconfigure(0, weight=1)
-            pg.grid_rowconfigure(0, weight=2)
-            pg.grid_rowconfigure(1, weight=3)
+            pg.grid_rowconfigure(1, weight=2)
+            pg.grid_rowconfigure(2, weight=3)
         else:                                              # two columns: Fox left, stats + chat right
-            self.ov_left.grid(row=0, column=0, sticky="nsew")
-            self.ov_right.grid(row=0, column=1, sticky="nsew")
+            self.ov_left.grid(row=1, column=0, sticky="nsew")
+            self.ov_right.grid(row=1, column=1, sticky="nsew")
             pg.grid_columnconfigure(0, weight=2)
             pg.grid_columnconfigure(1, weight=3)
-            pg.grid_rowconfigure(0, weight=1)
+            pg.grid_rowconfigure(1, weight=1)
 
     def _on_canvas(self, e):
         if self._canvas_job:
@@ -514,15 +523,33 @@ class App:
         from dreadfox import wards
         st = wards._load()
         if not st.get("cushion"):
-            self.ward_lbl.config(text="🛡 Brink Ward: waiting for the watcher (market days)", fg=MUTED)
+            self.ward_lbl.config(text="🛡 Brink Ward: checking…", fg=MUTED)
+            self.banner.config(text="")
+            self.banner.grid_remove()
             return
         cu, lvl = st["cushion"], st.get("brink", "ok")
         col = {"ok": "#3fa34d", "warning": "#e0904a", "danger": "#e0524a"}.get(lvl, MUTED)
         when = datetime.fromisoformat(st["ts"]).astimezone().strftime("%a %H:%M")
-        halt = " · DAILY LOSS LIMIT: no buys today" if st.get("day_halt") == st.get("day") else ""
+        halt = " · DAILY LOSS LIMIT: no buys today" if st.get("day_halt") and st.get("day_halt") == st.get("day") else ""
+        live = st.get("source") == "live"
         self.ward_lbl.config(fg=col, text=f"🛡 Brink Ward {lvl.upper()}: cushion ${cu['cushion']:,.0f} "
-                                         f"({cu['cushion_pct']}%) · today {st.get('day_change_pct', 0):+.1f}% · "
-                                         f"room ${st.get('room', 0):,.0f} · {when}{halt}")
+                                         f"({cu['cushion_pct']}%)"
+                                         + (f" · today {st.get('day_change_pct', 0):+.1f}% · room ${st.get('room', 0):,.0f}"
+                                            if live else " · from the last account snapshot")
+                                         + f" · {when}{halt}")
+        if lvl in ("warning", "danger") or halt:
+            b = self.F.scale
+            msg = (f"⚠ BRINK WARD {lvl.upper()}: margin cushion ${cu['cushion']:,.0f} ({cu['cushion_pct']}% of equity "
+                   f"${cu['equity']:,.0f}), borrowed ${cu['borrowed']:,.0f}. "
+                   + ("Below Robinhood's maintenance requirement: a drop could bring a margin call. "
+                      "New buys are blocked; gains are sold when possible (never at a loss)."
+                      if lvl == "danger" else "New buys are blocked until the cushion is back above "
+                      f"{game.cfg().get('brink_ward', {}).get('block_pct', 10)}%.") + halt)
+            self.banner.config(text=msg, bg="#8a1c1c" if lvl == "danger" else "#7a4a10")
+            self.banner.grid()
+        else:
+            self.banner.config(text="")
+            self.banner.grid_remove()
 
     def _draw_msg(self):
         a = self.agent
@@ -663,6 +690,17 @@ class App:
         pg = tk.Frame(self.body, bg=BG)
         self.pages["control"] = pg
         self.control = ControlPanel(pg, self.F, embed=True)
+
+    def _ward_check(self):
+        """Keep the Brink Ward status current even when the watcher sleeps (read-only)."""
+        def work():
+            try:
+                from dreadfox import wards
+                wards.status_from_account(max_age_min=10)
+            except Exception:
+                pass
+        threading.Thread(target=work, daemon=True).start()
+        self.root.after(5 * 60 * 1000, self._ward_check)
 
     # ---------- Robinhood connection ----------
     def _rh_check(self):

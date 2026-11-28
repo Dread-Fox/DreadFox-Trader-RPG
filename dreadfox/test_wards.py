@@ -61,3 +61,10 @@ def test_twilight_ladder_and_floor():
 def test_twilight_applies_to_leveraged_without_24h():
     assert twilight.applies("AGQ", C) and twilight.applies("SQQQ", C)
     assert not twilight.applies("MU", C) and not twilight.applies("SLV", C)
+
+
+def test_no_daily_halt_without_a_day_record(tmp_path, monkeypatch):
+    import json, time
+    monkeypatch.setattr(wards, "STATE_F", tmp_path / "wards.json")
+    (tmp_path / "wards.json").write_text(json.dumps({"t": time.time(), "brink": "ok", "cushion": {"cushion_pct": 20}}))
+    assert wards.blocking() is None                      # no day / day_halt keys: not halted
