@@ -1,14 +1,14 @@
 """Placeholder pixel-art units for the battlefield (bull & bear soldiers, banners).
 
-Run: .venv/bin/python -m dreadfox.web.make_units
-Writes dreadfox/web/static/sprites/{bull,bear}_{0,1}.png and banners. Replace with real art anytime
+Run: .venv/bin/python dreadfox/assets/battle/make_units.py
+Writes dreadfox/assets/battle/{bull,bear}_{0,1}.png and banners. Replace with real art anytime
 (same file names, any size; the game scales them).
 """
 from pathlib import Path
 
 from PIL import Image
 
-OUT = Path(__file__).resolve().parent / "static" / "sprites"
+OUT = Path(__file__).resolve().parent
 SCALE = 4
 
 # 16 x 12 maps, facing RIGHT. Legend below; '.' = transparent.

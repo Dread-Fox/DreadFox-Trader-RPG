@@ -1,4 +1,4 @@
-from dreadfox.web.battle import battle_from_book, DEMO, DEMO_QUOTES
+from dreadfox.battle import battle_from_book, DEMO, DEMO_QUOTES
 
 CFG = {"orderbook": {"ignore_levels_below_pct_of_largest": 5.0}}
 

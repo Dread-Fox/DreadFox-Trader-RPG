@@ -28,7 +28,14 @@ PREFS = game.STATE / "app_window.json"
 KILL = HERE / "KILL"
 ICON = HERE / "assets" / "icon.png"
 PAGES = [("overview", "🦊", "Overview"), ("chat", "💬", "Chat"), ("scanner", "📡", "Scanner"),
-         ("inventory", "🎒", "Inventory"), ("control", "⚙", "Control")]
+         ("battle", "⚔", "Battlefield"), ("inventory", "🎒", "Inventory"), ("control", "⚙", "Control")]
+BATTLE_ART = HERE / "assets" / "battle"
+VW, VH, GROUND = 960, 480, 300          # battlefield design size (scaled to the page)
+
+
+def time_since(t: float) -> float:
+    import time
+    return time.time() - t
 
 
 def _prefs() -> dict:
@@ -251,7 +258,7 @@ class App:
     # ---------- pages ----------
     def show(self, key):
         if key not in self.pages:
-            builder = {"chat": self._build_chat_page, "scanner": self._build_scanner,
+            builder = {"chat": self._build_chat_page, "scanner": self._build_scanner, "battle": self._build_battle,
                        "inventory": self._build_inventory, "control": self._build_control}[key]
             builder()
         for k, fr in self.pages.items():
@@ -264,6 +271,8 @@ class App:
         self.page = key
         if key == "scanner":
             self._scanner_load(force=True)
+        if key == "battle":
+            self._battle_poll()
 
     def _on_root_resize(self, e):
         if e.widget is not self.root:
@@ -672,6 +681,157 @@ class App:
             self.root.after(0, lambda: (self.scan_btn.config(state="normal", text="Rescan now"),
                                         self._scanner_load(force=True)))
         threading.Thread(target=work, daemon=True).start()
+
+    # ---------- battlefield (Level 2 order book: bulls = bids, bears = asks) ----------
+    def _build_battle(self):
+        F, px = self.F, self.px
+        pg = tk.Frame(self.body, bg=BG)
+        self.pages["battle"] = pg
+        head = tk.Frame(pg, bg=PANEL)
+        head.pack(fill="x")
+        tk.Label(head, text="⚔ BATTLEFIELD", fg=GOLD_T, bg=PANEL, font=F(12, "bold")).pack(side="left", padx=px(8))
+        self.bt_sym = tk.StringVar()
+        c = game.cfg()
+        acct = json.loads(game.ACCOUNT.read_text()) if game.ACCOUNT.exists() else {}
+        held = [p["symbol"] for p in acct.get("positions", [])]        # your holdings first
+        rest = sorted(c["assets"], key=lambda t: (c["assets"][t]["sectors"][0], t))
+        self.bt_list = held + [t for t in rest if t not in held]
+        self.bt_sym.set(self.bt_list[0] if self.bt_list else "AGQ")
+        cb = ttk.Combobox(head, textvariable=self.bt_sym, values=self.bt_list, width=8, font=F(11), state="readonly")
+        cb.pack(side="left", padx=px(6), pady=px(4))
+        cb.bind("<<ComboboxSelected>>", lambda e: self._battle_poll(force=True))
+        self.bt_src = tk.Label(head, text="", bg=PANEL, fg=BG, font=F(9, "bold"), padx=px(4))
+        self.bt_src.pack(side="left", padx=px(4))
+        self.bt_px = tk.Label(head, text="", bg=PANEL, fg=TEXT, font=F(11, "bold"))
+        self.bt_px.pack(side="left", padx=px(6))
+        self.bt_verdict = tk.Label(head, text="", bg=PANEL, fg=GOLD_T, font=F(11, "bold"))
+        self.bt_verdict.pack(side="left", padx=px(10))
+        self.bt_ts = tk.Label(head, text="", bg=PANEL, fg=MUTED, font=F(9))
+        self.bt_ts.pack(side="right", padx=px(8))
+        self.bt_cv = tk.Canvas(pg, bg=BG, highlightthickness=0)
+        self.bt_cv.pack(fill="both", expand=True)
+        tk.Label(pg, text="Each regiment is a price level; real levels hold ≥ the anti-spoofing share of the largest "
+                          "one, tiny ladders are ghost squads (no power). The front leans toward the weaker army.",
+                 fg=MUTED, bg=BG, font=F(9), justify="left", anchor="w").pack(fill="x", padx=px(8), pady=px(4))
+        self.bt_cv.bind("<Configure>", lambda e: self._battle_draw())
+        self.bt_data, self.bt_frame, self.bt_img, self.bt_busy = None, 0, {}, False
+        self._battle_anim()
+
+    def _bt_sprite(self, key, scale, ghost=False):
+        ck = (key, round(scale, 3), ghost)
+        if ck not in self.bt_img:
+            im = Image.open(BATTLE_ART / f"{key}.png").convert("RGBA")
+            im = im.resize((max(1, round(im.width * scale)), max(1, round(im.height * scale))), Image.NEAREST)
+            if ghost:                                    # phantom orders: pale blue, mostly transparent
+                r, g, b, a = im.split()
+                tint = Image.new("RGBA", im.size, (159, 176, 255, 0))
+                im = Image.blend(im, tint, 0.45)
+                im.putalpha(a.point(lambda v: v * 0.25))
+            self.bt_img[ck] = ImageTk.PhotoImage(im)
+        return self.bt_img[ck]
+
+    def _battle_poll(self, force=False):
+        if "battle" not in self.pages or self.bt_busy:
+            return
+        sym = self.bt_sym.get()
+        self.bt_busy = True
+
+        def work():
+            from dreadfox.battle import DEMO, DEMO_QUOTES, battle_from_book
+            c = game.cfg()
+            try:
+                import rh_individual.broker as broker
+                broker.login()
+                book = broker.rh.get_pricebook_by_symbol(sym) or {}
+                quote = (broker.rh.get_quotes(sym) or [None])[0]
+                b = {**battle_from_book(sym, book, quote, c), "source": "live"}
+            except Exception as e:
+                b = {"symbol": sym, "status": "error", "reason": f"{type(e).__name__}: {e}", "bulls": [],
+                     "bears": [], "source": "live"}
+            if b["status"] != "ok" and sym in DEMO:
+                b = {**battle_from_book(sym, DEMO[sym], DEMO_QUOTES[sym], c), "source": "demo",
+                     "live_reason": b.get("reason")}
+            self.root.after(0, lambda: self._battle_got(b))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _battle_got(self, b):
+        self.bt_busy = False
+        if b["symbol"] != self.bt_sym.get():
+            return
+        self.bt_data = b
+        live = b.get("source") == "live"
+        self.bt_src.config(text="LIVE" if live else "DEMO (market closed)", bg="#3fa34d" if live else "#e0904a")
+        self.bt_px.config(text=f"${b['last']:,.2f}" if b.get("last") else "")
+        self.bt_verdict.config(text=f"⚔ {b['verdict']}" if b.get("verdict") else "")
+        self.bt_ts.config(text=(f"spread {b['spread_pct']}% · " if b.get("spread_pct") is not None else "")
+                          + datetime.now().strftime("%H:%M:%S"))
+        self._battle_draw()
+
+    def _battle_anim(self):
+        """Units march in place: swap frames and redraw (cheap: a few dozen items)."""
+        if self.page == "battle" and self.bt_data:
+            self.bt_frame ^= 1
+            self._battle_draw()
+        self.root.after(280, self._battle_anim)
+        if self.page == "battle" and not self.bt_busy and \
+                time_since(getattr(self, "_bt_last_poll", 0)) > 3:
+            self._bt_last_poll = __import__("time").time()
+            self._battle_poll()
+
+    def _battle_draw(self):
+        cv, b = self.bt_cv, self.bt_data
+        w, h = max(cv.winfo_width(), 100), max(cv.winfo_height(), 60)
+        k = min(w / VW, h / VH)
+        ox, oy = (w - VW * k) / 2, (h - VH * k) / 2
+        X = lambda x: ox + x * k
+        Y = lambda y: oy + y * k
+        cv.delete("all")
+        steps = 24                                       # sky -> earth gradient
+        for i in range(steps):
+            t = i / (steps - 1)
+            col = "#%02x%02x%02x" % tuple(round(a + (c_ - a) * t) for a, c_ in ((0x1b, 0x2a), (0x2a, 0x20), (0x1c, 0x16)))
+            cv.create_rectangle(X(0), Y(VH * i / steps), X(VW), Y(VH * (i + 1) / steps) + 1, fill=col, outline="")
+        cv.create_rectangle(X(0), Y(GROUND - 40), X(VW), Y(VH), fill="#23331f", outline="")
+        if not b:
+            cv.create_text(X(VW / 2), Y(GROUND - 20), text="Gathering the armies…", fill=MUTED, font=self.F(13))
+            return
+        if b["status"] != "ok":
+            cv.create_text(X(VW / 2), Y(GROUND - 20), text=f"No battle on the field\n{b.get('reason', '')}",
+                           fill=MUTED, font=self.F(12), justify="center")
+            return
+        bw, bx, by = 600, VW / 2 - 300, 28               # power bar
+        share = b["bull_share"]
+        cv.create_rectangle(X(bx - 2), Y(by - 2), X(bx + bw + 2), Y(by + 20), fill="#231b2b", outline="")
+        cv.create_rectangle(X(bx), Y(by), X(bx + bw * share), Y(by + 18), fill="#3fa34d", outline="")
+        cv.create_rectangle(X(bx + bw * share), Y(by), X(bx + bw), Y(by + 18), fill="#c0302a", outline="")
+        cv.create_text(X(VW / 2), Y(70), fill=TEXT, font=self.F(11),
+                       text=f"🐂 ${b['bull_power']:,.0f}  ·  real mid {(b.get('real_mid') or b['mid']):,.2f}  ·  "
+                            f"${b['bear_power']:,.0f} 🐻")
+        front = VW / 2 + (share - 0.5) * 260             # the front leans toward the weaker army
+        for y in range(110, VH - 20, 14):
+            cv.create_line(X(front), Y(y), X(front), Y(y + 7), fill=GOLD_T, width=max(1, round(2 * k)))
+        largest = max([1] + [r["qty"] for r in b["bulls"] + b["bears"]])
+        import math
+        for regs, side in ((b["bulls"], "bull"), (b["bears"], "bear")):
+            d = -1 if side == "bull" else 1
+            for i, r in enumerate(regs):
+                x = front + d * (50 + i * 78)
+                if x < 20 or x > VW - 20:
+                    continue
+                n = max(1, min(9, round(9 * math.sqrt(r["qty"] / largest)))) if r["real"] else min(3, r["levels"])
+                img = self._bt_sprite(f"{side}_{self.bt_frame}", 0.75 * k, ghost=not r["real"])
+                for u in range(n):
+                    bob = 3 * math.sin((self.bt_frame + u + i) * 1.7)
+                    cv.create_image(X(x + (u % 2) * 10 * d), Y(GROUND + 60 - u * 22 + bob), image=img)
+                if i == 0 and r["real"]:
+                    cv.create_image(X(x - d * 18), Y(GROUND + 60 - n * 22 - 24),
+                                    image=self._bt_sprite(f"banner_{side}", 0.8 * k))
+                col = "#7fd48a" if side == "bull" else "#ff8a7a"
+                label = f"{r['price']:,.2f}" if r["real"] or r["levels"] == 1 else \
+                    f"{r['price']:,.2f}…{r['price_to']:,.2f}"
+                cv.create_text(X(x), Y(GROUND + 92), text=label, fill=col, font=self.F(9 if r["real"] else 8))
+                cv.create_text(X(x), Y(GROUND + 108), text=f"×{r['qty']:,.0f}" if r["real"] else f"👻 {r['levels']} lvl",
+                               fill=TEXT if r["real"] else "#7f7a99", font=self.F(9))
 
     # ---------- inventory + control pages ----------
     def _portrait(self, h):
