@@ -126,7 +126,9 @@ def trend_health(bars: list, p: dict) -> dict | None:
     if st["direction"] == 1:
         if c > e20 > e50 and (ad or 0) >= p.get("adx_strong", 25) and (mh or 0) > 0:
             label = "strong_up"
-        elif c > e20 and (mh or 0) >= 0:
+        elif c > e50 and e20 > e50:
+            # still an uptrend during a normal pullback toward the 20-day EMA (MACD dips negative there;
+            # it only matters for 'strong')
             label = "up"
         else:
             label = "weakening"
@@ -146,45 +148,67 @@ ARROW = {"strong_up": "⇈", "up": "↑", "weakening": "↘", "down": "↓"}
 
 # ---------------- data (robin_stocks daily bars, cached) ----------------
 
+def _bar(x: dict) -> dict:
+    return {"date": x["begins_at"][:10], "open": float(x["open_price"]), "high": float(x["high_price"]),
+            "low": float(x["low_price"]), "close": float(x["close_price"]), "volume": float(x.get("volume") or 0)}
+
+
 def daily_bars(rh, symbol: str) -> list:
-    h = rh.get_stock_historicals(symbol, interval="day", span="3month", bounds="regular") or []
-    return [{"date": x["begins_at"][:10], "high": float(x["high_price"]), "low": float(x["low_price"]),
-             "close": float(x["close_price"])} for x in h if x and x.get("close_price") and not x.get("interpolated")]
+    return daily_bars_many(rh, [symbol]).get(symbol, [])
+
+
+def daily_bars_many(rh, symbols: list, span: str = "year") -> dict:
+    """~1 year of regular-session daily bars per symbol, fetched 20 symbols per call."""
+    out = {}
+    for i in range(0, len(symbols), 20):
+        for x in rh.get_stock_historicals(symbols[i:i + 20], interval="day", span=span, bounds="regular") or []:
+            if x and x.get("close_price") and not x.get("interpolated"):
+                out.setdefault(x["symbol"].upper(), []).append(_bar(x))
+    return out
+
+
+def bars_for(symbols: list, rh=None, max_age_min: float = 60) -> dict:
+    """Cached daily bars {sym: [bars]}; stale or missing symbols are refetched in batches."""
+    cache = json.loads(CACHE.read_text()) if CACHE.exists() else {}
+    now = time.time()
+    stale = [s for s in symbols if s not in cache or now - cache[s]["t"] > max_age_min * 60]
+    if stale:
+        if rh is None:
+            import rh_individual.broker as broker
+            broker.login()
+            rh = broker.rh
+        try:
+            fresh = daily_bars_many(rh, stale)
+            for s_ in stale:
+                if fresh.get(s_):
+                    cache[s_] = {"t": now, "bars": fresh[s_]}
+            game.STATE.mkdir(exist_ok=True)
+            CACHE.write_text(json.dumps(cache))
+        except Exception:
+            pass                                       # offline: serve what the cache has
+    return {s: cache[s]["bars"] for s in symbols if s in cache}
+
+
+def with_live(bars: list, price: float) -> list:
+    """Copy of bars with today's bar updated (or added) for a live price."""
+    bars = [dict(b) for b in bars]
+    today = datetime.now(timezone.utc).date().isoformat()
+    if bars and bars[-1]["date"] == today:
+        b = bars[-1]
+        b["close"], b["high"], b["low"] = price, max(b["high"], price), min(b["low"], price)
+    else:
+        bars.append({"date": today, "open": price, "high": price, "low": price, "close": price, "volume": 0.0})
+    return bars
 
 
 def health_for(symbols: list, rh=None, max_age_min: float = 60, live: dict | None = None) -> dict:
-    """{sym: trend_health} for symbols; bars cached for max_age_min. `live` {sym: price} replaces
-    the last close with the live price so intraday checks see today's move."""
-    c = game.cfg()
-    p = c.get("patience", {})
-    cache = json.loads(CACHE.read_text()) if CACHE.exists() else {}
-    now = time.time()
+    """{sym: trend_health} for symbols (cached bars; `live` {sym: price} updates today's bar)."""
+    p = game.cfg().get("patience", {})
     out = {}
-    for s in symbols:
-        ent = cache.get(s)
-        if not ent or now - ent["t"] > max_age_min * 60:
-            if rh is None:
-                import rh_individual.broker as broker
-                broker.login()
-                rh = broker.rh
-            try:
-                ent = {"t": now, "bars": daily_bars(rh, s)}
-                cache[s] = ent
-            except Exception:
-                if not ent:
-                    continue
-        bars = [dict(b) for b in ent["bars"]]
-        if live and s in live and bars:
-            today = datetime.now(timezone.utc).date().isoformat()
-            if bars[-1]["date"] == today:
-                b = bars[-1]
-                b["close"] = live[s]
-                b["high"], b["low"] = max(b["high"], live[s]), min(b["low"], live[s])
-            else:
-                bars.append({"date": today, "high": live[s], "low": live[s], "close": live[s]})
+    for s, bars in bars_for(symbols, rh, max_age_min).items():
+        if live and s in live:
+            bars = with_live(bars, live[s])
         th = trend_health(bars, p)
         if th:
             out[s] = th
-    game.STATE.mkdir(exist_ok=True)
-    CACHE.write_text(json.dumps(cache))
     return out

@@ -7,6 +7,8 @@ Triggers (settings in config.json -> "triggers"):
   goal      an open raid reached the +goal (switch to trailing now)
   vanished  a raid's shares are gone (stop filled / sold): reconcile
   news      new headline on a held ticker (or an open raid)
+  scan      the sector scanner (every scanner.intraday.every_min in regular hours) found a strong new
+            setup (score >= min_score) in a sector the War Council funds
 Also runs the Oath of the Iron Purse ratchet (dreadfox/ratchet.py) on every poll.
 Rate limits: min gap between event runs, per-trigger cooldown, daily cap, one run at a time.
 
@@ -109,6 +111,33 @@ def evaluate(st: dict, cfg: dict, quotes: dict, positions: dict, raids: list, ne
     return out
 
 
+def scan_triggers(st: dict, cfg: dict, rh, quotes: dict) -> list:
+    """Intraday sector scan: wake the Fox for strong new setups in funded sectors (once per symbol+setup a day)."""
+    sc = cfg.get("scanner", {})
+    it = sc.get("intraday", {})
+    if not (sc.get("enabled") and it.get("wake_fox")) or not ratchet.market_open():
+        return []
+    last = st.get("last_scan")
+    if last and time.time() - last < it.get("every_min", 15) * 60:
+        return []
+    st["last_scan"] = time.time()
+    from dreadfox import scanner, signals as sg
+    board = scanner.scan(rh, live={s: q["price"] for s, q in quotes.items()})
+    tilts = {}
+    weights = sg.council_from_scanner(board["sectors"], tilts, sc.get("reversal", {}).get("min_weight", 0.10))
+    seen = st.setdefault("scan_seen", [])
+    out = []
+    for x in board["setups"]:
+        key = f"{x['symbol']}:{x['type']}"
+        if x["score"] < it.get("min_score", 70) or key in seen or weights.get(x["sector"], {}).get("weight", 0) <= 0:
+            continue
+        seen.append(key)
+        out.append({"kind": "scan", "symbol": x["symbol"],
+                    "detail": f"{x['type']} (score {x['score']}) in {x['sector']} "
+                              f"[{board['sectors'][x['sector']]['state']}]: {x['reason']}"})
+    return out[:3]                                       # at most three new setups per scan
+
+
 def allowed(st: dict, cfg: dict, trig: dict, now: datetime) -> bool:
     t = cfg["triggers"]
     if st.get("runs_today", 0) >= t["max_event_runs_per_day"]:
@@ -206,6 +235,10 @@ def main():
                 ratchet.run(broker, positions, quotes, log=lambda m: print(f"watcher: {m}", flush=True))
             except Exception as e:
                 print(f"watcher: ratchet error {type(e).__name__}: {e}", flush=True)
+            try:
+                pending += scan_triggers(st, cfg, rh, quotes)
+            except Exception as e:
+                print(f"watcher: scan error {type(e).__name__}: {e}", flush=True)
             try:                                   # keep the widget's health bar live between runs
                 prof = rh.load_account_profile(account_number=acct_no)
                 game.write_account({"account": acct_no, "cash": float(prof["portfolio_cash"]),

@@ -36,7 +36,7 @@ R="mcp__claude_ai_Robinhood"
 # hard time limit: a hung run must never block later triggers or sessions (watcher waits for it; run.lock)
 timeout --kill-after=60 40m claude -p "$PROMPT" \
   --allowedTools \
-    "Bash(.venv/bin/python -m dreadfox.raid:*)" \
+    "Bash(.venv/bin/python -m dreadfox.raid:*)" "Bash(.venv/bin/python -m dreadfox.scanner board)" \
     "Bash(.venv/bin/python -m dreadfox.memory:*)" \
     "Bash(.venv/bin/python -m dreadfox.widget set-state:*)" \
     "Bash(.venv/bin/python -m dreadfox.chat tell:*)" "Bash(.venv/bin/python -m dreadfox.chat warden:*)" \

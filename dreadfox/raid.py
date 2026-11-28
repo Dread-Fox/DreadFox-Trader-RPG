@@ -142,6 +142,17 @@ def plan(session: str = "preclose") -> dict:
 
     council = council_report(c, mk, acct)
     budgets = council["budgets"]
+    board_t, board_view = None, None
+    if c.get("scanner", {}).get("enabled"):
+        try:
+            from dreadfox import scanner
+            b_ = scanner.load()
+            board_t = b_["tickers"]
+            board_view = {"ts": b_["ts"], "sectors": {k: {x: v[x] for x in ("rank", "state", "score", "rs20", "uptrend_share")}
+                                                      for k, v in b_["sectors"].items()},
+                          "top_setups": b_["setups"][:c["scanner"].get("board_size", 15)]}
+        except Exception as e:
+            board_view = {"error": f"{type(e).__name__}: {e}"}
     atrs = {}
     try:                                         # trailing stops use INTRADAY (hourly) ATR, fetched live
         import rh_individual.broker as broker
@@ -176,6 +187,9 @@ def plan(session: str = "preclose") -> dict:
             if sym in raid_syms or sym in held:
                 continue
             m = mk.get(sym)
+            srow = (board_t or {}).get(sym)
+            if not m and srow:
+                m = {"last": srow["last"], "bars": []}
             if not m:
                 entries.append({"symbol": sym, "action": "need_data"})
                 continue
@@ -193,6 +207,14 @@ def plan(session: str = "preclose") -> dict:
                        "reason": f"Tide Harvest: ex-date {d['ex_date']} in {d['days_to_ex']} trading day(s); "
                                  f"dividend ${d['dividend_per_share']:.4f}/sh ({d.get('capture_yield_pct')}%)",
                        "harvest": d}
+            elif srow is not None:
+                st_ = srow.get("setups") or []
+                best = max(st_, key=lambda x: x.get("score", 0)) if st_ else None
+                sig = {"signal": bool(best), "entry": round(srow["last"], 2), "last": round(srow["last"], 2),
+                       "setup": best["type"] if best else None, "setups": [x["type"] for x in st_],
+                       "scan_score": best.get("score") if best else None,
+                       "trend": srow["trend"], "rs20": srow.get("rs20"),
+                       "reason": best["reason"] if best else f"no setup ({srow['trend']} trend)"}
             else:
                 sig = signals.entry_signal(m["bars"], m["last"], s)
             row = {"symbol": sym, "sector": info["sector"], "element": info["element"], "slot": info["slot"], **sig}
@@ -215,7 +237,9 @@ def plan(session: str = "preclose") -> dict:
                 blocked = (f"encumbered: {info['slot']} slots {sl['used']}/{sl['cap']} "
                            f"({', '.join(sl.get('items', []))}); free one before adding another")
             elif b.get("weight", 0) <= 0:
-                blocked = f"War Council: {info['sector']} has no weight (falling or below its 20-day trend)"
+                st_name = ((board_view or {}).get("sectors", {}).get(info["sector"], {}) or {}).get("state")
+                blocked = (f"War Council: {info['sector']} has no budget"
+                           + (f" (scanner: {st_name})" if st_name else " (falling or below trend)"))
             elif cap_room < m["last"]:
                 blocked = (f"exposure ceiling: invested {invested / total:.0%} of HP vs max "
                            f"{lim.get('max_total_invested_pct', 100):.0f}%")
@@ -235,7 +259,7 @@ def plan(session: str = "preclose") -> dict:
             "invested_pct": round(invested / total * 100, 1) if total else 0, "cap_room": round(cap_room, 2),
             "council": council["sectors"], "holdings": holdings_review(c, acct, budgets, atrs, divcal, health),
             "pyramid": pyramid_candidates(c, acct, health, budgets, lim, cap_room, bp, entries_allowed, session),
-            "dividend_calendar": divcal,
+            "dividend_calendar": divcal, "scanner": board_view,
             "manage": manage, "entries": entries}
 
 
@@ -247,6 +271,18 @@ def council_report(c: dict, mk: dict, acct: dict) -> dict:
     """War Council: sector strength -> weights -> dollar budgets under the exposure ceiling."""
     sw = c.get("sector_weights", {})
     lb = sw.get("lookback_days", 20)
+    tilts = {k: v["mult"] for k, v in _tilts().items()}
+    board = None
+    if c.get("scanner", {}).get("enabled"):
+        try:
+            from dreadfox import scanner
+            board = scanner.load()
+        except Exception:
+            board = None
+    if board:
+        rows = signals.council_from_scanner(board["sectors"], tilts,
+                                            c["scanner"].get("reversal", {}).get("min_weight", 0.10))
+        return _budgets(c, rows, acct)
     strengths = {}
     for sym, a in c.get("assets", {}).items():
         if not a.get("enabled", True) or sym not in mk:
@@ -255,8 +291,12 @@ def council_report(c: dict, mk: dict, acct: dict) -> dict:
             continue
         sec = (a.get("sectors") or ["Unclassified"])[0]
         strengths.setdefault(sec, []).append(signals.sector_strength(mk[sym]["bars"], mk[sym]["last"], lb))
-    tilts = {k: v["mult"] for k, v in _tilts().items()}
     rows = signals.council_weights(strengths, tilts)
+    return _budgets(c, rows, acct)
+
+
+def _budgets(c: dict, rows: dict, acct: dict) -> dict:
+    """Dollar budgets per sector under the exposure ceiling, from council weights."""
     invested_by = {}
     for p in acct["positions"]:
         sec = game.asset_info(p["symbol"], c)["sector"]
@@ -271,8 +311,7 @@ def council_report(c: dict, mk: dict, acct: dict) -> dict:
                         "room": round(ceiling * w - inv, 2), "scored": sec in rows}
     for sec, r in rows.items():
         r.update(budgets[sec])
-        r["element"] = game.asset_info(next(t for t, a in c["assets"].items()
-                                            if (a.get("sectors") or [""])[0] == sec), c)["element"]
+        r["element"] = c.get("elements", {}).get(sec, {}).get("name", "")
     return {"sectors": dict(sorted(rows.items(), key=lambda x: -x[1]["weight"])), "budgets": budgets,
             "ceiling": round(ceiling, 2)}
 
@@ -421,9 +460,15 @@ def judge_vetoes() -> list:
     judged = {e["veto_id"] for e in game.read_journal() if e["event"] == "veto_judged"}
     out = []
     for e in game.read_journal():
-        if e["event"] != "veto" or e["veto_id"] in judged or e["symbol"] not in mk:
+        if e["event"] != "veto" or e["veto_id"] in judged:
             continue
-        after = [b for b in mk[e["symbol"]]["bars"] if b["date"] > e["date"]]
+        src = mk.get(e["symbol"], {}).get("bars")
+        if not src:
+            from dreadfox import indicators
+            src = indicators.bars_for([e["symbol"]]).get(e["symbol"])
+        if not src:
+            continue
+        after = [b for b in src if b["date"] > e["date"]]
         j = signals.judge_veto(e["ref"], after, c["strategy"], horizon)
         if j["verdict"] != "pending":
             game.append("veto_judged", veto_id=e["veto_id"], symbol=e["symbol"], **j)

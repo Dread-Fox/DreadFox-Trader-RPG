@@ -42,8 +42,8 @@ work anyway (e.g. reconciling a fill or recording news); never enter a trade out
    - `get_portfolio` and `get_equity_positions` for `{TRADING_ACCOUNT}` (the trading account), and `get_portfolio` for the
      MCP account `{MCP_ACCOUNT}` (shown separately; the Fox does not trade it)
    - `get_equity_quotes` for every unlocked ticker (see `dreadfox/state/limits.json` → `allowlist`) and every held symbol
-   - `get_equity_historicals` for the unlocked tickers **and every held symbol**: `interval: "day"`,
-     `start_time` = 45 days ago (the War Council scores sectors from these bars; a sector without bars is "unknown")
+   - `get_equity_historicals` for **every held symbol** only: `interval: "day"`, `start_time` = 45 days ago.
+     (The **sector scanner** fetches the whole 63-ticker universe itself; `raid plan` includes its board.)
    - `get_earnings_calendar` for the unlocked tickers, next 14 days
 4. Write `dreadfox/state/snapshot.json` in the format documented at the top of `dreadfox/raid.py`.
    Paste the connector's bars **as returned** (raw `begins_at`/`open_price`/... fields are accepted; keep the
@@ -91,6 +91,11 @@ work anyway (e.g. reconciling a fill or recording news); never enter a trade out
      - Income ETFs show as `avoid` in entries outside their window: never buy them then.
      - You may **tilt** a sector when news or memory justifies it (within the allowed range):
        `$PY -m dreadfox.raid tilt "<Sector>" <0.5-1.5> "<reason with evidence>"`; reset with `1.0`.
+   - **Scanner** (`scanner` in the plan; `$PY -m dreadfox.scanner board` for the full board): sectors are ranked by
+     uptrend strength vs SPY (leading / strong / neutral / weak / sold_off / finding_support). The War Council funds
+     sectors by that ranking; sectors **finding support** get a minimum weight for **reversal** entries.
+     Each entry candidate names its `setup`: `dip_bounce`, `breakout`, `trend_pullback` or `reversal`.
+     A `scan` trigger means the watcher's intraday scan found a strong new setup: treat it like a candidate.
 6. **Candidates** (`action: candidate` or `harvest_buy`, in `preclose` and `event` sessions; `watch` rows are setups
    to note, not trade). A `harvest_buy` is an income ETF inside its pre-ex-dividend window (`harvest` has the
    ex-date and dividend); the Warden checks the dividend is real and the window is right (buy no later than the

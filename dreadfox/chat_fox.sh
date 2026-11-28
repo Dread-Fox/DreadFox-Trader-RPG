@@ -22,7 +22,7 @@ $($PY -m dreadfox.chat prompt)
       "Bash(.venv/bin/python -m dreadfox.raid open-raids)" "Bash(.venv/bin/python -m dreadfox.raid record-open:*)" \
       "Bash(.venv/bin/python -m dreadfox.raid record-close:*)" \
       "Bash(.venv/bin/python -m dreadfox.memory:*)" "Bash(.venv/bin/python -m dreadfox.dividends)" \
-      "Bash(.venv/bin/python -m dreadfox.game status)" \
+      "Bash(.venv/bin/python -m dreadfox.game status)" "Bash(.venv/bin/python -m dreadfox.scanner board)" \
       "Bash(.venv/bin/python -m dreadfox.settings get:*)" "Bash(.venv/bin/python -m dreadfox.settings propose:*)" \
       "Bash(.venv/bin/python -m dreadfox.settings pending)" "Bash(.venv/bin/python -m dreadfox.settings standing:*)" \
       "Bash(.venv/bin/python -m dreadfox.settings standing-add:*)" "Bash(.venv/bin/python -m dreadfox.settings standing-remove:*)" \

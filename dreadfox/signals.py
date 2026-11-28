@@ -161,6 +161,28 @@ def council_weights(strengths: dict, tilts: dict | None = None) -> dict:
     return rows
 
 
+def council_from_scanner(sectors: dict, tilts: dict | None = None, min_weight: float = 0.10) -> dict:
+    """War Council weights from the scanner's sector ranking: weight follows a positive uptrend
+    score (x Fox tilt); sectors 'finding_support' get at least min_weight (support reversals);
+    falling sectors get nothing. Weights sum to 1 (or 0 when nothing qualifies)."""
+    tilts = tilts or {}
+    floors = {s: min_weight for s, r in sectors.items() if r.get("state") == "finding_support"}
+    pos = {s: max(0.0, r["score"]) * float(tilts.get(s, 1.0)) for s, r in sectors.items() if s not in floors}
+    pos = {s: v for s, v in pos.items() if v > 0}
+    room = max(0.0, 1.0 - sum(floors.values())) if pos else 0.0
+    total = sum(pos.values())
+    rows = {}
+    for s, r in sectors.items():
+        w = floors.get(s, 0.0) + (room * pos[s] / total if s in pos and total else 0.0)
+        rows[s] = {"score": r["score"], "state": r.get("state"), "rank": r.get("rank"),
+                   "tilt": float(tilts.get(s, 1.0)), "weight": round(w, 4),
+                   "ret_pct": r.get("rs20"), "trend": r.get("uptrend_share")}
+    if floors and not pos:                       # only support plays qualify: floors are the whole budget
+        for s in floors:
+            rows[s]["weight"] = round(min_weight, 4)
+    return rows
+
+
 # ---------------- ATR trailing stops ----------------
 
 def atr_pct(bars: list, period: int = 14) -> float | None:
