@@ -1,0 +1,168 @@
+"""Account wards run by the watcher every poll (no AI):
+
+  Brink Ward     margin-call guard. cushion = equity - sum(maintenance_ratio x position value).
+                 cushion < block_pct of equity: no new buys + alert.
+                 cushion < sell_pct: sell positions IN GAIN (biggest gain first, by trailing stop,
+                 overriding Hunter's Patience protection) until the cushion is back at block_pct.
+  Daily loss     equity down >= pct_of_hp since the day's first poll: no new buys today + alert.
+  Windfall       exposure was over the ceiling (or no room) and now has room for a real order:
+                 wake the Fox so rising prices are put to work.
+State in state/wards.json; the broker refuses buys while a ward blocks them.
+"""
+import json
+import math
+import time
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
+from dreadfox import game
+
+ET = ZoneInfo("America/New_York")
+STATE_F = game.STATE / "wards.json"
+RATIOS = game.STATE / "margin_ratios.json"
+
+
+def maintenance_ratios(rh, symbols: list) -> dict:
+    """Robinhood's maintenance ratio per symbol (cached a day)."""
+    cache = json.loads(RATIOS.read_text()) if RATIOS.exists() else {}
+    today = datetime.now(ET).date().isoformat()
+    need = [s for s in symbols if cache.get(s, {}).get("d") != today]
+    for s in need:
+        try:
+            ins = rh.get_instruments_by_symbols(s)[0]
+            cache[s] = {"r": float(ins.get("maintenance_ratio") or 1.0), "d": today}
+        except Exception:
+            cache.setdefault(s, {"r": 1.0, "d": ""})              # unknown: assume fully required
+    game.STATE.mkdir(exist_ok=True)
+    RATIOS.write_text(json.dumps(cache))
+    return {s: cache[s]["r"] for s in symbols if s in cache}
+
+
+def cushion(cash: float, positions: dict, prices: dict, ratios: dict) -> dict:
+    """Pure: equity, maintenance requirement and cushion (positions {sym: {qty}})."""
+    value = {s: float(p["qty"]) * prices.get(s, 0.0) for s, p in positions.items()}
+    equity = cash + sum(value.values())
+    req = sum(ratios.get(s, 1.0) * v for s, v in value.items())
+    cush = equity - req
+    return {"equity": round(equity, 2), "requirement": round(req, 2), "cushion": round(cush, 2),
+            "cushion_pct": round(cush / equity * 100, 2) if equity > 0 else -100.0,
+            "invested": round(sum(value.values()), 2), "borrowed": round(max(0.0, -cash), 2)}
+
+
+def brink_level(c: dict, cush_pct: float) -> str:
+    b = c.get("brink_ward", {})
+    if not b.get("enabled", True):
+        return "off"
+    if cush_pct < b.get("sell_pct", 3.0):
+        return "danger"
+    if cush_pct < b.get("block_pct", 10.0):
+        return "warning"
+    return "ok"
+
+
+def sell_plan(c: dict, cu: dict, positions: dict, prices: dict, ratios: dict, committed: dict) -> list:
+    """Pure: which gains to sell (whole shares) to lift the cushion back to block_pct.
+    Selling V of a position lowers the requirement by ratio x V (equity unchanged, loan repaid)."""
+    target = c.get("brink_ward", {}).get("block_pct", 10.0) / 100 * cu["equity"]
+    need = target - cu["cushion"]
+    if need <= 0:
+        return []
+    min_gain = c.get("iron_purse", {}).get("min_lock_pct", 0.5)
+    gains = []
+    for s, p in positions.items():
+        px, cost = prices.get(s, 0.0), float(p.get("avg_cost") or 0)
+        free = math.floor(float(p["qty"])) - int(committed.get(s, 0))
+        if px <= 0 or cost <= 0 or free < 1 or (px / cost - 1) * 100 < min_gain:
+            continue
+        gains.append((free * (px - cost), s, px, free))
+    out = []
+    for _, s, px, free in sorted(gains, reverse=True):
+        r = max(ratios.get(s, 0.3), 0.05)
+        qty = min(free, math.ceil(need / (r * px)))
+        out.append({"symbol": s, "qty": qty, "price": px})
+        need -= qty * px * r
+        if need <= 0:
+            break
+    return out
+
+
+def _load() -> dict:
+    return json.loads(STATE_F.read_text()) if STATE_F.exists() else {}
+
+
+def blocking() -> str | None:
+    """Reason new buys are blocked right now (read by the broker guard), or None."""
+    st = _load()
+    if not st or time.time() - st.get("t", 0) > 15 * 60:
+        return None                                           # stale: the watcher isn't running
+    if st.get("brink") in ("warning", "danger"):
+        return f"Brink Ward: margin cushion {st['cushion']['cushion_pct']}% of equity is below " \
+               f"{game.cfg().get('brink_ward', {}).get('block_pct', 10)}%"
+    if st.get("day_halt") == datetime.now(ET).date().isoformat():
+        return f"daily loss limit hit ({st.get('day_change_pct')}% today): no new buys until tomorrow"
+    return None
+
+
+def run(broker, cash: float, positions: dict, quotes: dict, log=print) -> list:
+    """Called by the watcher each poll. Returns triggers (windfall) for the Fox."""
+    from dreadfox import notify
+    c = game.cfg()
+    st = _load()
+    prices = {s: q["price"] for s, q in quotes.items()}
+    ratios = maintenance_ratios(broker.rh, sorted(positions))
+    cu = cushion(cash, positions, prices, ratios)
+    level = brink_level(c, cu["cushion_pct"])
+    now = time.time()
+    today = datetime.now(ET).date().isoformat()
+    out = []
+    # --- Brink Ward ---
+    if level != st.get("brink") or (level != "ok" and now - st.get("brink_alert_t", 0) > 3600):
+        if level in ("warning", "danger"):
+            notify.send("Brink Ward", f"margin cushion ${cu['cushion']:,.0f} ({cu['cushion_pct']}% of equity "
+                                      f"${cu['equity']:,.0f}); borrowed ${cu['borrowed']:,.0f}. "
+                                      + ("Selling gains to restore it." if level == "danger" else "New buys blocked."),
+                        "urgent" if level == "danger" else "high", "rotating_light")
+            st["brink_alert_t"] = now
+        elif st.get("brink") in ("warning", "danger"):
+            notify.send("Brink Ward", f"cushion restored: {cu['cushion_pct']}% of equity.", "default", "white_check_mark")
+    if level == "danger" and now - st.get("brink_sell_t", 0) > 10 * 60:
+        committed = {}
+        for o in broker.open_orders():
+            if o.get("side") == "sell":
+                s_ = broker._symbol(o["instrument"])
+                committed[s_] = committed.get(s_, 0) + int(float(o["quantity"]))
+        for row in sell_plan(c, cu, positions, prices, ratios, committed):
+            try:
+                broker.scale_out(row["symbol"], row["qty"], "auto", "Brink Ward: restore the margin cushion")
+                log(f"brink ward: selling {row['qty']} {row['symbol']} by trailing stop")
+                notify.send("Brink Ward", f"selling {row['qty']} {row['symbol']} (in gain) by trailing stop to "
+                                          "restore the margin cushion.", "high", "rotating_light")
+            except Exception as e:
+                log(f"brink ward: {row['symbol']} not sold: {e}")
+        st["brink_sell_t"] = now
+    # --- daily loss limit ---
+    if st.get("day") != today:
+        st.update({"day": today, "day_start_equity": cu["equity"], "day_halt": None, "windfall_room": None})
+    start = st.get("day_start_equity") or cu["equity"]
+    change = (cu["equity"] / start - 1) * 100 if start > 0 else 0.0
+    dl = c.get("daily_loss_limit", {})
+    if dl.get("pct_of_hp") and change <= -dl["pct_of_hp"] and st.get("day_halt") != today:
+        st["day_halt"] = today
+        notify.send("Daily loss limit", f"equity is {change:.1f}% today (limit {dl['pct_of_hp']}%): no new buys "
+                                        "until tomorrow; exits and stops still work.", "high", "warning")
+    # --- Windfall ---
+    ceiling = cu["equity"] * c.get("exposure", {}).get("max_total_invested_pct", 100) / 100
+    room = ceiling - cu["invested"]
+    wf = c.get("windfall", {})
+    min_room = wf.get("min_room_dollars", 150)
+    had_room = st.get("windfall_room")
+    if wf.get("enabled", True) and level == "ok" and st.get("day_halt") != today and room >= min_room \
+            and had_room is not None and had_room < min_room:    # room OPENED (not just present at start)
+        out.append({"kind": "windfall", "symbol": "ACCOUNT",
+                    "detail": f"room under the {c['exposure']['max_total_invested_pct']:.0f}% ceiling opened: "
+                              f"${room:,.0f} (equity ${cu['equity']:,.0f})"})
+    st["windfall_room"] = round(room, 2)
+    st.update({"t": now, "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), "cushion": cu,
+               "brink": level, "day_change_pct": round(change, 2), "room": round(room, 2)})
+    STATE_F.write_text(json.dumps(st, indent=1))
+    return out

@@ -233,7 +233,11 @@ def plan(session: str = "preclose") -> dict:
             row["size"] = sz
             row["sector_budget"] = b
             blocked = None
-            if sl.get("full"):
+            from dreadfox import wards
+            ward = wards.blocking()
+            if ward:
+                blocked = ward
+            elif sl.get("full"):
                 blocked = (f"encumbered: {info['slot']} slots {sl['used']}/{sl['cap']} "
                            f"({', '.join(sl.get('items', []))}); free one before adding another")
             elif b.get("weight", 0) <= 0:
@@ -260,7 +264,7 @@ def plan(session: str = "preclose") -> dict:
             "council": council["sectors"], "holdings": holdings_review(c, acct, budgets, atrs, divcal, health),
             "pyramid": pyramid_candidates(c, acct, health, budgets, lim, cap_room, bp, entries_allowed, session),
             "quick_strikes": _quick_strikes(c, sheet, budgets, cap_room, bp, entries_allowed, session),
-            "dividend_calendar": divcal, "scanner": board_view,
+            "dividend_calendar": divcal, "scanner": board_view, "wards": _wards_view(),
             "manage": manage, "entries": entries}
 
 
@@ -525,6 +529,12 @@ def pyramid_candidates(c, acct, health, budgets, lim, cap_room, bp, entries_allo
         out.append({**row, "action": act, "qty": qty, "base_qty": base, "price": px,
                     "blocked_by": blocked or (None if entries_allowed else f"adds only in preclose/event ('{session}')")})
     return out
+
+
+def _wards_view():
+    from dreadfox import wards
+    st = wards._load()
+    return {k: st.get(k) for k in ("ts", "brink", "cushion", "day_change_pct", "day_halt", "room")} if st else None
 
 
 def _quick_strikes(c, sheet, budgets, cap_room, bp, entries_allowed, session):

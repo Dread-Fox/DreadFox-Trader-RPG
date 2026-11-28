@@ -83,6 +83,11 @@ work anyway (e.g. reconciling a fill or recording news); never enter a trade out
        like an entry (the Warden reviews it); if it stands: `broker buy <SYM> <qty> "Hunter's Patience: add on pullback"`,
        then `$PY -m dreadfox.raid record-add <SYM> <qty> <fill> --rationale "<debate summary>"`.
      - When a holding is fully sold (any way), `$PY -m dreadfox.raid record-position-closed <SYM>` (resets its add count).
+   - **Wards** (`wards` in the plan; the watcher runs them): the **Brink Ward** (margin-call guard: below a 10%
+     cushion no buys; below 3% it sells gains itself by trailing stop, even protected winners), the **daily loss
+     limit** (no buys after a 5% day), the **Twilight Exit** (leveraged ETFs closed before 18:00 MT, losers only
+     with the user's click), and **windfall** triggers (room opened under the ceiling: look for candidates).
+     Never work around a ward; report it.
    - **Quick Strikes** (`quick_strikes` in the plan; a `scalp` trigger): small VWAP-pullback scalps in the top
      uptrend sectors, on tickers whose past pullbacks reached the target most of the time (`hit_rate`). For each
      `action: quick_strike` row (no debate needed, they're tiny; the Warden only checks earnings today/tomorrow):

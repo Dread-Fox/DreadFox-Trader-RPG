@@ -1,0 +1,63 @@
+"""Brink Ward, daily-loss and Twilight Exit logic (pure parts)."""
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from dreadfox import game, twilight, wards
+
+C = game.cfg()
+
+
+def test_cushion_matches_your_account_shape():
+    pos = {"MU": {"qty": 14, "avg_cost": 641.4}, "SPCX": {"qty": 13, "avg_cost": 132.64}}
+    cu = wards.cushion(-7865.73, pos, {"MU": 645.66, "SPCX": 132.63}, {"MU": 0.30, "SPCX": 0.30})
+    assert cu["equity"] == round(-7865.73 + 14 * 645.66 + 13 * 132.63, 2)
+    assert cu["requirement"] == round(0.30 * (14 * 645.66 + 13 * 132.63), 2)
+    assert cu["borrowed"] == 7865.73
+
+
+def test_brink_levels():
+    assert wards.brink_level(C, 25) == "ok"
+    assert wards.brink_level(C, 9.9) == "warning"
+    assert wards.brink_level(C, 2.0) == "danger"
+
+
+def test_sell_plan_sells_biggest_gains_only_until_restored():
+    pos = {"A": {"qty": 10, "avg_cost": 100}, "B": {"qty": 10, "avg_cost": 100}, "L": {"qty": 10, "avg_cost": 100}}
+    prices = {"A": 130.0, "B": 110.0, "L": 90.0}                 # L is at a loss: never sold
+    ratios = {"A": 0.3, "B": 0.3, "L": 0.3}
+    cu = wards.cushion(-2000, pos, prices, ratios)              # equity 1300, req 990, cushion 310 (23.8%)
+    assert wards.sell_plan(C, cu, pos, prices, ratios, {}) == []
+    cu = wards.cushion(-2600, pos, prices, ratios)              # equity 700, cushion -290
+    plan = wards.sell_plan(C, cu, pos, prices, ratios, {})
+    assert plan and plan[0]["symbol"] == "A" and all(r["symbol"] != "L" for r in plan)
+    freed = sum(r["qty"] * prices[r["symbol"]] * 0.3 for r in plan)
+    assert freed >= 0.10 * cu["equity"] - cu["cushion"]
+
+
+def test_sell_plan_skips_committed_shares():
+    pos = {"A": {"qty": 10, "avg_cost": 100}}
+    cu = wards.cushion(-1200, pos, {"A": 130.0}, {"A": 0.3})
+    assert wards.sell_plan(C, cu, pos, {"A": 130.0}, {"A": 0.3}, {"A": 10}) == []
+
+
+MT = ZoneInfo("America/Denver")
+LE = C["leveraged_exit"]
+
+
+def test_twilight_phases():
+    assert twilight.phase(datetime(2026, 11, 30, 13, 0, tzinfo=MT), LE) == "none"
+    assert twilight.phase(datetime(2026, 11, 30, 14, 30, tzinfo=MT), LE) == "stage"
+    assert twilight.phase(datetime(2026, 11, 30, 17, 55, tzinfo=MT), LE) == "sweep"
+    assert twilight.phase(datetime(2026, 11, 30, 18, 5, tzinfo=MT), LE) == "none"
+    assert twilight.phase(datetime(2026, 11, 28, 15, 0, tzinfo=MT), LE) == "none"    # Saturday
+
+
+def test_twilight_ladder_and_floor():
+    assert twilight.ladder(31.62, 33.20, 30.0) == [32.41, 33.2, 33.99]
+    assert twilight.ladder(31.62, 33.20, 33.0) == [33.0, 33.2, 33.99]                # never below cost
+    assert twilight.split(10) == [4, 3, 3] and twilight.split(2) == [1, 1]
+
+
+def test_twilight_applies_to_leveraged_without_24h():
+    assert twilight.applies("AGQ", C) and twilight.applies("SQQQ", C)
+    assert not twilight.applies("MU", C) and not twilight.applies("SLV", C)

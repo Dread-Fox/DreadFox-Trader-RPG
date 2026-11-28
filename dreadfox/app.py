@@ -123,11 +123,24 @@ class ChatView:
             if at_end or force:
                 log.see("end")
         self.status.config(text="the Fox is thinking…" if chat_mod.busy() else "")
-        pm = st.PENDING.stat().st_mtime if st.PENDING.exists() else 0
+        from dreadfox import approvals
+        pm = (st.PENDING.stat().st_mtime if st.PENDING.exists() else 0,
+              approvals.F.stat().st_mtime if approvals.F.exists() else 0, len(approvals.pending()))
         if force or pm != self._seen_pend:
             self._seen_pend = pm
             for w in self.pending.winfo_children():
                 w.destroy()
+            for item in approvals.pending():
+                fr = tk.Frame(self.pending, bg="#3a1418")
+                fr.pack(fill="x", pady=(self.app.px(2), 0))
+                tk.Label(fr, text=f"⚠ {item['reason']}. Sell {item['qty']} {item['symbol']} at a loss? "
+                                  "(no answer = hold)", fg="#f0b0a0", bg="#3a1418", font=self.app.F(9), anchor="w",
+                         justify="left", wraplength=max(100, self.box.winfo_width() - self.app.px(220))).pack(
+                    side="left", fill="x", expand=True, padx=self.app.px(4))
+                tk.Button(fr, text="Hold", bg="#2a2033", fg=TEXT, relief="flat", font=self.app.F(9),
+                          command=lambda i=item["id"]: self.app.loss(i, False)).pack(side="right", padx=2)
+                tk.Button(fr, text="Sell at a loss", bg="#c0302a", fg=TEXT, relief="flat", font=self.app.F(9, "bold"),
+                          command=lambda i=item["id"]: self.app.loss(i, True)).pack(side="right", padx=2)
             for item in st._read(st.PENDING, []):
                 fr = tk.Frame(self.pending, bg=PANEL)
                 fr.pack(fill="x", pady=(self.app.px(2), 0))
@@ -183,6 +196,10 @@ class App:
                           command=lambda k=key: self.show(k))
             b.pack(fill="x", padx=self.px(4), pady=(self.px(4), 0), ipady=self.px(6))
             self.nav[key] = (b, icon, label)
+        self.rh_btn = tk.Button(self.side, text="● Robinhood", anchor="w", bg=PANEL, fg=MUTED, relief="flat",
+                                activebackground="#2a2033", font=self.F(10), command=self.reconnect)
+        self.rh_btn.pack(side="bottom", fill="x", padx=self.px(4), pady=(0, self.px(2)), ipady=self.px(4))
+        self.rh = {"status": "unknown", "detail": ""}
         self.pause_btn = tk.Button(self.side, text="⏸  Pause", anchor="w", bg=PANEL, fg=TEXT, relief="flat",
                                    activebackground="#2a2033", font=self.F(11), command=self.toggle_pause)
         self.pause_btn.pack(side="bottom", fill="x", padx=self.px(4), pady=self.px(8), ipady=self.px(6))
@@ -195,7 +212,9 @@ class App:
         self._build_overview()
         self.root.bind("<Configure>", self._on_root_resize)
         self.show(page if page in dict((k, 1) for k, _, _ in PAGES) else "overview")
+        self._draw_wards()
         self.refresh()
+        self._rh_check()
 
     # ---------- helpers ----------
     def px(self, v):
@@ -254,6 +273,7 @@ class App:
             for k, (b, icon, label) in self.nav.items():
                 b.config(text=icon if compact else f"{icon}  {label}")
             self._sync_pause()
+            self._rh_show(self.rh)
             self._layout_overview()
 
     # ---------- overview ----------
@@ -298,6 +318,8 @@ class App:
         self.mana_lbl.pack(fill="x")
         self.other_lbl = tk.Label(R, text="", fg=MUTED, bg=BG, font=F(9))
         self.other_lbl.pack(fill="x")
+        self.ward_lbl = tk.Label(R, text="", fg=MUTED, bg=BG, font=F(10, "bold"))
+        self.ward_lbl.pack(fill="x")
         self.info = tk.Label(R, text="", fg=MUTED, bg=BG, font=F(10), justify="center")
         self.info.pack(fill="x")
         self.msg = tk.Label(R, text="", fg=TEXT, bg=PANEL, font=F(10), justify="left", anchor="w",
@@ -312,7 +334,7 @@ class App:
         self._layout_overview()
 
     def _wrap_right(self, width):
-        for lbl in (self.msg, self.info, self.mana_lbl, self.other_lbl):
+        for lbl in (self.msg, self.info, self.mana_lbl, self.other_lbl, self.ward_lbl):
             lbl.config(wraplength=max(120, width - self.px(30)))
 
     def _layout_overview(self):
@@ -488,6 +510,20 @@ class App:
                 x0 = 2 + k * seg
                 cv.create_rectangle(x0, pad, x0 + seg - 1, bh - pad, outline="", fill=col)
 
+    def _draw_wards(self):
+        from dreadfox import wards
+        st = wards._load()
+        if not st.get("cushion"):
+            self.ward_lbl.config(text="🛡 Brink Ward: waiting for the watcher (market days)", fg=MUTED)
+            return
+        cu, lvl = st["cushion"], st.get("brink", "ok")
+        col = {"ok": "#3fa34d", "warning": "#e0904a", "danger": "#e0524a"}.get(lvl, MUTED)
+        when = datetime.fromisoformat(st["ts"]).astimezone().strftime("%a %H:%M")
+        halt = " · DAILY LOSS LIMIT: no buys today" if st.get("day_halt") == st.get("day") else ""
+        self.ward_lbl.config(fg=col, text=f"🛡 Brink Ward {lvl.upper()}: cushion ${cu['cushion']:,.0f} "
+                                         f"({cu['cushion_pct']}%) · today {st.get('day_change_pct', 0):+.1f}% · "
+                                         f"room ${st.get('room', 0):,.0f} · {when}{halt}")
+
     def _draw_msg(self):
         a = self.agent
         try:
@@ -628,6 +664,103 @@ class App:
         self.pages["control"] = pg
         self.control = ControlPanel(pg, self.F, embed=True)
 
+    # ---------- Robinhood connection ----------
+    def _rh_check(self):
+        """Background: is the saved session valid? (a read-only call; never starts a login)"""
+        def work():
+            import pickle
+            import requests
+            st = {"status": "needs_login", "detail": "no saved session"}
+            try:
+                d = pickle.load(open(Path.home() / ".config" / "rh_individual" / "robinhoodsession.pickle", "rb"))
+                r = requests.get("https://api.robinhood.com/positions/?nonzero=true", timeout=15,
+                                 headers={"Authorization": f"{d['token_type']} {d['access_token']}"})
+                st = {"status": "connected" if r.status_code == 200 else "needs_login",
+                      "detail": "" if r.status_code == 200 else f"session refused (HTTP {r.status_code})"}
+            except requests.RequestException as e:
+                st = {"status": "offline", "detail": f"no network: {type(e).__name__}"}
+            except Exception as e:
+                st = {"status": "needs_login", "detail": f"{type(e).__name__}: {e}"}
+            self.root.after(0, lambda: self._rh_show(st))
+        threading.Thread(target=work, daemon=True).start()
+        self.root.after(5 * 60 * 1000, self._rh_check)
+
+    def _rh_show(self, st):
+        self.rh = st
+        col = {"connected": "#3fa34d", "needs_login": "#e0524a", "offline": "#e0904a",
+               "connecting": "#d9a441"}.get(st["status"], MUTED)
+        label = {"connected": "Robinhood", "needs_login": "Reconnect", "offline": "Offline",
+                 "connecting": "Connecting…"}.get(st["status"], "Robinhood")
+        self.rh_btn.config(text="●" if self.compact else f"●  {label}", fg=col)
+
+    def reconnect(self):
+        """Log the broker in again (saved session first, then your credentials file). If Robinhood asks
+        for an SMS/email code the app asks you for it; app approvals are waited for (2 minutes)."""
+        import subprocess
+        from tkinter import messagebox, simpledialog
+        if self.rh.get("status") == "connected" and not messagebox.askyesno(
+                "Robinhood", "The session is connected. Check it again anyway?", parent=self.root):
+            return
+        self._rh_show({"status": "connecting", "detail": ""})
+        proc = subprocess.Popen([sys.executable, "-m", "rh_individual.broker", "login"], cwd=HERE.parent,
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+        def ask_code(kind):
+            code = simpledialog.askstring("Robinhood verification", f"Enter the {kind} code Robinhood sent you:",
+                                          parent=self.root)
+            try:
+                proc.stdin.write(((code or "") + "\n").encode())
+                proc.stdin.flush()
+            except OSError:
+                pass
+
+        def work():
+            buf = ""
+            while True:
+                ch = proc.stdout.read(1)
+                if not ch:
+                    break
+                buf += ch.decode(errors="replace")
+                low = buf.lower()
+                if "verification code sent" in low and low.rstrip().endswith(":"):
+                    kind = "SMS" if "sms" in low[-80:] else "email"
+                    buf = ""
+                    self.root.after(0, lambda k=kind: ask_code(k))
+                elif "check robinhood app" in low:
+                    buf = ""
+                    self.root.after(0, lambda: self.rh_btn.config(text="●  Approve in the Robinhood app"))
+            ok = proc.wait() == 0
+            st = {"status": "connected" if ok else "needs_login", "detail": "" if ok else buf[-200:]}
+            (game.STATE / "rh_status.json").write_text(json.dumps({**st, "by": "app",
+                                                                   "ts": datetime.now().astimezone().isoformat()}))
+            self.root.after(0, lambda: self._rh_show(st))
+            if not ok:
+                self.root.after(0, lambda: messagebox.showerror("Robinhood", f"Login failed:\n{buf[-400:]}",
+                                                                parent=self.root))
+        threading.Thread(target=work, daemon=True).start()
+
+    def loss(self, rid, sell):
+        from tkinter import messagebox
+        from dreadfox import approvals
+        if not sell:
+            approvals.resolve(rid)
+            chat_mod.append("system", "You chose to hold (the Oath stands).")
+            self.refresh_chats(force=True)
+            return
+        item = next((r for r in approvals.pending() if r["id"] == rid), None)
+        if not item or not messagebox.askyesno("Sell at a loss", f"Sell {item['qty']} {item['symbol']} below cost?\n"
+                                               f"{item['reason']}", parent=self.root):
+            return
+
+        def work():
+            try:
+                approvals.sell_at_loss(rid)
+                chat_mod.append("system", f"Sold {item['qty']} {item['symbol']} at a loss (your approval).")
+            except Exception as e:
+                chat_mod.append("system", f"Could not sell {item['symbol']}: {e}")
+            self.root.after(0, lambda: self.refresh_chats(force=True))
+        threading.Thread(target=work, daemon=True).start()
+
     # ---------- pause ----------
     def toggle_pause(self):
         if KILL.exists():
@@ -672,6 +805,12 @@ class App:
         except Exception as ex:
             for c in self.chats:
                 c.status.config(text=f"⚠ {ex}")
+        try:
+            from dreadfox import wards
+            if self._changed(wards.STATE_F):
+                self._draw_wards()
+        except Exception:
+            pass
         self._ensure_anim()
         self._sync_pause()
         self.root.after(2000, self.refresh)

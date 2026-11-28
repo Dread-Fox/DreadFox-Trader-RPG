@@ -10,6 +10,8 @@ Triggers (settings in config.json -> "triggers"):
   scalp     a Quick Strike is ready (VWAP pullback in a top uptrend sector); with scalping.executor =
             "watcher" it is placed at once instead of waking the Fox. After eod_cancel_et unfilled
             Quick Strike targets are cancelled and the shares kept as holdings.
+  windfall  rising prices opened room under the exposure ceiling (wards.py)
+  Also: Brink Ward margin guard + daily loss limit (wards.py) and the Twilight Exit (twilight.py).
   scan      the sector scanner (every scanner.intraday.every_min in regular hours) found a strong new
             setup (score >= min_score) in a sector the War Council funds
 Also runs the Oath of the Iron Purse ratchet (dreadfox/ratchet.py) on every poll.
@@ -112,6 +114,13 @@ def evaluate(st: dict, cfg: dict, quotes: dict, positions: dict, raids: list, ne
                         "detail": f"{len(fresh)} new item(s)",
                         "headlines": [n["title"][:200] for n in fresh[:5]]})
     return out
+
+
+def rh_status(status: str, detail: str = "") -> None:
+    """Robinhood connection status for the app's sidebar light and Reconnect button."""
+    (game.STATE / "rh_status.json").write_text(json.dumps(
+        {"status": status, "detail": detail[:200], "ts": datetime.now().astimezone().isoformat(timespec="seconds"),
+         "by": "watcher"}))
 
 
 def scan_triggers(st: dict, cfg: dict, rh, quotes: dict) -> list:
@@ -247,7 +256,9 @@ def main():
             try:
                 broker.login()
                 logged_in = True
+                rh_status("connected")
             except Exception as e:                   # not logged in yet: wait for the user
+                rh_status("needs_login", str(e))
                 print(f"watcher: login unavailable ({e}); retrying in 2 min", flush=True)
                 time.sleep(120)
                 continue
@@ -296,8 +307,19 @@ def main():
                                                    "price": quotes[s_]["price"]}
                                                   for s_, p_ in positions.items() if s_ in quotes]})
                 game.sync()
+                try:
+                    from dreadfox import wards
+                    pending += wards.run(broker, float(prof["portfolio_cash"]), positions, quotes,
+                                         log=lambda m: print(f"watcher: {m}", flush=True))
+                except Exception as e:
+                    print(f"watcher: wards error {type(e).__name__}: {e}", flush=True)
             except Exception as e:
                 print(f"watcher: account refresh failed: {e}", flush=True)
+            try:
+                from dreadfox import twilight
+                twilight.run(broker, positions, log=lambda m: print(f"watcher: {m}", flush=True))
+            except Exception as e:
+                print(f"watcher: twilight error {type(e).__name__}: {e}", flush=True)
             news = {}
             if time.time() - last_news >= t["poll_news_sec"]:
                 news = _news(rh, sorted(set(positions) | {r["symbol"] for r in raids}))
@@ -308,6 +330,7 @@ def main():
             if "401" in str(e) or "login" in str(e).lower():
                 logged_in = False
                 broker.reset_login()
+                rh_status("needs_login", str(e))
 
         running = proc is not None and proc.poll() is None
         if pending and not running:

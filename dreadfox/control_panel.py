@@ -54,7 +54,7 @@ FIELDS = [
     ("After hours", "leveraged_exit.price_band", "Sell price band", "choice", ["mid_to_ask", "mid_only", "ask_only"]),
     ("After hours", "leveraged_exit.final_sweep_minutes", "Final sweep to bid (min before cutoff)", "int", None),
     ("After hours", "leveraged_exit.ask_before_loss", "Ask me before selling at a loss", "bool", None),
-    ("After hours", "leveraged_exit.no_reply_default", "If I don't reply by the cutoff", "choice", ["hold", "close"]),
+    ("After hours", "leveraged_exit.no_reply_default", "If I don't reply by the cutoff (hold = the Oath)", "choice", ["hold"]),
     ("After hours", "orderbook.use_for_exits", "Read the order book for exits", "bool", None),
     ("After hours", "orderbook.use_for_entries", "Read the order book for entries", "bool", None),
     ("After hours", "orderbook.window_pct", "Book window around mid (%)", "num", None),
@@ -100,6 +100,11 @@ FIELDS = [
     ("Warden", "warden.xp_correct_veto", "Warden XP for a veto that proved right", "int", None),
     ("Warden", "warden.xp_wrong_veto", "Warden XP for a veto that proved wrong", "int", None),
 
+    ("Risk", "brink_ward.enabled", "🛡 Brink Ward: guard against margin calls", "bool", None),
+    ("Risk", "brink_ward.block_pct", "Brink Ward: block buys + alert when cushion below (% of equity)", "num", None),
+    ("Risk", "brink_ward.sell_pct", "Brink Ward: sell gains when cushion below (% of equity)", "num", None),
+    ("Risk", "windfall.enabled", "Windfall: wake the Fox when room opens under the ceiling", "bool", None),
+    ("Risk", "windfall.min_room_dollars", "Windfall: minimum room ($)", "num", None),
     ("Risk", "sizing.allow_margin", "Buys may use margin", "bool", None),
     ("Risk", "daily_loss_limit.pct_of_hp", "Daily loss limit (% of HP)", "num", None),
     ("Risk", "loss_review.required", "Review every losing close in memory", "bool", None),
@@ -157,7 +162,7 @@ TABS = ["Controls", "Strategy", "Iron Purse", "Patience", "Warden", "Risk", "Ski
         "Triggers", "Alerts", "All settings"]
 
 # settings that exist in config.json but that no code acts on yet (shown with a warning in the panel)
-NOT_ENFORCED = ("daily_loss_limit", "leveraged_exit", "orderbook", "rotation", "gadgets",
+NOT_ENFORCED = ("daily_loss_limit.scope", "daily_loss_limit.on_hit", "leveraged_exit.price_band", "orderbook", "rotation", "gadgets",
                 "day_trading", "warden.xp_", "display.refresh", "web_game", "loss_review")
 
 

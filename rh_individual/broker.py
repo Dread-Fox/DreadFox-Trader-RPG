@@ -237,6 +237,10 @@ def _guard(symbol: str, side: str, qty: float, ref_price: float) -> dict:
     if side == "buy":
         if not lim.get("trading_allowed", True):
             raise GuardError("trading not allowed (critical health): exits only")
+        from dreadfox import wards
+        why = wards.blocking()
+        if why:
+            raise GuardError(why)
         notional = qty * ref_price
         if notional > lim["max_dollars_per_order"]:
             raise GuardError(f"order ${notional:.2f} exceeds cap ${lim['max_dollars_per_order']}")
@@ -400,15 +404,36 @@ def scale_out(symbol: str, qty: int, trail_pct, reason: str = ""):
     return res
 
 
-def limit_sell(symbol: str, qty: int, limit_price: float, reason: str = ""):
-    """GTC limit sell (take-profit). The Oath allows it only at or above average cost."""
+def limit_sell(symbol: str, qty: int, limit_price: float, reason: str = "", extended: bool = False,
+               tif: str = "gtc"):
+    """Limit sell (take-profit / Twilight Exit). The Oath allows it only at or above average cost.
+    extended=True lets it fill in pre/after-hours (use tif='gfd')."""
     login()
     px = price(symbol)
     _guard(symbol, "sell", qty, px)
     _oath(symbol, limit_price, "limit sell")
     desc = {"action": "limit_sell", "symbol": symbol.upper(), "qty": qty, "limit_price": round(limit_price, 2),
-            "ref_price": px, "reason": reason}
-    return _send(rh.order_sell_limit, desc, symbol.upper(), qty, round(limit_price, 2), timeInForce="gtc")
+            "ref_price": px, "extended": extended, "reason": reason}
+    return _send(rh.order_sell_limit, desc, symbol.upper(), qty, round(limit_price, 2), timeInForce=tif,
+                 extendedHours=extended)
+
+
+def cancel_sells(symbol: str) -> list:
+    """Cancel every open sell order (stops, trailing, limits) for symbol and wait for the shares."""
+    login()
+    ids = []
+    for o in open_orders():
+        if o.get("side") == "sell" and _symbol(o["instrument"]) == symbol.upper():
+            if limits().get("live", False):
+                rh.cancel_stock_order(o["id"])
+            journal("CANCELLED", symbol=symbol.upper(), order_id=o["id"], kind=o.get("type"), trigger=o.get("trigger"))
+            ids.append(o["id"])
+    for oid in ids:
+        for _ in range(15):
+            time.sleep(1)
+            if not limits().get("live", False) or rh.get_stock_order_info(oid).get("state") == "cancelled":
+                break
+    return ids
 
 
 def scalp(symbol: str, qty: int, tp_pct: float, reason: str = ""):

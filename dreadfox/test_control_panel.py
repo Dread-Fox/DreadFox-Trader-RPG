@@ -24,8 +24,9 @@ def test_every_setting_has_an_editor():
 
 
 def test_unenforced_settings_are_flagged():
-    assert cp.not_enforced("daily_loss_limit.pct_of_hp")
-    assert cp.not_enforced("leveraged_exit.cutoff_mt")
+    assert not cp.not_enforced("daily_loss_limit.pct_of_hp")
+    assert not cp.not_enforced("leveraged_exit.cutoff_mt")
+    assert cp.not_enforced("orderbook.window_pct")
     assert cp.not_enforced("warden.xp_correct_veto")
     assert not cp.not_enforced("warden.enabled")
     assert not cp.not_enforced("iron_purse.enabled")
