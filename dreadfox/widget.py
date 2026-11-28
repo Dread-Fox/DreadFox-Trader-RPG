@@ -27,6 +27,7 @@ STATE = HERE / "state"
 AGENT_STATE = STATE / "agent_state.json"
 PRICES = STATE / "prices.json"
 WIDGET_POS = STATE / "widget_pos.json"
+WIDGET_SCALE = STATE / "widget_scale.json"   # {"zoom": 1.0, "on_top": true}: user display prefs
 
 STATES = ["idle", "review", "research", "ponder", "raid", "done"]
 BG = "#0d0a12"
@@ -36,7 +37,53 @@ TEXT = "#e8d9b0"
 MUTED = "#a08f9f"
 BAR = {"cash": "#3fa34d", "gold": "#d9a441", "red": "#c0302a", "mana": "#2f6fe0", "edge": "#5a4a3f",
        "empty": "#231b2b", "damage": "#3a1418", "mana_empty": "#141c33"}
-W, SPRITE_H = 300, 300
+BASE_W = 300                      # layout designed at 1x; graphics multiply by S, text by S * TF
+W = SPRITE_H = BASE_W
+S = 1.0                           # system UI (graphics) scale x user zoom
+TF = 1.0                          # system text-scaling factor (GNOME Accessibility > Large Text)
+
+
+def _prefs() -> dict:
+    try:
+        return json.loads(WIDGET_SCALE.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_prefs(**kw) -> None:
+    STATE.mkdir(exist_ok=True)
+    WIDGET_SCALE.write_text(json.dumps({**_prefs(), **kw}))
+
+
+def _zoom() -> float:
+    try:
+        return float(_prefs().get("zoom", 1.0))
+    except (TypeError, ValueError):
+        return 1.0
+
+
+def _text_factor() -> float:
+    import subprocess
+    try:
+        out = subprocess.run(["gsettings", "get", "org.gnome.desktop.interface", "text-scaling-factor"],
+                             capture_output=True, text=True, timeout=3).stdout
+        return max(0.5, float(out.strip()))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 1.0
+
+
+def _set_scale(sys_text: float) -> None:
+    """Match the desktop: sys_text is how much the system enlarges text (Xft.dpi / 96, measured);
+    dividing out the text-scaling factor leaves the UI scale every other app's graphics use."""
+    global S, TF, W, SPRITE_H
+    TF = _text_factor()
+    S = max(0.5, sys_text / TF) * _zoom()
+    SPRITE_H = round(BASE_W * S)
+    W = round(BASE_W * S * TF)    # panel width grows with text so labels fit like in other apps
+
+
+def px(v: float) -> int:
+    return round(v * S)
 
 
 def set_state(state: str, message: str = "") -> None:
@@ -66,37 +113,42 @@ class Widget:
         self.root = tk.Tk()
         self.root.title("Dread Fox")
         self.root.configure(bg=BG)
-        self.root.overrideredirect(True)
+        self.on_top = bool(_prefs().get("on_top", True))
+        # On top: frameless overlay (GNOME always stacks these above other windows).
+        # Not on top: a normal window, so it can go behind others, minimize and Alt-Tab.
+        self.root.overrideredirect(self.on_top)
         # HiDPI desktops render text at a higher scale than images; measure and
         # compensate so text matches the pixel-art size.
         import tkinter.font as tkfont
         probe = tkfont.Font(family="DejaVu Sans Mono", size=-100)
-        self._fscale = probe.metrics("linespace") / 117.0
-        F = lambda px, *style: ("DejaVu Sans Mono", -max(6, round(px / self._fscale)), *style)
+        self._fscale = probe.metrics("linespace") / 117.0    # = system text scale (Xft.dpi / 96)
+        _set_scale(self._fscale)
+        F = lambda size, *style: ("DejaVu Sans Mono", -max(6, round(size * S * TF / self._fscale)), *style)
+        F.scale = S * TF              # panels size their text boxes with this
         self.F = F
-        self.root.attributes("-topmost", True)
+        self.root.attributes("-topmost", self.on_top)
         pos = json.loads(WIDGET_POS.read_text()) if WIDGET_POS.exists() else {"x": 60, "y": 60}
         self.root.geometry(f"+{pos['x']}+{pos['y']}")
 
         self.title = tk.Label(self.root, text="DREAD FOX", fg=GOLD_T, bg=BG, font=F(15, "bold"))
-        self.title.pack(fill="x", pady=(6, 0))
+        self.title.pack(fill="x", pady=(px(6), 0))
         self.sub = tk.Label(self.root, text="", fg=MUTED, bg=BG, font=F(10))
         self.sub.pack(fill="x")
         self.canvas = tk.Canvas(self.root, width=W, height=SPRITE_H, bg=BG, highlightthickness=0)
         self.canvas.pack()
         self.sprite_id = self.canvas.create_image(W // 2, SPRITE_H // 2)
-        self.bar = tk.Canvas(self.root, width=W - 20, height=18, bg=BG, highlightthickness=0)
-        self.bar.pack(pady=(2, 2))
+        self.bar = tk.Canvas(self.root, width=W - px(20), height=px(18), bg=BG, highlightthickness=0)
+        self.bar.pack(pady=(px(2), px(2)))
         self.hp = tk.Label(self.root, text="", fg=TEXT, bg=BG, font=F(12, "bold"))
         self.hp.pack(fill="x")
         row = tk.Frame(self.root, bg=BG)
         row.pack()
         self.pnl = tk.Label(row, text="", fg=BAR["gold"], bg=BG, font=F(11, "bold"))
-        self.pnl.pack(side="left", padx=8)
+        self.pnl.pack(side="left", padx=px(8))
         self.pnl_red = tk.Label(row, text="", fg="#e0524a", bg=BG, font=F(11, "bold"))
-        self.pnl_red.pack(side="left", padx=8)
-        self.mana_bar = tk.Canvas(self.root, width=W - 20, height=12, bg=BG, highlightthickness=0)
-        self.mana_bar.pack(pady=(2, 0))
+        self.pnl_red.pack(side="left", padx=px(8))
+        self.mana_bar = tk.Canvas(self.root, width=W - px(20), height=px(12), bg=BG, highlightthickness=0)
+        self.mana_bar.pack(pady=(px(2), 0))
         self.mana_lbl = tk.Label(self.root, text="", fg=BAR["mana"], bg=BG, font=F(10, "bold"))
         self.mana_lbl.pack(fill="x")
         self.other_lbl = tk.Label(self.root, text="", fg=MUTED, bg=BG, font=F(9))
@@ -104,15 +156,15 @@ class Widget:
         self.info = tk.Label(self.root, text="", fg=MUTED, bg=BG, font=F(10), justify="center")
         self.info.pack(fill="x")
         self.msg = tk.Label(self.root, text="", fg=TEXT, bg=PANEL, font=F(10),
-                            wraplength=W - 20, justify="left", anchor="w", padx=6, pady=4)
-        self.msg.pack(fill="x", padx=8, pady=(6, 4))
+                            wraplength=W - px(36), justify="left", anchor="w", padx=px(6), pady=px(4))
+        self.msg.pack(fill="x", padx=px(8), pady=(px(6), px(4)))
         btns = tk.Frame(self.root, bg=BG)
-        btns.pack(fill="x", padx=8, pady=(0, 8))
+        btns.pack(fill="x", padx=px(8), pady=(0, px(8)))
         for label, cmd in (("⚙ Control", self.open_control), ("🎒 Inventory", self.open_inventory),
                            ("⏸ Pause", self.toggle_pause)):
             b = tk.Button(btns, text=label, command=cmd, bg=PANEL, fg=TEXT, activebackground="#2a2033",
                           activeforeground=GOLD_T, relief="flat", font=F(10))
-            b.pack(side="left", expand=True, fill="x", padx=2)
+            b.pack(side="left", expand=True, fill="x", padx=px(2))
             if "Pause" in label:
                 self.pause_btn = b
 
@@ -135,9 +187,13 @@ class Widget:
         self.menu.add_command(label="Control panel…", command=self.open_control)
         self.menu.add_command(label="Inventory…", command=self.open_inventory)
         self.menu.add_command(label="Body / portrait", command=self._toggle_view)
-        self.top_var = tk.BooleanVar(value=True)
+        self.top_var = tk.BooleanVar(value=self.on_top)
         self.menu.add_checkbutton(label="Always on top", variable=self.top_var,
-                                  command=lambda: self.root.attributes("-topmost", self.top_var.get()))
+                                  command=lambda: self._restart(on_top=self.top_var.get()))
+        self.menu.add_separator()
+        self.menu.add_command(label="Bigger  (+20%)", command=lambda: self._rezoom(1.2))
+        self.menu.add_command(label="Smaller (-20%)", command=lambda: self._rezoom(1 / 1.2))
+        self.menu.add_command(label="Reset size", command=lambda: self._rezoom(None))
         self.menu.add_separator()
         self.menu.add_command(label="Close", command=self.root.destroy)
 
@@ -153,6 +209,19 @@ class Widget:
     def _drag_end(self, e):
         STATE.mkdir(exist_ok=True)
         WIDGET_POS.write_text(json.dumps({"x": self.root.winfo_x(), "y": self.root.winfo_y()}))
+
+    def _rezoom(self, factor):
+        """Save the new zoom and restart the widget so every size is rebuilt cleanly."""
+        import os
+        z = 1.0 if factor is None else min(4.0, max(0.4, _zoom() * factor))
+        self._restart(zoom=round(z, 3))
+
+    def _restart(self, **prefs):
+        """Save display prefs and restart so the window is rebuilt with them."""
+        import os
+        _save_prefs(**prefs)
+        self.root.destroy()
+        os.execv(sys.executable, [sys.executable, "-m", "dreadfox.widget"])
 
     def _menu(self, e):
         self.menu.tk_popup(e.x_root, e.y_root)
@@ -170,7 +239,7 @@ class Widget:
         from dreadfox.control_panel import Inventory
         key = f"portrait_{self.sheet['health'] if self.sheet else 'healthy'}"
         if key not in self.cache:
-            self.cache[key] = load_frames(ANIM / f"{key}.webp", SPRITE_H - 10)
+            self.cache[key] = load_frames(ANIM / f"{key}.webp", SPRITE_H - px(10))
         Inventory(self.root, self.F, self.cache[key][0][0])
 
     def toggle_pause(self):
@@ -250,25 +319,26 @@ class Widget:
     def _draw_bar(self):
         hb = self.hb
         bw = int(self.bar["width"])
+        bh = int(self.bar["height"])
         seg = (bw - 4) / hb["segments"]
         self.bar.delete("all")
-        self.bar.create_rectangle(1, 1, bw - 1, 17, outline=BAR["edge"], fill=BAR["empty"])
+        self.bar.create_rectangle(1, 1, bw - 1, bh - 1, outline=BAR["edge"], fill=BAR["empty"])
         cols = ([BAR["cash"]] * hb["seg_cash"] + [BAR["gold"]] * hb["seg_gold"] + [BAR["red"]] * hb["seg_red"]
                 + [BAR["damage"]] * hb["seg_damage"])
         for k, col in enumerate(cols):
             x0 = 2 + k * seg
-            self.bar.create_rectangle(x0, 3, x0 + seg - 1, 15, outline="", fill=col)
+            self.bar.create_rectangle(x0, px(3), x0 + seg - 1, bh - px(3), outline="", fill=col)
         self._draw_mana(seg)
 
     def _draw_mana(self, seg):
         hb = self.hb
         n = hb.get("mana_segments") or 0
-        bw = int(self.mana_bar["width"])
+        bw, bh = int(self.mana_bar["width"]), int(self.mana_bar["height"])
         self.mana_bar.delete("all")
-        self.mana_bar.create_rectangle(1, 1, bw - 1, 11, outline=BAR["edge"], fill=BAR["empty"])
+        self.mana_bar.create_rectangle(1, 1, bw - 1, bh - 1, outline=BAR["edge"], fill=BAR["empty"])
         for k in range(hb["segments"]):
             x0 = 2 + k * seg
-            self.mana_bar.create_rectangle(x0, 3, x0 + seg - 1, 9, outline="",
+            self.mana_bar.create_rectangle(x0, px(3), x0 + seg - 1, bh - px(3), outline="",
                                            fill=BAR["mana"] if k < n else BAR["mana_empty"])
 
     def _draw_msg(self):
@@ -290,7 +360,7 @@ class Widget:
         if key == self.anim_key:
             return
         if key not in self.cache:
-            h = SPRITE_H - 10
+            h = SPRITE_H - px(10)
             self.cache[key] = load_frames(ANIM / f"{key}.webp", h)
         self.anim_key, self.frame_i = key, 0
         if self.after_id:

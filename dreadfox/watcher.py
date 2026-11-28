@@ -171,8 +171,8 @@ def main():
                 broker.login()
                 logged_in = True
             except Exception as e:                   # not logged in yet: wait for the user
-                print(f"watcher: login unavailable ({e}); retrying in 10 min", flush=True)
-                time.sleep(600)
+                print(f"watcher: login unavailable ({e}); retrying in 2 min", flush=True)
+                time.sleep(120)
                 continue
         rh = broker.rh
         st = _load_state(now.date().isoformat())
@@ -208,7 +208,9 @@ def main():
             pending += evaluate(st, cfg, quotes, positions, raids, news)
         except Exception as e:
             print(f"watcher: poll error {type(e).__name__}: {e}", flush=True)
-            logged_in = False if "401" in str(e) or "login" in str(e).lower() else logged_in
+            if "401" in str(e) or "login" in str(e).lower():
+                logged_in = False
+                broker.reset_login()
 
         running = proc is not None and proc.poll() is None
         if pending and not running:

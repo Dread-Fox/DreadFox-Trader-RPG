@@ -32,6 +32,20 @@ def plan_for(hours: dict) -> dict:
     return out
 
 
+def wait_for_network(host="api.robinhood.com", timeout_s=900) -> None:
+    """After a boot/resume the timer can fire before DNS works; wait instead of failing the day."""
+    import socket, time
+    deadline = time.time() + timeout_s
+    while True:
+        try:
+            socket.getaddrinfo(host, 443)
+            return
+        except OSError:
+            if time.time() > deadline:
+                raise
+            time.sleep(15)
+
+
 def main(argv):
     p = argparse.ArgumentParser()
     p.add_argument("--date", default=date.today().isoformat())
@@ -39,6 +53,7 @@ def main(argv):
     a = p.parse_args(argv)
     import robin_stocks.robinhood as rh
     import rh_individual.broker as broker
+    wait_for_network()
     broker.login()
     hours = rh.get_market_hours("XNYS", a.date)
     plan = plan_for(hours)

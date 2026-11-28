@@ -7,6 +7,7 @@ user's decision are flagged with a warning badge until saved once.
 import json
 import subprocess
 import tkinter as tk
+import tkinter.font as tkfont
 from datetime import datetime, timezone
 from pathlib import Path
 from tkinter import messagebox, ttk
@@ -176,7 +177,7 @@ class ControlPanel:
     def _controls(self, fr):
         sheet = game.sync()["sheet"]
         tk.Label(fr, text=game.status_line(sheet, self.cfg["start_hp"], color=False), bg=BG, fg=TEXT,
-                 font=self.F(10), wraplength=560, justify="left").pack(fill="x", padx=10, pady=8)
+                 font=self.F(10), wraplength=tkfont.Font(font=self.F(10)).measure("0") * 80, justify="left").pack(fill="x", padx=10, pady=8)
         paused = KILL.exists()
         self.pause_btn = tk.Button(fr, text=("▶ Resume trading" if paused else "⏸ Pause all trading (kill switch)"),
                                    command=self._toggle_pause, bg=PANEL, fg=TEXT, font=self.F(11))
@@ -227,7 +228,7 @@ class ControlPanel:
                  bg=BG, fg=GOLD, font=self.F(10, "bold")).pack(anchor="w", padx=10, pady=(10, 2))
         box = tk.Frame(fr, bg=BG)
         box.pack(fill="both", expand=True, padx=10)
-        cv = tk.Canvas(box, bg=BG, highlightthickness=0, height=300)
+        cv = tk.Canvas(box, bg=BG, highlightthickness=0, height=tkfont.Font(font=self.F(10)).metrics("linespace") * 22)
         sb = tk.Scrollbar(box, orient="vertical", command=cv.yview)
         inner = tk.Frame(cv, bg=BG)
         inner.bind("<Configure>", lambda e: cv.configure(scrollregion=cv.bbox("all")))
@@ -335,7 +336,8 @@ class Inventory:
         self.lh = tkfont.Font(font=F(10)).metrics("linespace") + 2
         self.top = tk.Toplevel(master, bg=BG)
         self.top.title("Dread Fox · Inventory")
-        self.W, self.H = 760, 660
+        k = self.k = getattr(F, "scale", 1.0)
+        self.W, self.H = round(760 * k), round(660 * k)
         self.cv = tk.Canvas(self.top, width=self.W, height=self.H, bg=BG, highlightthickness=0)
         self.cv.pack()
         self.portrait = portrait_img
@@ -343,13 +345,14 @@ class Inventory:
 
     def _box(self, x, y, w, title, lines, locked, role):
         cv, lh = self.cv, self.lh
-        h = lh * (1 + max(1, len(lines))) + 8
-        cv.create_rectangle(x, y, x + w, y + h, fill="#141018" if locked else PANEL, outline="#5a4a3f", width=2)
-        cv.create_text(x + 6, y + 4, anchor="nw", text=title, fill=MUTED if locked else GOLD, font=self.F(10, "bold"))
+        k = self.k
+        h = lh * (1 + max(1, len(lines))) + round(8 * k)
+        cv.create_rectangle(x, y, x + w, y + h, fill="#141018" if locked else PANEL, outline="#5a4a3f", width=max(2, round(2 * k)))
+        cv.create_text(x + 6 * k, y + 4 * k, anchor="nw", text=title, fill=MUTED if locked else GOLD, font=self.F(10, "bold"))
         if not lines:
-            cv.create_text(x + 6, y + 4 + lh, anchor="nw", text="" if locked else role, fill=MUTED, font=self.F(9))
-        for k, (txt, col) in enumerate(lines):
-            cv.create_text(x + 6, y + 4 + lh * (k + 1), anchor="nw", text=txt, fill=col, font=self.F(10, "bold"))
+            cv.create_text(x + 6 * k, y + 4 * k + lh, anchor="nw", text="" if locked else role, fill=MUTED, font=self.F(9))
+        for i, (txt, col) in enumerate(lines):
+            cv.create_text(x + 6 * self.k, y + 4 * self.k + lh * (i + 1), anchor="nw", text=txt, fill=col, font=self.F(10, "bold"))
         return h
 
     def draw(self):
@@ -364,13 +367,14 @@ class Inventory:
         for sym, p in held.items():
             slot = cfg["assets"].get(sym, {}).get("slot", "backpack")
             by_slot.setdefault(slot, []).append(p)
-        cv, W, M, BW = self.cv, self.W, 12, 220
+        k = self.k
+        cv, W, M, BW = self.cv, self.W, round(12 * k), round(220 * k)
         cv.delete("all")
-        cv.create_text(W // 2, 16, text=f"DREAD FOX · Lv{lvl} · HP ${hb['equity']:,.0f}", fill=GOLD,
+        cv.create_text(W // 2, round(16 * k), text=f"DREAD FOX · Lv{lvl} · HP ${hb['equity']:,.0f}", fill=GOLD,
                        font=self.F(13, "bold"))
-        top0, rowh = 40, 120
+        top0, rowh = round(40 * k), round(120 * k)
         if self.portrait:
-            cv.create_image(W // 2, top0 + rowh * 1.5 + 20, image=self.portrait)
+            cv.create_image(W // 2, top0 + rowh * 1.5 + 20 * k, image=self.portrait)
         xs = [M, (W - BW) // 2, W - M - BW]
         for slot, (col, row) in self.LAYOUT.items():
             meta = cfg["slots"].get(slot, {"label": slot, "unlock_level": 1, "role": ""})
@@ -384,8 +388,8 @@ class Inventory:
             y = top0 + row * rowh
             if row == 3:                                   # armor sits just above the backpack
                 n_bp = 2 + len(by_slot.get("backpack", []))
-                bp_h = self.lh * (n_bp + 1) + 8
-                y = self.H - M - bp_h - 8 - (self.lh * (1 + max(1, len(lines))) + 8)
+                bp_h = self.lh * (n_bp + 1) + round(8 * k)
+                y = self.H - M - bp_h - round(8 * k) - (self.lh * (1 + max(1, len(lines))) + round(8 * k))
             self._box(xs[col], y, BW, meta["label"] + (f"  🔒 Lv{meta['unlock_level']}" if locked else "")
                       + ("  ⚠ over-equipped" if locked and items else ""),
                       lines, locked, meta.get("role", ""))
@@ -396,5 +400,5 @@ class Inventory:
                BAR["mana"]),
               (f"💰 Cash  ${acct['cash']:,.0f}   ·   Watching: " + (", ".join(watch) or "—"), BAR["cash"])]
         bp += [(f"{p['symbol']} ×{p['qty']:g}  (no slot set)", WARN) for p in by_slot.get("backpack", [])]
-        self._box(M, self.H - (self.lh * (len(bp) + 1) + 8) - M, W - 2 * M, "Backpack", bp, False, "")
+        self._box(M, self.H - (self.lh * (len(bp) + 1) + round(8 * k)) - M, W - 2 * M, "Backpack", bp, False, "")
         self.top.after(5000, self.draw)

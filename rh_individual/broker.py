@@ -71,6 +71,12 @@ def _load_credentials() -> None:
                 os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
 
 
+def reset_login() -> None:
+    """Forget the in-process login so the next login() really re-authenticates."""
+    global _logged_in
+    _logged_in = False
+
+
 def login() -> None:
     global _logged_in
     if _logged_in:
@@ -85,8 +91,10 @@ def login() -> None:
         mfa = pyotp.TOTP(os.environ["RH_TOTP_SECRET"]).now()
     SESSION_DIR.mkdir(parents=True, exist_ok=True)
     os.chmod(SESSION_DIR, 0o700)
-    rh.login(user, pw, mfa_code=mfa, store_session=True,
-             pickle_path=str(SESSION_DIR), pickle_name="session")
+    res = rh.login(user, pw, mfa_code=mfa, store_session=True,
+                   pickle_path=str(SESSION_DIR), pickle_name="session")
+    if not res or "access_token" not in res:   # robin_stocks prints "Login failed" and returns None
+        raise GuardError("Robinhood login failed (network down, or session expired and needs re-login)")
     for p in SESSION_DIR.iterdir():
         os.chmod(p, 0o600)
     _logged_in = True
