@@ -53,9 +53,17 @@ def test_watcher_refresh_keeps_connector_buying_power(tmp_path, monkeypatch):
 
 
 def test_mana_is_separate_from_hp():
-    s = {"account": {"cash": 1000, "positions": [P("A", 10, 100, 100)], "buying_power": 6000,
-                     "peak_mana": 12000}, "hp": 0, "open_trades": [], "peak_hp": 2000}
+    s = {"account": {"cash": 1000, "positions": [P("A", 10, 100, 100)], "buying_power": 3000},
+         "hp": 0, "open_trades": [], "peak_hp": 2000}
     hb = health_bar(s, 2000, color=False)
     assert hb["equity"] == 2000 and hb["filled"] == 40                    # HP at peak: full
-    assert hb["mana"] == 6000 and hb["mana_segments"] == 20               # half of peak mana
-    assert hb["mana_margin"] == 5000
+    assert hb["mana"] == 3000 and hb["mana_segments"] == 30               # 3000 free of 3000 + 1000 invested
+    assert hb["borrowed"] == 0
+
+
+def test_mana_nearly_empty_when_margin_is_used_up():
+    s = {"account": {"cash": -7865.73, "positions": [P("MU", 14, 641.4, 645.66), P("SPCX", 13, 132.64, 132.63)],
+                     "buying_power": 129.21}, "hp": 0, "open_trades": [], "peak_hp": 3400}
+    hb = health_bar(s, 2000, color=False)
+    assert hb["mana_segments"] == 1                                       # ~1% left: one sliver
+    assert hb["borrowed"] == 7865.73

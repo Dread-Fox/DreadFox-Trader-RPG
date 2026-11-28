@@ -261,7 +261,8 @@ def health_bar(sheet: dict, start_hp: float, prices: dict | None = None,
     """Classic RPG bars, fixed width (`segments` blocks each).
     HP bar:   filled = HP / peak HP; the filled part is split green (cash) · gold (positions at a gain)
               · red (positions at a loss); the missing part is damage (drawdown from peak).
-    Mana bar: filled = buying power / peak buying power (buying drains it, selling refills it)."""
+    Mana bar: filled = buying power / (buying power + invested value): the share of spending power
+              (cash + margin) still unused. Buying drains it, selling refills it."""
     prices = prices or {}
     acct = sheet.get("account")
     if acct is not None:
@@ -294,8 +295,10 @@ def health_bar(sheet: dict, start_hp: float, prices: dict | None = None,
     mana = peak_mana = None
     n_mana = 0
     if acct is not None and acct.get("buying_power") is not None:
-        mana = float(acct["buying_power"])
-        peak_mana = max(float(acct.get("peak_mana") or 0), mana, 1e-9)
+        mana = max(0.0, float(acct["buying_power"]))
+        # mana capacity = spending power still free + what is already spent in positions,
+        # so the bar empties as cash and margin get used (full = nothing invested)
+        peak_mana = max(mana + mkt, 1e-9)
         n_mana = max(0, min(segments, round(segments * mana / peak_mana)))
         if mana > 0 and n_mana == 0:
             n_mana = 1
@@ -307,7 +310,7 @@ def health_bar(sheet: dict, start_hp: float, prices: dict | None = None,
             "unrealized": round(gain_pnl + loss_pnl, 2), "equity": round(equity, 2),
             "mana": mana, "peak_mana": round(peak_mana, 2) if peak_mana else None, "mana_segments": n_mana,
             "mana_ts": (acct or {}).get("buying_power_ts"),
-            "mana_margin": round(mana - cash, 2) if mana is not None else None}
+            "borrowed": round(max(0.0, -cash), 2)}
 
 
 def status_line(sheet: dict, start_hp: float = 1000, prices: dict | None = None, color: bool = True) -> str:

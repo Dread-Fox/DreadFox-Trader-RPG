@@ -424,8 +424,9 @@ class Widget:
                 asof = datetime.fromisoformat(hb["mana_ts"]).astimezone().strftime("%a %H:%M")
             except (TypeError, ValueError):
                 asof = "?"
-            self.mana_lbl.config(text=f"mana ${hb['mana']:,.0f} / {hb['peak_mana']:,.0f} · {asof}\n"
-                                      f"(cash ${hb['cash']:,.0f} + margin ${hb['mana_margin']:,.0f})")
+            self.mana_lbl.config(text=f"mana ${hb['mana']:,.0f} free of ${hb['peak_mana']:,.0f} · {asof}\n"
+                                      + (f"borrowed on margin ${hb['borrowed']:,.0f}" if hb["borrowed"] > 0
+                                         else f"cash ${hb['cash']:,.0f}, no margin used"))
         else:
             self.mana_lbl.config(text="mana: waiting for the Fox's next run")
         oth = (s.get("account") or {}).get("other_accounts") or []
