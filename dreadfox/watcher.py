@@ -7,6 +7,9 @@ Triggers (settings in config.json -> "triggers"):
   goal      an open raid reached the +goal (switch to trailing now)
   vanished  a raid's shares are gone (stop filled / sold): reconcile
   news      new headline on a held ticker (or an open raid)
+  scalp     a Quick Strike is ready (VWAP pullback in a top uptrend sector); with scalping.executor =
+            "watcher" it is placed at once instead of waking the Fox. After eod_cancel_et unfilled
+            Quick Strike targets are cancelled and the shares kept as holdings.
   scan      the sector scanner (every scanner.intraday.every_min in regular hours) found a strong new
             setup (score >= min_score) in a sector the War Council funds
 Also runs the Oath of the Iron Purse ratchet (dreadfox/ratchet.py) on every poll.
@@ -138,6 +141,49 @@ def scan_triggers(st: dict, cfg: dict, rh, quotes: dict) -> list:
     return out[:3]                                       # at most three new setups per scan
 
 
+def scalp_triggers(st: dict, cfg: dict, rh, broker, quotes: dict, positions: dict) -> list:
+    """Quick Strikes: find ready VWAP pullbacks; wake the Fox, or place them directly (executor=watcher)."""
+    sc = cfg.get("scalping", {})
+    if not sc.get("enabled") or not ratchet.market_open():
+        return []
+    from dreadfox import scalps, scanner
+    scalps.eod_release(broker, log=lambda m: print(f"watcher: {m}", flush=True))
+    last = st.get("last_scalp_scan")
+    if last and time.time() - last < sc.get("every_min", 5) * 60:
+        return []
+    st["last_scalp_scan"] = time.time()
+    res = scalps.scan(scanner.load(max_age_min=20, rh=rh), rh, {s: q["price"] for s, q in quotes.items()},
+                      held=set(positions))
+    seen = st.setdefault("scalp_seen", [])
+    ready = [s for s, x in res["candidates"].items() if x.get("ready") and s not in seen]
+    if not ready:
+        return []
+    if sc.get("executor", "fox") != "watcher":
+        seen += ready
+        return [{"kind": "scalp", "symbol": s, "detail": f"Quick Strike ready: VWAP pullback, hit rate "
+                 f"{res['candidates'][s]['hit_rate']} over {res['candidates'][s]['touches']} past pullbacks"}
+                for s in ready[:2]]
+    out = raid.plan("event")                      # executor = watcher: size and place by the rules
+    for row in out.get("quick_strikes", []):
+        if row.get("action") != "quick_strike" or row["symbol"] not in ready:
+            continue
+        seen.append(row["symbol"])
+        try:
+            r = broker.scalp(row["symbol"], row["qty"], row["target_pct"], "watcher: VWAP pullback")
+            if r.get("sell_order_id"):
+                raid.record_scalp(row["symbol"], row["qty"], r["fill"], r["sell_order_id"], r["target"])
+                from dreadfox import chat
+                chat.append("fox", f"Quick Strike: bought {row['qty']} {row['symbol']} at {r['fill']}, "
+                                   f"target {r['target']}.", note=True)
+        except Exception as e:
+            print(f"watcher: Quick Strike {row['symbol']} not placed: {e}", flush=True)
+            if "day trade" in str(e).lower():
+                from dreadfox import chat
+                chat.append("fox", f"Robinhood refused a day trade ({e}); I stop Quick Strikes for today.", note=True)
+                st["scalp_seen"] = list(res["candidates"])
+    return []
+
+
 def allowed(st: dict, cfg: dict, trig: dict, now: datetime) -> bool:
     t = cfg["triggers"]
     if st.get("runs_today", 0) >= t["max_event_runs_per_day"]:
@@ -239,6 +285,10 @@ def main():
                 pending += scan_triggers(st, cfg, rh, quotes)
             except Exception as e:
                 print(f"watcher: scan error {type(e).__name__}: {e}", flush=True)
+            try:
+                pending += scalp_triggers(st, cfg, rh, broker, quotes, positions)
+            except Exception as e:
+                print(f"watcher: scalp error {type(e).__name__}: {e}", flush=True)
             try:                                   # keep the widget's health bar live between runs
                 prof = rh.load_account_profile(account_number=acct_no)
                 game.write_account({"account": acct_no, "cash": float(prof["portfolio_cash"]),

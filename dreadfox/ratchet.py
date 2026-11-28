@@ -95,9 +95,10 @@ def run(broker, positions: dict, quotes: dict, log=print) -> list:
         if o.get("side") != "sell":
             continue
         sym = broker._symbol(o["instrument"])
-        if broker.is_trailing(o):
+        if broker.is_trailing(o) or o.get("trigger") != "stop":
+            # trailing stops and limit sells (e.g. Quick Strike targets) already hold these shares
             trailing[sym] = trailing.get(sym, 0) + int(float(o["quantity"]))
-        elif o.get("trigger") == "stop" and o.get("stop_price"):
+        elif o.get("stop_price"):
             stops[sym] = max(stops.get(sym) or 0, float(o["stop_price"]))
     done = []
     for a in wanted({s: st[s] for s in candidates}, positions, quotes, stops, ip, trailing, health, p):

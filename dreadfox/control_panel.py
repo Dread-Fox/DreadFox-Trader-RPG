@@ -103,12 +103,15 @@ FIELDS = [
     ("Risk", "sizing.allow_margin", "Buys may use margin", "bool", None),
     ("Risk", "daily_loss_limit.pct_of_hp", "Daily loss limit (% of HP)", "num", None),
     ("Risk", "loss_review.required", "Review every losing close in memory", "bool", None),
-    ("Risk", "scalping.enabled", "Scalping", "bool", None),
-    ("Risk", "scalping.start_profile.take_profit_pct", "Scalp take-profit (%)", "num", None),
-    ("Risk", "scalping.start_profile.stop_pct", "Scalp stop (%)", "num", None),
-    ("Risk", "scalping.start_profile.max_pct_of_hp_per_scalp", "Scalp max size (% of HP)", "num", None),
-    ("Risk", "scalping.start_profile.max_scalps_per_day", "Max scalps per day", "int", None),
-    ("Risk", "scalping.start_profile.liquid_only", "Scalp liquid tickers only", "bool", None),
+    ("Risk", "scalping.enabled", "⚡ Quick Strikes (VWAP scalps in the top uptrend sectors)", "bool", None),
+    ("Risk", "scalping.executor", "Quick Strikes placed by", "choice", ["fox", "watcher"]),
+    ("Risk", "scalping.start_profile.take_profit_pct", "Quick Strike target (%)", "num", None),
+    ("Risk", "scalping.start_profile.max_pct_of_hp_per_scalp", "Quick Strike max size (% of HP)", "num", None),
+    ("Risk", "scalping.start_profile.max_scalps_per_day", "Max Quick Strikes per day", "int", None),
+    ("Risk", "scalping.min_hit_rate", "Only tickers whose VWAP pullbacks hit the target at least (0-1)", "num", None),
+    ("Risk", "scalping.top_sectors", "Only in the top N uptrend sectors", "int", None),
+    ("Risk", "scalping.eod_cancel_et", "Unfilled targets become holdings at (ET, HH:MM)", "time", None),
+    ("Risk", "scalping.start_profile.liquid_only", "Liquid, non-leveraged tickers only", "bool", None),
 
     ("Iron Purse", "iron_purse.stop_mode", "Stop style", "choice", ["trend_atr", "ladder"]),
     ("Iron Purse", "iron_purse.lock_ladder", "Lock ladder [[gain %, share locked], ...] (ladder style)", "json", None),
@@ -154,7 +157,7 @@ TABS = ["Controls", "Strategy", "Iron Purse", "Patience", "Warden", "Risk", "Ski
         "Triggers", "Alerts", "All settings"]
 
 # settings that exist in config.json but that no code acts on yet (shown with a warning in the panel)
-NOT_ENFORCED = ("daily_loss_limit", "leveraged_exit", "orderbook", "scalping", "rotation", "gadgets",
+NOT_ENFORCED = ("daily_loss_limit", "leveraged_exit", "orderbook", "rotation", "gadgets",
                 "day_trading", "warden.xp_", "display.refresh", "web_game", "loss_review")
 
 

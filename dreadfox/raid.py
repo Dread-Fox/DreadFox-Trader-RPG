@@ -259,6 +259,7 @@ def plan(session: str = "preclose") -> dict:
             "invested_pct": round(invested / total * 100, 1) if total else 0, "cap_room": round(cap_room, 2),
             "council": council["sectors"], "holdings": holdings_review(c, acct, budgets, atrs, divcal, health),
             "pyramid": pyramid_candidates(c, acct, health, budgets, lim, cap_room, bp, entries_allowed, session),
+            "quick_strikes": _quick_strikes(c, sheet, budgets, cap_room, bp, entries_allowed, session),
             "dividend_calendar": divcal, "scanner": board_view,
             "manage": manage, "entries": entries}
 
@@ -526,6 +527,22 @@ def pyramid_candidates(c, acct, health, budgets, lim, cap_room, bp, entries_allo
     return out
 
 
+def _quick_strikes(c, sheet, budgets, cap_room, bp, entries_allowed, session):
+    try:
+        from dreadfox import scalps
+        return scalps.plan_rows(c, sheet["hp"], budgets, cap_room, bp, entries_allowed, session)
+    except Exception as e:
+        return [{"error": f"{type(e).__name__}: {e}"}]
+
+
+def record_scalp(sym: str, qty: float, fill: float, sell_order_id: str, target: float) -> dict:
+    from zoneinfo import ZoneInfo
+    rec = game.append("scalp", symbol=sym.upper(), qty=float(qty), fill=float(fill), sell_order_id=sell_order_id,
+                      target=float(target), date=datetime.now(ZoneInfo("America/New_York")).date().isoformat())
+    game.sync()
+    return rec
+
+
 def record_add(sym: str, qty: float, fill: float, rationale: str = "") -> dict:
     sym = sym.upper()
     j = game.read_journal()
@@ -588,6 +605,9 @@ def main(argv):
     ad.add_argument("--rationale", default="")
     pt = sub.add_parser("record-partial"); pt.add_argument("symbol"); pt.add_argument("qty"); pt.add_argument("reason")
     pc = sub.add_parser("record-position-closed"); pc.add_argument("symbol")
+    rs = sub.add_parser("record-scalp")
+    for a_ in ("symbol", "qty", "fill", "sell_order_id", "target"):
+        rs.add_argument(a_)
     tl = sub.add_parser("tilt"); tl.add_argument("sector"); tl.add_argument("mult", type=float); tl.add_argument("reason")
     o = sub.add_parser("record-open")
     for a in ("symbol", "qty", "entry", "stop", "order_id"):
@@ -614,6 +634,8 @@ def main(argv):
             print(json.dumps(record_add(args.symbol, args.qty, args.fill, args.rationale)))
         elif args.cmd == "record-partial":
             print(json.dumps(game.append("partial", symbol=args.symbol.upper(), qty=float(args.qty), reason=args.reason)))
+        elif args.cmd == "record-scalp":
+            print(json.dumps(record_scalp(args.symbol, args.qty, args.fill, args.sell_order_id, args.target)))
         elif args.cmd == "record-position-closed":
             print(json.dumps(game.append("position_closed", symbol=args.symbol.upper())))
         elif args.cmd == "judge-vetoes":

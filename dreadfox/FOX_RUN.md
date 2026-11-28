@@ -83,6 +83,13 @@ work anyway (e.g. reconciling a fill or recording news); never enter a trade out
        like an entry (the Warden reviews it); if it stands: `broker buy <SYM> <qty> "Hunter's Patience: add on pullback"`,
        then `$PY -m dreadfox.raid record-add <SYM> <qty> <fill> --rationale "<debate summary>"`.
      - When a holding is fully sold (any way), `$PY -m dreadfox.raid record-position-closed <SYM>` (resets its add count).
+   - **Quick Strikes** (`quick_strikes` in the plan; a `scalp` trigger): small VWAP-pullback scalps in the top
+     uptrend sectors, on tickers whose past pullbacks reached the target most of the time (`hit_rate`). For each
+     `action: quick_strike` row (no debate needed, they're tiny; the Warden only checks earnings today/tomorrow):
+     `$PY -m rh_individual.broker scalp <SYM> <qty> <target_pct> "<why>"` → it prints `fill`, `sell_order_id`,
+     `target`; then `$PY -m dreadfox.raid record-scalp <SYM> <qty> <fill> <sell_order_id> <target>`.
+     Never add a stop to a Quick Strike (Oath). Unfilled targets are released at 15:50 ET by the watcher and the
+     shares become a holding. If Robinhood refuses a day trade, stop Quick Strikes for the day and tell the user.
    - **Tide Harvest** (dividend capture, income ETFs only, with the income sectors' War Council budget):
      - `harvest_hold`: the ex-date is inside the buy window; keep the shares for the dividend.
      - `harvest_exit`: past the ex-date and price alone is above cost:

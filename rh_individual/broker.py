@@ -400,6 +400,45 @@ def scale_out(symbol: str, qty: int, trail_pct, reason: str = ""):
     return res
 
 
+def limit_sell(symbol: str, qty: int, limit_price: float, reason: str = ""):
+    """GTC limit sell (take-profit). The Oath allows it only at or above average cost."""
+    login()
+    px = price(symbol)
+    _guard(symbol, "sell", qty, px)
+    _oath(symbol, limit_price, "limit sell")
+    desc = {"action": "limit_sell", "symbol": symbol.upper(), "qty": qty, "limit_price": round(limit_price, 2),
+            "ref_price": px, "reason": reason}
+    return _send(rh.order_sell_limit, desc, symbol.upper(), qty, round(limit_price, 2), timeInForce="gtc")
+
+
+def scalp(symbol: str, qty: int, tp_pct: float, reason: str = ""):
+    """Quick Strike: market buy, wait for the fill, then a GTC limit sell at fill x (1 + tp_pct)."""
+    symbol = symbol.upper()
+    res = buy_market(symbol, qty, f"Quick Strike: {reason}")
+    if not limits().get("live", False):
+        return {"dry_run": True}
+    detail = json.dumps(res or {}).lower()
+    if "day trade" in detail or "pattern day" in detail:
+        raise GuardError(f"Robinhood refused a day trade: {(res or {}).get('detail')}")
+    oid = (res or {}).get("id")
+    fill = None
+    for _ in range(30):
+        time.sleep(2)
+        st = order_status(oid)
+        if st.get("state") == "filled":
+            fill = float(st["average_price"])
+            break
+        if st.get("state") in ("cancelled", "rejected", "failed"):
+            raise GuardError(f"scalp buy {st.get('state')}: {st}")
+    if fill is None:
+        raise GuardError(f"scalp buy {oid} not filled within 60 s; check it with `broker order {oid}`")
+    target = round(fill * (1 + tp_pct / 100), 2)
+    sell = limit_sell(symbol, qty, target, f"Quick Strike target +{tp_pct}%")
+    out = {"buy_order_id": oid, "fill": fill, "sell_order_id": (sell or {}).get("id"), "target": target, "qty": qty}
+    journal("SCALP", symbol=symbol, **out)
+    return out
+
+
 def exit_market(symbol: str, qty: int, reason: str = ""):
     """Close a raid now (time stop): cancel its stop, then sell at market."""
     login()
@@ -447,6 +486,8 @@ def main(argv):
         "trail": lambda s_, q, p, *r: print(switch_to_trailing(s_, int(q), float(p), " ".join(r))),
         "exit": lambda s_, q, *r: print(exit_market(s_, int(q), " ".join(r))),
         "scale-out": lambda s_, q, p, *r: print(scale_out(s_, int(q), p, " ".join(r))),
+        "scalp": lambda s_, q, tp, *r: print(json.dumps(scalp(s_, int(q), float(tp), " ".join(r)))),
+        "limit-sell": lambda s_, q, p, *r: print(limit_sell(s_, int(q), float(p), " ".join(r))),
         "auto-trail": lambda s_: print(auto_trail(s_)),
         "trailing": lambda s: print(json.dumps(open_trailing_orders(s), indent=2)),
         "order": lambda i: print(json.dumps(order_status(i), indent=2)),
