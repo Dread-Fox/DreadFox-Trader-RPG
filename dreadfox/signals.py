@@ -69,7 +69,8 @@ def needs_raise(current_stop, target: dict, cost: float, price: float, ip: dict)
     return target["stop"] - float(current_stop) >= cost * ip.get("min_raise_pct", 0.5) / 100
 
 
-def manage(trade: dict, bars_since_entry: list, last: float, s: dict, ip: dict | None = None) -> dict:
+def manage(trade: dict, bars_since_entry: list, last: float, s: dict, ip: dict | None = None,
+           protected: bool = False) -> dict:
     """What to do with an open raid today.
     trade: {"entry", "stop", "trailing": bool, "opened": "YYYY-MM-DD"}
     bars_since_entry: completed daily bars after the entry day (oldest first).
@@ -88,6 +89,8 @@ def manage(trade: dict, bars_since_entry: list, last: float, s: dict, ip: dict |
             return {**out, "action": "hold" if ip.get("auto_ratchet") else "ratchet_stop",
                     "new_stop": tgt["stop"],
                     "reason": tgt["reason"] + (" (the watcher raises it)" if ip.get("auto_ratchet") else "")}
+        if days_held >= s["time_stop_days"] and protected:
+            return {**out, "action": "hold", "reason": "time stop skipped: Hunter's Patience protects an uptrend"}
         if days_held >= s["time_stop_days"]:
             if gain_pct > 0:
                 return {**out, "action": "exit_time_stop",
@@ -100,10 +103,30 @@ def manage(trade: dict, bars_since_entry: list, last: float, s: dict, ip: dict |
     if peak_pct >= s["trail_trigger_pct"]:
         return {**out, "action": "switch_to_trailing", "trail_pct": s["trail_pct"],
                 "reason": f"peak +{peak_pct:.2f}% reached the +{s['trail_trigger_pct']}% goal"}
-    if days_held >= s["time_stop_days"]:
+    if days_held >= s["time_stop_days"] and not protected:
         return {**out, "action": "exit_time_stop",
                 "reason": f"{days_held} trading days without reaching +{s['trail_trigger_pct']}%"}
     return {**out, "action": "hold", "reason": f"fixed stop at {trade['stop']}; waiting"}
+
+
+def trend_stop(cost: float, peak: float, th: dict | None, p: dict, ip: dict) -> dict:
+    """Hunter's Patience stop: once the best gain is >= activate_atr_mult x daily ATR%, trail at
+    peak - k x daily ATR, k by trend (wide in strong trends, tight when weakening/down);
+    never below cost x (1 + min_lock_pct) (the Oath). Only ever raised by the caller."""
+    peak_pct = (peak / cost - 1) * 100 if cost > 0 else 0.0
+    if not th:
+        return {"active": False, "peak_pct": round(peak_pct, 2), "stop": None, "reason": "no trend data (need ~60 daily bars)"}
+    act = p.get("activate_atr_mult", 1.0) * th["atr_pct"]
+    if peak_pct < act:
+        return {"active": False, "peak_pct": round(peak_pct, 2), "stop": None, "trend": th["trend"],
+                "reason": f"peak {peak_pct:+.2f}% < {act:.2f}% (1x daily ATR): no stop yet, room to breathe"}
+    k = p.get("k_by_trend", {}).get(th["trend"], 2.0)
+    floor = cost * (1 + ip.get("min_lock_pct", 0.5) / 100)
+    raw = peak - k * th["atr"]
+    stop = max(floor, raw)
+    return {"active": True, "peak_pct": round(peak_pct, 2), "stop": round(stop, 2), "trend": th["trend"], "k": k,
+            "reason": f"{th['trend']} trend: peak {peak:.2f} - {k}x ATR {th['atr']:.2f}"
+                      + (" (raised to the Oath floor)" if floor > raw else "")}
 
 
 # ---------------- War Council: dynamic sector weights ----------------

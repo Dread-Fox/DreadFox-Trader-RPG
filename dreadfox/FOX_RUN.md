@@ -72,6 +72,17 @@ work anyway (e.g. reconciling a fill or recording news); never enter a trade out
        Never sell more than `sell_qty`, never use a market `exit` for these. When a trailing stop later fills
        (shares drop), `record-close` the raid if it was one. The freed budget goes to the strongest sector.
      - `hold_weak` / `hold_overweight` / `unknown`: note in the handoff only.
+   - **Hunter's Patience** (positions already held; each `holdings` row has `trend`: ⇈ strong_up, ↑ up,
+     ↘ weakening, ↓ down, from Supertrend/ADX/EMA20-50/RSI/MACD on daily bars):
+     - Winners in an uptrend are `protected`: no trims, rotations, time stops or harvest exits. Don't sell them;
+       their trend-scaled ATR stop (`ratchet`, placed by the watcher) decides.
+     - `patience: take_partial`: the holding is stretched (RSI > 80 or far above EMA20). Take the partial:
+       `$PY -m rh_individual.broker scale-out <SYM> <partial_qty> auto "Hunter's Patience: stretched, keep the runner"`,
+       then `$PY -m dreadfox.raid record-partial <SYM> <partial_qty> "<why>"`. The rest rides.
+     - `pyramid` rows with `action: pyramid_add`: a held winner pulled back to its 20-day EMA and bounced. Debate it
+       like an entry (the Warden reviews it); if it stands: `broker buy <SYM> <qty> "Hunter's Patience: add on pullback"`,
+       then `$PY -m dreadfox.raid record-add <SYM> <qty> <fill> --rationale "<debate summary>"`.
+     - When a holding is fully sold (any way), `$PY -m dreadfox.raid record-position-closed <SYM>` (resets its add count).
    - **Tide Harvest** (dividend capture, income ETFs only, with the income sectors' War Council budget):
      - `harvest_hold`: the ex-date is inside the buy window; keep the shares for the dividend.
      - `harvest_exit`: past the ex-date and price alone is above cost:

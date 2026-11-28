@@ -277,3 +277,66 @@ def test_warden_xp_from_journal():
     w = game.compute(ev, C)["warden"]
     assert w["xp"] == C["warden"]["xp_correct_veto"] + C["warden"]["xp_wrong_veto"]
     assert w["record"] == {"right": 1, "wrong": 1, "neutral": 0, "pending": 1}
+
+
+# ---------- Hunter's Patience ----------
+from dreadfox import indicators as IND
+
+PAT = C["patience"]
+
+
+def _trend_bars(n=80, start=100.0, step=1.0, rng=2.0):
+    out, c = [], start
+    for i in range(n):
+        c += step
+        out.append({"date": f"d{i:03d}", "high": c + rng / 2, "low": c - rng / 2, "close": c})
+    return out
+
+
+def test_trend_health_up_and_down():
+    up = IND.trend_health(_trend_bars(step=1.0), PAT)
+    assert up["trend"] in ("up", "strong_up") and up["supertrend"]["direction"] == 1
+    dn = IND.trend_health(_trend_bars(step=-1.0, start=200), PAT)
+    assert dn["trend"] == "down" and dn["supertrend"]["direction"] == -1
+    assert IND.trend_health(_trend_bars(n=30), PAT) is None          # too little history
+
+
+def test_rsi_and_adx_ranges():
+    closes = [float(b["close"]) for b in _trend_bars(step=1.0)]
+    assert IND.rsi(closes) > 90                                          # straight line up
+    assert IND.adx(_trend_bars(step=1.0)) > 40                           # strong trend
+
+
+def test_trend_stop_breathes_with_volatility_and_trend():
+    th = {"trend": "strong_up", "atr": 5.0, "atr_pct": 5.0}
+    s0 = signals.trend_stop(100, 104, th, PAT, IP)                       # +4% < 1x ATR (5%): no stop yet
+    assert not s0["active"]
+    s1 = signals.trend_stop(100, 130, th, PAT, IP)                       # strong: 130 - 3x5 = 115
+    assert s1["stop"] == 115.0
+    s2 = signals.trend_stop(100, 130, {**th, "trend": "weakening"}, PAT, IP)   # weakening: 130 - 1.5x5
+    assert s2["stop"] == 122.5
+    s3 = signals.trend_stop(100, 106, {**th, "trend": "down"}, PAT, IP)  # 106-5 = 101 > floor 100.5
+    assert s3["stop"] == 101.0
+    s4 = signals.trend_stop(100, 106, {**th, "trend": "up"}, PAT, IP)    # 106-12.5 < floor: Oath floor
+    assert s4["stop"] == 100.5
+
+
+def test_time_stop_skipped_when_protected():
+    bars = [{"high": 101} for _ in range(12)]
+    m = signals.manage({"entry": 100, "stop": None}, bars, 100.5, S, IP, protected=True)
+    assert m["action"] == "hold" and "Patience" in m["reason"]
+
+
+def test_uptrend_holding_is_protected_from_trims_and_stretch_partial():
+    from dreadfox import raid
+    acct = {"cash": 0, "positions": [{"symbol": "GD", "qty": 9, "avg_cost": 100.0, "price": 130.0}]}
+    budgets = {"Defense": {"weight": 0.2, "budget": 100.0, "invested": 1170.0, "room": -1070.0, "scored": True},
+               "Technology": {"weight": 0.8, "budget": 4000.0, "invested": 0.0, "room": 4000.0, "scored": True}}
+    th = {"trend": "strong_up", "adx": 35, "rsi": 70, "stretch_atr": 1.0, "atr_pct": 3.0, "ema20": 120.0,
+          "atr": 3.9, "supertrend": {"direction": 1}, "low": 128, "prev_close": 128, "close": 130}
+    row = raid.holdings_review(C, acct, budgets, {}, {}, {"GD": th})[0]
+    assert row["council"].startswith("protected") and "patience" not in row
+    row = raid.holdings_review(C, acct, budgets, {}, {}, {"GD": {**th, "rsi": 85}})[0]
+    assert row["patience"].startswith("take_partial") and row["partial_qty"] == 3
+    row = raid.holdings_review(C, acct, budgets, {}, {}, {"GD": {**th, "trend": "down"}})[0]
+    assert not row.get("council", "").startswith("protected")

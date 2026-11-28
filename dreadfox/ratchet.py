@@ -40,20 +40,27 @@ def update_peaks(st: dict, positions: dict, quotes: dict) -> dict:
     return st
 
 
+def target(rec: dict, ip: dict, th: dict | None, p: dict | None) -> dict:
+    """Where the stop belongs: Hunter's Patience trend ATR trail, or the old ladder."""
+    if ip.get("stop_mode", "ladder") == "trend_atr" and p is not None:
+        return signals.trend_stop(rec["cost"], rec["peak"], th, p, ip)
+    return signals.ratchet_stop(rec["cost"], rec["peak"], ip)
+
+
 def wanted(st: dict, positions: dict, quotes: dict, current_stops: dict, ip: dict,
-           trailing_qty: dict | None = None) -> list:
+           trailing_qty: dict | None = None, health: dict | None = None, p: dict | None = None) -> list:
     """Pure: which stops to place/raise. current_stops {sym: highest open fixed stop or None};
     trailing_qty {sym: shares already in trailing-stop sells (not available to the ratchet)}."""
     trailing_qty = trailing_qty or {}
     out = []
     for sym, rec in st.items():
-        q, p = quotes.get(sym), positions.get(sym)
-        if not q or not p:
+        q, pos = quotes.get(sym), positions.get(sym)
+        if not q or not pos:
             continue
-        tgt = signals.ratchet_stop(rec["cost"], rec["peak"], ip)
+        tgt = target(rec, ip, (health or {}).get(sym), p)
         cur = current_stops.get(sym)
         if signals.needs_raise(cur, tgt, rec["cost"], q["price"], ip):
-            qty = math.floor(float(p["qty"])) - int(trailing_qty.get(sym, 0))
+            qty = math.floor(float(pos["qty"])) - int(trailing_qty.get(sym, 0))
             if qty < 1:
                 continue
             out.append({"symbol": sym, "qty": qty, "new_stop": tgt["stop"], "old_stop": cur,
@@ -75,8 +82,12 @@ def run(broker, positions: dict, quotes: dict, log=print) -> list:
     RSTATE.write_text(json.dumps(st, indent=2))
     if not (ip.get("enabled") and ip.get("auto_ratchet")) or not market_open():
         return []
-    candidates = [s for s, r in st.items()
-                  if signals.ratchet_stop(r["cost"], r["peak"], ip)["active"]]
+    p = c.get("patience") if c.get("patience", {}).get("enabled") else None
+    health = {}
+    if p is not None and ip.get("stop_mode") == "trend_atr":
+        from dreadfox import indicators
+        health = indicators.health_for(sorted(st), broker.rh, live={s: q["price"] for s, q in quotes.items()})
+    candidates = [s for s, r in st.items() if target(r, ip, health.get(s), p)["active"]]
     if not candidates:
         return []
     stops, trailing = {}, {}
@@ -89,7 +100,7 @@ def run(broker, positions: dict, quotes: dict, log=print) -> list:
         elif o.get("trigger") == "stop" and o.get("stop_price"):
             stops[sym] = max(stops.get(sym) or 0, float(o["stop_price"]))
     done = []
-    for a in wanted({s: st[s] for s in candidates}, positions, quotes, stops, ip, trailing):
+    for a in wanted({s: st[s] for s in candidates}, positions, quotes, stops, ip, trailing, health, p):
         try:
             if a["old_stop"] is None:
                 broker.place_stop(a["symbol"], a["qty"], a["new_stop"], f"Iron Purse ratchet: {a['reason']}")

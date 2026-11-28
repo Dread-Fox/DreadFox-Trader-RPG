@@ -91,8 +91,10 @@ def login() -> None:
         mfa = pyotp.TOTP(os.environ["RH_TOTP_SECRET"]).now()
     SESSION_DIR.mkdir(parents=True, exist_ok=True)
     os.chmod(SESSION_DIR, 0o700)
-    res = rh.login(user, pw, mfa_code=mfa, store_session=True,
-                   pickle_path=str(SESSION_DIR), pickle_name="session")
+    import contextlib
+    with contextlib.redirect_stdout(sys.stderr):       # robin_stocks chatter must not corrupt JSON on stdout
+        res = rh.login(user, pw, mfa_code=mfa, store_session=True,
+                       pickle_path=str(SESSION_DIR), pickle_name="session")
     if not res or "access_token" not in res:   # robin_stocks prints "Login failed" and returns None
         raise GuardError("Robinhood login failed (network down, or session expired and needs re-login)")
     for p in SESSION_DIR.iterdir():

@@ -110,7 +110,29 @@ FIELDS = [
     ("Risk", "scalping.start_profile.max_scalps_per_day", "Max scalps per day", "int", None),
     ("Risk", "scalping.start_profile.liquid_only", "Scalp liquid tickers only", "bool", None),
 
-    ("Iron Purse", "iron_purse.lock_ladder", "Lock ladder [[gain %, share locked], ...]", "json", None),
+    ("Iron Purse", "iron_purse.stop_mode", "Stop style", "choice", ["trend_atr", "ladder"]),
+    ("Iron Purse", "iron_purse.lock_ladder", "Lock ladder [[gain %, share locked], ...] (ladder style)", "json", None),
+
+    ("Patience", "patience.enabled", "🏹 Hunter's Patience: smarter handling of held positions", "bool", None),
+    ("Patience", "patience.activate_atr_mult", "Stop starts once gain ≥ (x daily ATR)", "num", None),
+    ("Patience", "patience.k_by_trend.strong_up", "Stop distance in a strong uptrend (x daily ATR)", "num", None),
+    ("Patience", "patience.k_by_trend.up", "Stop distance in an uptrend (x daily ATR)", "num", None),
+    ("Patience", "patience.k_by_trend.weakening", "Stop distance when the trend weakens (x daily ATR)", "num", None),
+    ("Patience", "patience.k_by_trend.down", "Stop distance in a downtrend (x daily ATR)", "num", None),
+    ("Patience", "patience.adx_strong", "ADX for a 'strong' trend", "num", None),
+    ("Patience", "patience.protect_in_uptrend.trims", "Uptrend: no War Council trims", "bool", None),
+    ("Patience", "patience.protect_in_uptrend.time_stop", "Uptrend: no time stop", "bool", None),
+    ("Patience", "patience.protect_in_uptrend.harvest_exit", "Uptrend: no Tide Harvest exit", "bool", None),
+    ("Patience", "patience.protect_in_uptrend.rotation", "Uptrend: no rotation out", "bool", None),
+    ("Patience", "patience.stretch.enabled", "Take a partial at extreme stretch", "bool", None),
+    ("Patience", "patience.stretch.rsi_above", "Stretch: RSI(14) above", "num", None),
+    ("Patience", "patience.stretch.ema20_atr_above", "Stretch: price above EMA20 by (x ATR)", "num", None),
+    ("Patience", "patience.stretch.fraction", "Stretch: share of position to sell", "num", None),
+    ("Patience", "patience.stretch.cooldown_trading_days", "Stretch: wait between partials (trading days)", "int", None),
+    ("Patience", "patience.pyramid.enabled", "Add to winners on pullbacks to EMA20", "bool", None),
+    ("Patience", "patience.pyramid.max_adds", "Most adds per position", "int", None),
+    ("Patience", "patience.pyramid.size_fraction_of_original", "Each add at most (x original size)", "num", None),
+    ("Patience", "patience.pyramid.ema20_touch_pct", "Pullback counts within (%) of EMA20", "num", None),
     ("Sectors", "sector_weights.fox_tilt_range", "War Council: Fox tilt range [min, max]", "json", None),
     ("Sectors", "sector_weights.exclude_leveraged_from_score", "War Council: ignore leveraged ETFs in strength", "bool", None),
     ("Triggers", "triggers.active_hours_et", "Watcher active hours ET [start, end]", "json", None),
@@ -128,7 +150,7 @@ FIELDS = [
     ("Alerts", "notifications.pushover_user", "Pushover user key", "text", None),
     ("Alerts", "notifications.telegram_chat", "Telegram chat id", "text", None),
 ]
-TABS = ["Controls", "Strategy", "Iron Purse", "Warden", "Risk", "Skills", "After hours", "Levels", "Sectors",
+TABS = ["Controls", "Strategy", "Iron Purse", "Patience", "Warden", "Risk", "Skills", "After hours", "Levels", "Sectors",
         "Triggers", "Alerts", "All settings"]
 
 # settings that exist in config.json but that no code acts on yet (shown with a warning in the panel)
@@ -530,6 +552,16 @@ class Inventory:
         hb = game.health_bar(sheet, cfg["start_hp"], color=False)
         lvl = sheet["level"]
         held = {p["symbol"]: p for p in acct["positions"]}
+        trend_arrows = {}
+        try:                                   # cached daily trend (no network here): ⇈ ↑ ↘ ↓
+            from dreadfox import indicators
+            cache = json.loads(indicators.CACHE.read_text()) if indicators.CACHE.exists() else {}
+            for sym, ent in cache.items():
+                th = indicators.trend_health(ent["bars"], cfg.get("patience", {}))
+                if th:
+                    trend_arrows[sym] = indicators.ARROW[th["trend"]]
+        except Exception:
+            pass
         by_slot = {}
         for sym, p in held.items():
             by_slot.setdefault(game.asset_info(sym, cfg)["slot"], []).append(p)
@@ -551,7 +583,8 @@ class Inventory:
             for p in items:
                 pnl = (p["price"] - p["avg_cost"]) * p["qty"]
                 el = game.asset_info(p["symbol"], cfg)
-                lines.append((f"{el['element_icon']} {p['symbol']} ×{p['qty']:g}  ${p['qty'] * p['price']:,.0f}  {pnl:+,.0f}",
+                arrow = trend_arrows.get(p["symbol"], "")
+                lines.append((f"{el['element_icon']} {p['symbol']}{arrow} ×{p['qty']:g}  ${p['qty'] * p['price']:,.0f}  {pnl:+,.0f}",
                               BAR["gold"] if pnl >= 0 else BAR["red"]))
             y = top0 + row * rowh
             if row == 3:                                   # armor sits just above the backpack

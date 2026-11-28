@@ -133,7 +133,10 @@ def plan(session: str = "preclose") -> dict:
             manage.append({"trade_id": r["trade_id"], "symbol": sym, "action": "need_data"})
             continue
         since = [b for b in m["bars"] if b["date"] > r["opened"]]
-        decision = signals.manage(r, since, m["last"], s, c.get("iron_purse"))
+        th = health.get(sym)
+        prot = bool(pat.get("enabled") and pat.get("protect_in_uptrend", {}).get("time_stop")
+                    and th and th["trend"] in ("up", "strong_up"))
+        decision = signals.manage(r, since, m["last"], s, c.get("iron_purse"), protected=prot)
         manage.append({"trade_id": r["trade_id"], "symbol": sym, "qty": r["qty"],
                        "entry": r["entry"], "stop": r["stop"], **decision})
 
@@ -151,6 +154,14 @@ def plan(session: str = "preclose") -> dict:
     prices.update({p["symbol"]: float(p["price"]) for p in acct["positions"]})
     dc = c.get("dividend_capture", {})
     divcal = dividends.calendar(c, prices) if dc.get("enabled") else {}
+    pat = c.get("patience", {})
+    health = {}
+    if pat.get("enabled"):
+        try:
+            from dreadfox import indicators
+            health = indicators.health_for(sorted(held), live=prices)
+        except Exception as e:                    # offline: no trend data; nothing is protected or added
+            health = {}
     entries = []
     raid_syms = {r["symbol"] for r in raids}
     invested = sum(float(p["qty"]) * float(p["price"]) for p in acct["positions"])
@@ -222,7 +233,8 @@ def plan(session: str = "preclose") -> dict:
             "status": game.status_line(sheet, c["start_hp"], color=False),
             "limits": {k: v for k, v in lim.items() if k != "asset_slots"}, "buying_power": bp,
             "invested_pct": round(invested / total * 100, 1) if total else 0, "cap_room": round(cap_room, 2),
-            "council": council["sectors"], "holdings": holdings_review(c, acct, budgets, atrs, divcal),
+            "council": council["sectors"], "holdings": holdings_review(c, acct, budgets, atrs, divcal, health),
+            "pyramid": pyramid_candidates(c, acct, health, budgets, lim, cap_room, bp, entries_allowed, session),
             "dividend_calendar": divcal,
             "manage": manage, "entries": entries}
 
@@ -272,11 +284,23 @@ def _sell_plan(qty_whole: int, px: float, cost: float, atr, c: dict) -> dict:
     return {"sell_qty": qty_whole, "trail": t}
 
 
-def holdings_review(c: dict, acct: dict, budgets: dict, atrs: dict | None = None, divcal: dict | None = None) -> list:
+def _since_days(sym: str, event: str) -> int | None:
+    """Calendar days since the last journal `event` for sym (None if never)."""
+    last = None
+    for e in game.read_journal():
+        if e["event"] == event and e.get("symbol") == sym:
+            last = e["ts"][:10]
+    return (date.today() - date.fromisoformat(last)).days if last else None
+
+
+def holdings_review(c: dict, acct: dict, budgets: dict, atrs: dict | None = None, divcal: dict | None = None,
+                    health: dict | None = None) -> list:
     """Every position: element, slot, gain, Iron Purse ratchet target, War Council trims/rotations
     (sold through ATR trailing stops) and Tide Harvest dividend-capture status."""
-    atrs, divcal = atrs or {}, divcal or {}
+    atrs, divcal, health = atrs or {}, divcal or {}, health or {}
     dc = c.get("dividend_capture", {})
+    pat = c.get("patience", {})
+    prot_cfg = pat.get("protect_in_uptrend", {}) if pat.get("enabled") else {}
     ip = c.get("iron_purse", {})
     trim = c.get("sector_weights", {}).get("overweight_trim_pct", 25.0)
     rstate = json.loads((STATE / "ratchet.json").read_text()) if (STATE / "ratchet.json").exists() else {}
@@ -298,12 +322,35 @@ def holdings_review(c: dict, acct: dict, budgets: dict, atrs: dict | None = None
                           key=lambda sec: -budgets[sec]["weight"])
         whole = math.floor(float(p["qty"]))
         atr = atrs.get(sym)
+        th = health.get(sym)
+        uptrend = bool(th and th["trend"] in ("up", "strong_up"))
+        if th:
+            from dreadfox import indicators
+            row["trend"] = {k: th[k] for k in ("trend", "adx", "rsi", "stretch_atr", "atr_pct", "ema20")}
+            row["trend"]["arrow"] = indicators.ARROW[th["trend"]]
+            row["trend"]["supertrend"] = th["supertrend"]["direction"]
+        if ip.get("enabled") and ip.get("stop_mode") == "trend_atr" and pat.get("enabled"):
+            peak = max(px, float(rstate.get(sym, {}).get("peak", 0)))
+            row["ratchet"] = signals.trend_stop(cost, peak, th, pat, ip)
+        st_cfg = pat.get("stretch", {})
+        if pat.get("enabled") and st_cfg.get("enabled") and th and gain > 0 and \
+                ((th["rsi"] or 0) > st_cfg.get("rsi_above", 80) or th["stretch_atr"] > st_cfg.get("ema20_atr_above", 2.5)):
+            since = _since_days(sym, "partial")
+            if since is None or since > st_cfg.get("cooldown_trading_days", 5) * 7 / 5:
+                # about the configured share, rounded to whole shares; always keep at least one as the runner
+                n = min(whole - 1, max(1, round(whole * st_cfg.get("fraction", 1 / 3)))) if whole >= 2 else 0
+                if n:
+                    row["patience"] = (f"take_partial: stretched (RSI {th['rsi']}, {th['stretch_atr']}x ATR above "
+                                       f"EMA20); sell {n} of {whole} via trailing stop, the rest rides")
+                    row["partial_qty"] = n
         if dc.get("enabled") and info["item_type"] in dc.get("item_types", ["income_etf"]) \
                 and dc.get("applies_to_user_holdings", True):
             d = divcal.get(sym, {})
             row["harvest"] = d
             if d.get("in_window"):
                 row["council"] = f"harvest_hold: ex-date {d['ex_date']} in {d['days_to_ex']} trading day(s); keep for the dividend"
+            elif uptrend and prot_cfg.get("harvest_exit"):
+                row["council"] = f"protected: {th['trend']} trend, kept past the ex-date (Hunter's Patience)"
             else:
                 sp = _sell_plan(whole, px, cost, atr, c)
                 row.update(sp)
@@ -317,6 +364,11 @@ def holdings_review(c: dict, acct: dict, budgets: dict, atrs: dict | None = None
             continue
         if not b.get("scored"):
             row["council"] = f"unknown: no price history for {info['sector']} in this snapshot"
+        elif uptrend and ((b.get("weight", 0) <= 0 and stronger and prot_cfg.get("rotation")) or
+                          (b.get("budget", 0) >= 0 and b["invested"] > b["budget"] * (1 + trim / 100)
+                           and prot_cfg.get("trims"))):
+            row["council"] = (f"protected: {th['trend']} trend {row['trend']['arrow']} — no trim/rotation while it runs "
+                              "(Hunter's Patience)")
         elif b.get("weight", 0) <= 0 and stronger:
             sp = _sell_plan(whole, px, cost, atr, c)
             ok = in_gain and sp["sell_qty"] and sp["trail"].get("trail_pct")
@@ -383,6 +435,65 @@ def judge_vetoes() -> list:
     return out
 
 
+def pyramid_candidates(c, acct, health, budgets, lim, cap_room, bp, entries_allowed, session) -> list:
+    """Hunter's Patience adds: a held winner in an uptrend that pulled back to its 20-day EMA and bounced."""
+    pp = c.get("patience", {}).get("pyramid", {})
+    if not (c.get("patience", {}).get("enabled") and pp.get("enabled")) or not lim.get("trading_allowed", True):
+        return []
+    out = []
+    journal = game.read_journal()
+    for p in acct["positions"]:
+        sym, px = p["symbol"], float(p["price"])
+        th = health.get(sym)
+        if not th or th["trend"] not in ("up", "strong_up") or sym not in lim["allowlist"]:
+            continue
+        touched = th["low"] <= th["ema20"] * (1 + pp.get("ema20_touch_pct", 1.0) / 100)
+        bounced = th["close"] > th["ema20"] and th["close"] > th["prev_close"]
+        if not (touched and bounced):
+            continue
+        adds = [e for e in journal if e["event"] == "pyramid_add" and e.get("symbol") == sym]
+        last_close = max((e["ts"] for e in journal if e["event"] == "position_closed" and e.get("symbol") == sym),
+                         default="")
+        adds = [e for e in adds if e["ts"] > last_close]
+        row = {"symbol": sym, "trend": th["trend"], "adds_so_far": len(adds),
+               "reason": f"{th['trend']} trend, pulled back to EMA20 {th['ema20']:.2f} and bounced"}
+        if len(adds) >= pp.get("max_adds", 2):
+            out.append({**row, "action": "no_add", "blocked_by": f"already added {len(adds)} times"})
+            continue
+        base = adds[0]["base_qty"] if adds else math.floor(float(p["qty"]))
+        max_qty = math.floor(base * pp.get("size_fraction_of_original", 0.5))
+        sec = game.asset_info(sym, c)["sector"]
+        room = budgets.get(sec, {}).get("room", 0.0)
+        budget = min(lim["max_dollars_per_order"], max(cap_room, 0.0), max(room, 0.0), bp, max_qty * px)
+        qty = math.floor(budget / px) if px > 0 else 0
+        blocked = None
+        if max_qty < 1:
+            blocked = "position too small to add half of it"
+        elif cap_room < px:
+            blocked = f"exposure ceiling ({lim.get('max_total_invested_pct')}%)"
+        elif room < px:
+            blocked = f"War Council: {sec} budget used"
+        elif qty < 1:
+            blocked = "not enough buying power"
+        act = "blocked" if blocked else ("pyramid_add" if entries_allowed else "watch")
+        out.append({**row, "action": act, "qty": qty, "base_qty": base, "price": px,
+                    "blocked_by": blocked or (None if entries_allowed else f"adds only in preclose/event ('{session}')")})
+    return out
+
+
+def record_add(sym: str, qty: float, fill: float, rationale: str = "") -> dict:
+    sym = sym.upper()
+    j = game.read_journal()
+    last_close = max((e["ts"] for e in j if e["event"] == "position_closed" and e.get("symbol") == sym), default="")
+    prior = [e for e in j if e["event"] == "pyramid_add" and e.get("symbol") == sym and e["ts"] > last_close]
+    acct = json.loads((STATE / "account.json").read_text())
+    held = next((float(p["qty"]) for p in acct["positions"] if p["symbol"] == sym), 0.0)
+    base = prior[0]["base_qty"] if prior else math.floor(held)
+    rec = game.append("pyramid_add", symbol=sym, qty=float(qty), fill=float(fill), base_qty=base, rationale=rationale)
+    game.sync()
+    return rec
+
+
 def tilt(sector: str, mult: float, reason: str) -> dict:
     c = game.cfg()
     lo, hi = c.get("sector_weights", {}).get("fox_tilt_range", [0.5, 1.5])
@@ -428,6 +539,10 @@ def main(argv):
     sub.add_parser("council")
     vt = sub.add_parser("veto"); vt.add_argument("symbol"); vt.add_argument("ground"); vt.add_argument("reason")
     sub.add_parser("judge-vetoes")
+    ad = sub.add_parser("record-add"); ad.add_argument("symbol"); ad.add_argument("qty"); ad.add_argument("fill")
+    ad.add_argument("--rationale", default="")
+    pt = sub.add_parser("record-partial"); pt.add_argument("symbol"); pt.add_argument("qty"); pt.add_argument("reason")
+    pc = sub.add_parser("record-position-closed"); pc.add_argument("symbol")
     tl = sub.add_parser("tilt"); tl.add_argument("sector"); tl.add_argument("mult", type=float); tl.add_argument("reason")
     o = sub.add_parser("record-open")
     for a in ("symbol", "qty", "entry", "stop", "order_id"):
@@ -450,6 +565,12 @@ def main(argv):
             print(json.dumps(council_report(game.cfg(), mk, acct), indent=2))
         elif args.cmd == "veto":
             print(json.dumps(veto(args.symbol, args.ground, args.reason), indent=2))
+        elif args.cmd == "record-add":
+            print(json.dumps(record_add(args.symbol, args.qty, args.fill, args.rationale)))
+        elif args.cmd == "record-partial":
+            print(json.dumps(game.append("partial", symbol=args.symbol.upper(), qty=float(args.qty), reason=args.reason)))
+        elif args.cmd == "record-position-closed":
+            print(json.dumps(game.append("position_closed", symbol=args.symbol.upper())))
         elif args.cmd == "judge-vetoes":
             print(json.dumps(judge_vetoes(), indent=2))
         elif args.cmd == "tilt":
