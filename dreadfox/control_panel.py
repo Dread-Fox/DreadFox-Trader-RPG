@@ -88,12 +88,86 @@ FIELDS = [
     ("Triggers", "triggers.poll_quotes_sec", "Price check interval (seconds)", "int", None),
     ("Triggers", "triggers.poll_news_sec", "News check interval (seconds)", "int", None),
 
+    ("Warden", "warden.enabled", "🦉 The Warden reviews the Fox's trades", "bool", None),
+    ("Warden", "warden.strictness", "Strictness", "choice", ["lenient", "standard", "strict"]),
+    ("Warden", "warden.earnings_blackout_trading_days", "Veto if earnings within (trading days)", "int", None),
+    ("Warden", "warden.veto_structural_news", "Veto on structural news (fraud, bankruptcy, guidance)", "bool", None),
+    ("Warden", "warden.veto_doctrine", "Veto on a doctrine rule [standard/strict]", "bool", None),
+    ("Warden", "warden.veto_memory_lessons", "Veto on an evidenced memory lesson [standard/strict]", "bool", None),
+    ("Warden", "warden.review_tide_harvest", "Also review Tide Harvest buys", "bool", None),
+    ("Warden", "warden.review_war_council_sells", "Also review War Council trims/rotations", "bool", None),
+    ("Warden", "warden.review_chat_orders", "Also review orders I give in chat", "bool", None),
+    ("Warden", "warden.xp_correct_veto", "Warden XP for a veto that proved right", "int", None),
+    ("Warden", "warden.xp_wrong_veto", "Warden XP for a veto that proved wrong", "int", None),
+
+    ("Risk", "sizing.allow_margin", "Buys may use margin", "bool", None),
+    ("Risk", "daily_loss_limit.pct_of_hp", "Daily loss limit (% of HP)", "num", None),
+    ("Risk", "loss_review.required", "Review every losing close in memory", "bool", None),
+    ("Risk", "scalping.enabled", "Scalping", "bool", None),
+    ("Risk", "scalping.start_profile.take_profit_pct", "Scalp take-profit (%)", "num", None),
+    ("Risk", "scalping.start_profile.stop_pct", "Scalp stop (%)", "num", None),
+    ("Risk", "scalping.start_profile.max_pct_of_hp_per_scalp", "Scalp max size (% of HP)", "num", None),
+    ("Risk", "scalping.start_profile.max_scalps_per_day", "Max scalps per day", "int", None),
+    ("Risk", "scalping.start_profile.liquid_only", "Scalp liquid tickers only", "bool", None),
+
+    ("Iron Purse", "iron_purse.lock_ladder", "Lock ladder [[gain %, share locked], ...]", "json", None),
+    ("Sectors", "sector_weights.fox_tilt_range", "War Council: Fox tilt range [min, max]", "json", None),
+    ("Sectors", "sector_weights.exclude_leveraged_from_score", "War Council: ignore leveraged ETFs in strength", "bool", None),
+    ("Triggers", "triggers.active_hours_et", "Watcher active hours ET [start, end]", "json", None),
+    ("Triggers", "triggers.position_pnl_marks_pct", "Wake at position gain/loss marks (%)", "json", None),
+
+    ("Levels", "xp.clean_trade", "XP: clean trade", "int", None),
+    ("Levels", "xp.per_r", "XP: per R gained", "int", None),
+    ("Levels", "xp.r_clip", "XP: R counted at most", "num", None),
+    ("Levels", "xp.disciplined_stop", "XP: stopped out as planned", "int", None),
+    ("Levels", "xp.rule_break", "XP: rule break", "int", None),
+    ("Levels", "promotion_gates.require_healthy", "Promotion: must be healthy", "bool", None),
+
     ("Alerts", "notifications.channel", "Phone push channel", "choice", ["none", "ntfy", "pushover", "telegram"]),
     ("Alerts", "notifications.ntfy_topic", "ntfy topic (private name)", "text", None),
     ("Alerts", "notifications.pushover_user", "Pushover user key", "text", None),
     ("Alerts", "notifications.telegram_chat", "Telegram chat id", "text", None),
 ]
-TABS = ["Controls", "Strategy", "Iron Purse", "After hours", "Levels", "Sectors", "Triggers", "Alerts"]
+TABS = ["Controls", "Strategy", "Iron Purse", "Warden", "Risk", "Skills", "After hours", "Levels", "Sectors",
+        "Triggers", "Alerts", "All settings"]
+
+# settings that exist in config.json but that no code acts on yet (shown with a warning in the panel)
+NOT_ENFORCED = ("daily_loss_limit", "leveraged_exit", "orderbook", "scalping", "rotation", "gadgets",
+                "day_trading", "warden.xp_", "display.refresh", "web_game", "loss_review")
+
+
+def not_enforced(path: str) -> bool:
+    return any(path == p or path.startswith(p + ".") or (p.endswith("_") and path.startswith(p))
+               for p in NOT_ENFORCED)
+
+
+def config_leaves(d, pre=""):
+    """Every editable setting path in config.json (notes starting with '_' excluded)."""
+    for k, v in d.items():
+        if k.startswith("_"):
+            continue
+        path = f"{pre}{k}"
+        if isinstance(v, dict) and v:
+            yield from config_leaves(v, path + ".")
+        else:
+            yield path
+
+
+def kind_of(v) -> str:
+    if isinstance(v, bool):
+        return "bool"
+    if isinstance(v, int):
+        return "int"
+    if isinstance(v, float):
+        return "num"
+    if isinstance(v, str):
+        return "text"
+    return "json"                                   # lists, null, empty dicts
+
+
+def covered_elsewhere(path: str) -> bool:
+    """Edited by a dedicated table instead of a field."""
+    return path.startswith("assets.") or (path.startswith("slots.") and path.endswith(".capacity_by_level"))
 
 
 def get_path(d, path):
@@ -158,6 +232,8 @@ class ControlPanel:
         self._controls(self.frames["Controls"])
         for tab, path, label, kind, opts in FIELDS:
             self._field(self.frames[tab], path, label, kind, opts)
+        self._skills(self.frames["Skills"])
+        self._all_settings(self.frames["All settings"])
         self._assets(self.frames["Sectors"])
         self._levels_table(self.frames["Levels"])
         bar = tk.Frame(self.top, bg=BG)
@@ -174,11 +250,13 @@ class ControlPanel:
         row = tk.Frame(parent, bg=BG)
         row.pack(fill="x", padx=10, pady=2)
         tk.Label(row, text=("⚠ " if unconfirmed else "") + label, bg=BG, fg=WARN if unconfirmed else TEXT,
-                 font=self.F(10), anchor="w", width=46).pack(side="left")
+                 font=self.F(10), anchor="w", width=62).pack(side="left")
         return row
 
     def _field(self, parent, path, label, kind, opts):
         val = get_path(self.cfg, path)
+        if not_enforced(path):
+            label += "  (not enforced yet)"
         row = self._row(parent, label, path in self.cfg.get("_unconfirmed", []))
         if kind == "bool":
             v = tk.BooleanVar(value=bool(val))
@@ -186,11 +264,65 @@ class ControlPanel:
         elif kind == "choice":
             v = tk.StringVar(value=str(val))
             ttk.Combobox(row, textvariable=v, values=opts, state="readonly", width=28, font=self.F(10)).pack(side="left")
+        elif kind == "json":
+            v = tk.StringVar(value=json.dumps(val, ensure_ascii=False))
+            tk.Entry(row, textvariable=v, width=30, bg=PANEL, fg=TEXT, insertbackground=TEXT,
+                     font=self.F(10)).pack(side="left", fill="x", expand=True)
         else:
             v = tk.StringVar(value="" if val is None else str(val))
-            tk.Entry(row, textvariable=v, width=14, bg=PANEL, fg=TEXT, insertbackground=TEXT,
-                     font=self.F(10)).pack(side="left")
+            tk.Entry(row, textvariable=v, width=14 if kind != "text" else 30, bg=PANEL, fg=TEXT,
+                     insertbackground=TEXT, font=self.F(10)).pack(side="left")
         self.vars[path] = (v, kind)
+
+    # ---------- skills ----------
+    def _skills(self, fr):
+        tk.Label(fr, text="Skills the Fox may use (the Fox can propose changes in chat; you Apply)",
+                 bg=BG, fg=GOLD, font=self.F(10, "bold")).pack(anchor="w", padx=10, pady=(10, 2))
+        for key, sk in self.cfg.get("skills", {}).items():
+            self._field(fr, f"skills.{key}.active", f"{sk.get('label', key)}: {sk.get('desc', '')[:60]}", "bool", None)
+
+    # ---------- every other setting, generated from config.json ----------
+    def _scroll(self, fr):
+        cv = tk.Canvas(fr, bg=BG, highlightthickness=0)
+        sb = tk.Scrollbar(fr, orient="vertical", command=cv.yview)
+        inner = tk.Frame(cv, bg=BG)
+        inner.bind("<Configure>", lambda e: cv.configure(scrollregion=cv.bbox("all")))
+        cv.create_window((0, 0), window=inner, anchor="nw")
+        cv.configure(yscrollcommand=sb.set,
+                     height=tkfont.Font(font=self.F(10)).metrics("linespace") * 24)
+        cv.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        # wheel anywhere over the list (rows included) scrolls it; released when the pointer leaves
+        def on(_):
+            cv.bind_all("<Button-4>", lambda e: cv.yview_scroll(-3, "units"))
+            cv.bind_all("<Button-5>", lambda e: cv.yview_scroll(3, "units"))
+
+        def off(_):
+            cv.unbind_all("<Button-4>")
+            cv.unbind_all("<Button-5>")
+        cv.bind("<Enter>", on)
+        cv.bind("<Leave>", off)
+        return inner
+
+    def _all_settings(self, fr):
+        tk.Label(fr, text="Every other setting in config.json (lists and empty values as JSON). "
+                          "Tickers and slot counts are in their own tables.",
+                 bg=BG, fg=GOLD, font=self.F(10, "bold")).pack(anchor="w", padx=10, pady=(10, 2))
+        inner = self._scroll(fr)
+        section = None
+        for path in config_leaves(self.cfg):
+            if path in self.vars or covered_elsewhere(path):
+                continue
+            top = path.split(".")[0]
+            if top != section:
+                section = top
+                tk.Label(inner, text=f"— {top} —", bg=BG, fg=GOLD, font=self.F(10, "bold")).pack(
+                    anchor="w", padx=10, pady=(8, 0))
+                note = self.cfg.get(top, {}).get("_note") if isinstance(self.cfg.get(top), dict) else None
+                if note:
+                    tk.Label(inner, text=note, bg=BG, fg=MUTED, font=self.F(9), justify="left",
+                             wraplength=tkfont.Font(font=self.F(9)).measure("0") * 110).pack(anchor="w", padx=14)
+            self._field(inner, path, path, kind_of(get_path(self.cfg, path)), None)
 
     # ---------- controls tab ----------
     def _controls(self, fr):
@@ -321,6 +453,8 @@ class ControlPanel:
                     val = int(float(raw))
                 elif kind == "bool":
                     val = bool(raw)
+                elif kind == "json":
+                    val = json.loads(raw)
                 elif kind == "time":
                     datetime.strptime(raw, "%H:%M")
                     val = raw
@@ -337,7 +471,7 @@ class ControlPanel:
                 a["inverse"] = a["item_type"] == "hedge"
             for slot, vs in self.slot_vars.items():
                 new["slots"][slot]["capacity_by_level"] = [max(0, int(float(v.get()))) for v in vs]
-        except (ValueError, KeyError) as e:
+        except (ValueError, KeyError, json.JSONDecodeError) as e:
             messagebox.showerror("Not saved", f"Invalid value: {e}", parent=self.top)
             return
         if new["strategy"]["initial_stop_pct"] <= 0 or not 0 < new["exposure"]["max_total_invested_pct"] <= 1000:

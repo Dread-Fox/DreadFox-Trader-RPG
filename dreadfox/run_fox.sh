@@ -11,6 +11,9 @@ exec 9>dreadfox/state/run.lock
 flock -w 1800 9 || { echo "lock timeout ($SESSION)" >> "$LOG"; exit 1; }   # one run at a time
 PROMPT="$($PY -c 'import sys,json; l=json.load(open("local.json")); print(open("dreadfox/FOX_RUN.md").read().replace("{TRADING_ACCOUNT}", l["trading_account"]).replace("{MCP_ACCOUNT}", l["mcp_account"]))')
 
+## Warden settings (from the Control panel)
+$($PY -m dreadfox.settings warden-md)
+
 ## Standing orders from the user (given in chat; follow them unless a hard rule or broker guard forbids it)
 $($PY -m dreadfox.settings standing-md)
 

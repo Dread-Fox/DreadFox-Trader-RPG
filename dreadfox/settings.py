@@ -120,6 +120,32 @@ def reject(pid):
     return pid
 
 
+def warden_md() -> str:
+    """The Warden's settings as instructions for the run prompt."""
+    w = game.cfg().get("warden", {})
+    if not w.get("enabled", True):
+        return "- The Warden is **off**: skip the debate; trade every candidate the plan lists (guards still apply)."
+    grounds = [f"earnings within {w.get('earnings_blackout_trading_days', 3)} trading days"]
+    if w.get("veto_structural_news", True):
+        grounds.append("a structural news event (fraud, bankruptcy risk, guidance collapse)")
+    st = w.get("strictness", "standard")
+    if st in ("standard", "strict"):
+        if w.get("veto_doctrine", True):
+            grounds.append("a doctrine rule")
+        if w.get("veto_memory_lessons", True):
+            grounds.append("a memory lesson with cited evidence that this setup fails")
+    if st == "strict":
+        grounds.append("any other concrete red flag he can cite with data (gap-and-fade, thin volume, sector shock)")
+    reviews = ["new entries (`candidate`)"]
+    if w.get("review_tide_harvest", True):
+        reviews.append("Tide Harvest buys (`harvest_buy`)")
+    if w.get("review_war_council_sells", True):
+        reviews.append("War Council trims/rotations")
+    return (f"- Strictness: **{st}**. The Warden reviews: {', '.join(reviews)}.\n"
+            f"- He may veto only for: {'; '.join(grounds)}.\n"
+            "- Anything not listed above is not a reason to veto.")
+
+
 def standing_add(text):
     s = _read(STANDING, [])
     item = {"id": "O-" + uuid.uuid4().hex[:6], "ts": _now(), "order": text.strip()}
@@ -161,6 +187,8 @@ def main(argv):
             print(json.dumps(standing_add(" ".join(a)), ensure_ascii=False))
         elif cmd == "standing-remove":
             print(standing_remove(a[0]))
+        elif cmd == "warden-md":
+            print(warden_md())
         elif cmd == "standing-md":
             print("\n".join(f"- {o['id']}: {o['order']}" for o in standing()) or "- (none)")
         elif cmd == "standing":
