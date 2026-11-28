@@ -87,7 +87,7 @@ work anyway (e.g. reconciling a fill or recording news); never enter a trade out
    - `set-state research "..."`. Recall memory:
      `$PY -m dreadfox.memory recall --tickers <SYM> --sector <sector> --features '{"dip": <dip_pct>}'`.
    - `set-state ponder "..."`. Hold the **Attacker vs. Warden** debate (a few lines each), following the
-     **Warden settings** listed at the end of these instructions (what it reviews and the only grounds it may veto on; the Warden is faceless, the voice of the rules, not a character).
+     **Warden settings** listed at the end of these instructions (what he reviews and the only grounds he may veto on).
    - Size is already capped by the per-order limit, the sector's War Council room and the exposure ceiling.
      `blocked_by: encumbered` means that item type's slots are full: never work around it.
    - If not vetoed: `set-state raid "..."`, then
