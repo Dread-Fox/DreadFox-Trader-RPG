@@ -134,7 +134,7 @@ def test_classify_stocks_by_industry():
     k = classify.classify("XYZ", F("Electronic Technology", "Aerospace & Defense", "Builds jets.", "1.7"), C)
     assert k["sector"] == "Defense"
     k = classify.classify("XYZ", F("Non-Energy Minerals", "Precious Metals", "Gold miner.", "5.8"), C)
-    assert (k["sector"], k["item_type"]) == ("Metals - Gold", "dividend_stock")
+    assert (k["sector"], k["item_type"]) == ("Gold & Silver Miners", "dividend_stock")
     k = classify.classify("XYZ", F("Non-Energy Minerals", "Other Metals/Minerals", "Provides uranium.", "0.2"), C)
     assert k["sector"] == "Nuclear"
 
@@ -340,3 +340,8 @@ def test_uptrend_holding_is_protected_from_trims_and_stretch_partial():
     assert row["patience"].startswith("take_partial") and row["partial_qty"] == 3
     row = raid.holdings_review(C, acct, budgets, {}, {}, {"GD": {**th, "trend": "down"}})[0]
     assert not row.get("council", "").startswith("protected")
+
+
+def test_classify_miner_funds():
+    k = classify.classify("X", F(*FUND, "X provides 2x leveraged exposure to an index of gold miners."), C)
+    assert (k["sector"], k["item_type"]) == ("Gold & Silver Miners", "leveraged")

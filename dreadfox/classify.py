@@ -36,7 +36,7 @@ INDUSTRY_MAP = [
     ("specialty telecommunications", "Communications"), ("wireless", "Communications"),
     ("major telecommunications", "Communications"), ("broadcasting", "Communications"),
     ("cable", "Communications"), ("publishing", "Communications"), ("movies", "Communications"),
-    ("precious metals", "Metals - Gold"), ("steel", "Metals - Industrial"), ("aluminum", "Metals - Industrial"),
+    ("precious metals", "Gold & Silver Miners"), ("steel", "Metals - Industrial"), ("aluminum", "Metals - Industrial"),
     ("other metals", "Metals - Industrial"),
     ("oil", "Energy - Oil"), ("gas pipelines", "Energy - Oil"), ("integrated oil", "Energy - Oil"),
     ("coal", "Energy - Oil"), ("alternative power", "Utilities"), ("electric utilities", "Utilities"),
@@ -56,6 +56,7 @@ INDUSTRY_MAP = [
 
 # Fund description keywords -> game sector (first match wins; order matters).
 FUND_MAP = [
+    (r"miners|mining", "Gold & Silver Miners"),           # NUGT/DUST track miner indexes, not the metal
     (r"\bsilver\b", "Metals - Silver"), (r"\bgold\b", "Metals - Gold"),
     (r"crude|\boil\b", "Energy - Oil"), (r"natural gas", "Energy - Oil"),
     (r"bitcoin|ether|crypto", "Cryptocurrency"),
