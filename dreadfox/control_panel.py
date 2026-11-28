@@ -26,10 +26,16 @@ BAR = {"cash": "#3fa34d", "gold": "#d9a441", "red": "#c0302a", "mana": "#2f6fe0"
 FIELDS = [
     ("Strategy", "strategy.dip_pct_below_20d_high", "Dip below 20-day high (%)", "num", None),
     ("Strategy", "strategy.require_close_above_prior_high", "Require bounce above yesterday's high", "bool", None),
-    ("Strategy", "strategy.initial_stop_pct", "Stop below average cost (%)", "num", None),
+    ("Strategy", "strategy.initial_stop_pct", "Blood Price stop below cost (%) [Oath off]", "num", None),
     ("Strategy", "strategy.trail_trigger_pct", "Goal that starts the trailing stop (%)", "num", None),
     ("Strategy", "strategy.trail_pct", "Trailing stop distance (%)", "num", None),
     ("Strategy", "strategy.time_stop_days", "Time stop (trading days before goal)", "int", None),
+
+    ("Iron Purse", "iron_purse.enabled", "⚜ Oath of the Iron Purse: never sell at a loss", "bool", None),
+    ("Iron Purse", "iron_purse.activate_pct", "Ratchet wakes at gain (%)", "num", None),
+    ("Iron Purse", "iron_purse.min_lock_pct", "Smallest gain the stop locks (%)", "num", None),
+    ("Iron Purse", "iron_purse.min_raise_pct", "Raise the stop in steps of at least (% of cost)", "num", None),
+    ("Iron Purse", "iron_purse.auto_ratchet", "Watcher raises stops by itself", "bool", None),
 
     ("After hours", "leveraged_exit.enabled", "Exit leveraged no-24h ETFs before cutoff", "bool", None),
     ("After hours", "leveraged_exit.cutoff_mt", "Cutoff (Mountain time, HH:MM)", "time", None),
@@ -44,9 +50,8 @@ FIELDS = [
     ("After hours", "orderbook.window_pct", "Book window around mid (%)", "num", None),
     ("After hours", "orderbook.ignore_levels_below_pct_of_largest", "Ignore levels smaller than (% of largest)", "num", None),
 
-    ("Levels", "exposure.max_total_invested_pct", "Max total invested (% of HP)", "num", None),
-    ("Levels", "exposure.mode", "How the cap scales with level", "choice",
-     ["fixed_total_split_by_sectors", "grows_with_level_up_to_max"]),
+    ("Levels", "exposure.max_total_invested_pct", "Exposure ceiling (% of HP; >100 = margin)", "num", None),
+    ("Levels", "sizing.position_pct_of_hp", "Max per order (% of HP)", "num", None),
     ("Levels", "level_curve.first_threshold", "Level 2 at account value ($)", "num", None),
     ("Levels", "level_curve.step_growth", "Each next step grows by (x)", "num", None),
     ("Levels", "level_curve.demotion_buffer_pct", "Demotion buffer below threshold (%)", "num", None),
@@ -56,6 +61,10 @@ FIELDS = [
     ("Levels", "health.critical_drawdown_pct", "Critical at drawdown (%)", "num", None),
     ("Levels", "sizing.wounded_multiplier", "Trade size when wounded (x)", "num", None),
 
+    ("Sectors", "sector_weights.lookback_days", "War Council: strength lookback (days)", "int", None),
+    ("Sectors", "sector_weights.overweight_trim_pct", "War Council: trim when over budget by (%)", "num", None),
+    ("Sectors", "classify.dividend_stock_min_yield_pct", "Dividend stock (amulet) from yield (%)", "num", None),
+    ("Sectors", "classify.auto_add_traded_tickers", "Auto-classify tickers I trade", "bool", None),
     ("Sectors", "rotation.auto_rotate", "Rotate sectors without asking", "bool", None),
     ("Sectors", "rotation.old_sector_must_be_in_gain", "Before rotating, old sector must be in gain", "choice",
      ["every_position", "sector_total"]),
@@ -74,7 +83,7 @@ FIELDS = [
     ("Alerts", "notifications.pushover_user", "Pushover user key", "text", None),
     ("Alerts", "notifications.telegram_chat", "Telegram chat id", "text", None),
 ]
-TABS = ["Controls", "Strategy", "After hours", "Levels", "Sectors", "Triggers", "Alerts"]
+TABS = ["Controls", "Strategy", "Iron Purse", "After hours", "Levels", "Sectors", "Triggers", "Alerts"]
 
 
 def get_path(d, path):
@@ -224,7 +233,7 @@ class ControlPanel:
 
     # ---------- sectors / assets ----------
     def _assets(self, fr):
-        tk.Label(fr, text="Universe · tick what the Fox may trade; set each ticker's flags and equipment slot",
+        tk.Label(fr, text="Universe · tick what the Fox may trade; the item type decides the equipment slot",
                  bg=BG, fg=GOLD, font=self.F(10, "bold")).pack(anchor="w", padx=10, pady=(10, 2))
         box = tk.Frame(fr, bg=BG)
         box.pack(fill="both", expand=True, padx=10)
@@ -236,46 +245,58 @@ class ControlPanel:
         cv.configure(yscrollcommand=sb.set)
         cv.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
-        heads = ["on", "ticker", "sectors", "lev", "24h", "div", "slot"]
+        heads = ["on", "ticker", "sector · element", "lev", "24h", "div", "item type"]
         for j, h in enumerate(heads):
             tk.Label(inner, text=h, bg=BG, fg=MUTED, font=self.F(9)).grid(row=0, column=j, padx=3, sticky="w")
-        slots = list(self.cfg["slots"])
+        item_types = list(self.cfg.get("item_types", {}))
         self.asset_vars = {}
         for i, (t, a) in enumerate(sorted(self.cfg["assets"].items(), key=lambda x: (x[1]["sectors"][0], x[0])), 1):
             vs = {"enabled": tk.BooleanVar(value=a.get("enabled", True)),
                   "leveraged": tk.BooleanVar(value=bool(a.get("leveraged"))),
                   "trades_24h": tk.StringVar(value={True: "yes", False: "no", None: "?"}[a.get("trades_24h")]),
                   "dividend": tk.BooleanVar(value=bool(a.get("dividend"))),
-                  "slot": tk.StringVar(value=a.get("slot", "backpack"))}
+                  "item_type": tk.StringVar(value=a.get("item_type", "stock"))}
             toggle(inner, vs["enabled"], self.F).grid(row=i, column=0, pady=1)
             fg = WARN if a.get("special") else TEXT
             tk.Label(inner, text=t, bg=BG, fg=fg, font=self.F(10, "bold")).grid(row=i, column=1, sticky="w")
-            tk.Label(inner, text=" + ".join(a["sectors"]), bg=BG, fg=MUTED, font=self.F(9)).grid(row=i, column=2, sticky="w")
+            info = game.asset_info(t, self.cfg)
+            tk.Label(inner, text=f"{info['sector']} · {info['element_icon']} {info['element']}"
+                     + ("  (auto)" if a.get("auto") else ""), bg=BG, fg=info.get("element_color") or MUTED,
+                     font=self.F(9)).grid(row=i, column=2, sticky="w")
             toggle(inner, vs["leveraged"], self.F).grid(row=i, column=3, padx=1)
             ttk.Combobox(inner, textvariable=vs["trades_24h"], values=["yes", "no", "?"], width=3,
                          state="readonly", font=self.F(10)).grid(row=i, column=4, padx=1)
             toggle(inner, vs["dividend"], self.F).grid(row=i, column=5, padx=1)
-            ttk.Combobox(inner, textvariable=vs["slot"], values=slots, width=10, state="readonly",
+            ttk.Combobox(inner, textvariable=vs["item_type"], values=item_types, width=14, state="readonly",
                          font=self.F(10)).grid(row=i, column=6, padx=1)
             self.asset_vars[t] = vs
 
-    # ---------- levels table ----------
+    # ---------- slot capacity table ----------
     def _levels_table(self, fr):
-        tk.Label(fr, text="Per level: sectors at once · cap per sector (% of HP) · positions",
+        tk.Label(fr, text="Equipment slots open per level (more items than slots = Encumbered)",
                  bg=BG, fg=GOLD, font=self.F(10, "bold")).pack(anchor="w", padx=10, pady=(10, 2))
         g = tk.Frame(fr, bg=BG)
         g.pack(anchor="w", padx=10)
-        self.level_vars = []
-        for j, h in enumerate(["lvl", "title", "sectors", "cap %", "positions"]):
-            tk.Label(g, text=h, bg=BG, fg=MUTED, font=self.F(9)).grid(row=0, column=j, padx=4, sticky="w")
-        for i, row in enumerate(self.cfg["levels"], 1):
-            tk.Label(g, text=row["level"], bg=BG, fg=TEXT, font=self.F(10)).grid(row=i, column=0)
-            tk.Label(g, text=row["title"], bg=BG, fg=TEXT, font=self.F(10)).grid(row=i, column=1, sticky="w")
-            vs = [tk.StringVar(value=str(row.get(k))) for k in ("max_sectors", "sector_cap_pct", "max_positions")]
-            for j, v in enumerate(vs):
-                tk.Entry(g, textvariable=v, width=6, bg=PANEL, fg=TEXT, insertbackground=TEXT,
-                         font=self.F(10)).grid(row=i, column=j + 2, padx=2)
-            self.level_vars.append(vs)
+        self.slot_vars = {}
+        levels = self.cfg["levels"]
+        tk.Label(g, text="slot", bg=BG, fg=MUTED, font=self.F(9)).grid(row=0, column=0, sticky="w")
+        for j, row in enumerate(levels, 1):
+            tk.Label(g, text=f"L{row['level']}", bg=BG, fg=MUTED, font=self.F(9)).grid(row=0, column=j, padx=4)
+        r = 1
+        for slot, meta in self.cfg.get("slots", {}).items():
+            if slot.startswith("_"):
+                continue
+            tk.Label(g, text=f"{meta['label']} ({meta['role']})", bg=BG, fg=TEXT, font=self.F(10)).grid(
+                row=r, column=0, sticky="w")
+            caps = meta.get("capacity_by_level", [])
+            vs = []
+            for j in range(len(levels)):
+                v = tk.StringVar(value=str(caps[j] if j < len(caps) else (caps[-1] if caps else 0)))
+                tk.Entry(g, textvariable=v, width=4, bg=PANEL, fg=TEXT, insertbackground=TEXT,
+                         font=self.F(10)).grid(row=r, column=j + 1, padx=2)
+                vs.append(v)
+            self.slot_vars[slot] = vs
+            r += 1
 
     # ---------- save ----------
     def _save(self):
@@ -302,16 +323,18 @@ class ControlPanel:
                 a["leveraged"] = vs["leveraged"].get()
                 a["trades_24h"] = {"yes": True, "no": False, "?": None}[vs["trades_24h"].get()]
                 a["dividend"] = vs["dividend"].get()
-                a["slot"] = vs["slot"].get()
-            for row, vs in zip(new["levels"], self.level_vars):
-                row["max_sectors"], row["sector_cap_pct"], row["max_positions"] = \
-                    int(vs[0].get()), float(vs[1].get()), int(vs[2].get())
-                row["max_total_invested_pct"] = round(row["max_sectors"] * row["sector_cap_pct"], 1)
+                a["item_type"] = vs["item_type"].get()
+                a["inverse"] = a["item_type"] == "hedge"
+            for slot, vs in self.slot_vars.items():
+                new["slots"][slot]["capacity_by_level"] = [max(0, int(float(v.get()))) for v in vs]
         except (ValueError, KeyError) as e:
             messagebox.showerror("Not saved", f"Invalid value: {e}", parent=self.top)
             return
-        if new["strategy"]["initial_stop_pct"] <= 0 or new["exposure"]["max_total_invested_pct"] > 100:
-            messagebox.showerror("Not saved", "Stop must be > 0 and max invested ≤ 100%", parent=self.top)
+        if new["strategy"]["initial_stop_pct"] <= 0 or not 0 < new["exposure"]["max_total_invested_pct"] <= 1000:
+            messagebox.showerror("Not saved", "Stop must be > 0 and the exposure ceiling 1–1000%", parent=self.top)
+            return
+        if new["iron_purse"]["activate_pct"] <= new["iron_purse"]["min_lock_pct"]:
+            messagebox.showerror("Not saved", "The ratchet must wake above the smallest lock", parent=self.top)
             return
         new["_unconfirmed"] = []                       # saving = the user has reviewed every setting
         save(new, old)
@@ -325,9 +348,9 @@ class ControlPanel:
 class Inventory:
     """90s-RPG equipment screen: holdings equipped in slots around the Fox."""
     # column (0 = left, 1 = centre, 2 = right), row (0..3)
-    LAYOUT = {"ring": (0, 0), "helmet": (1, 0), "amulet": (2, 0),
-              "main_hand": (0, 1), "off_hand": (2, 1),
-              "gauntlets": (0, 2), "greaves": (2, 2),
+    LAYOUT = {"weapon": (0, 0), "helmet": (1, 0), "amulet": (2, 0),
+              "shield": (0, 1), "gauntlets": (2, 1),
+              "greaves": (2, 2),
               "armor": (1, 3)}
 
     def __init__(self, master, F, portrait_img):
@@ -365,8 +388,7 @@ class Inventory:
         held = {p["symbol"]: p for p in acct["positions"]}
         by_slot = {}
         for sym, p in held.items():
-            slot = cfg["assets"].get(sym, {}).get("slot", "backpack")
-            by_slot.setdefault(slot, []).append(p)
+            by_slot.setdefault(game.asset_info(sym, cfg)["slot"], []).append(p)
         k = self.k
         cv, W, M, BW = self.cv, self.W, round(12 * k), round(220 * k)
         cv.delete("all")
@@ -377,28 +399,37 @@ class Inventory:
             cv.create_image(W // 2, top0 + rowh * 1.5 + 20 * k, image=self.portrait)
         xs = [M, (W - BW) // 2, W - M - BW]
         for slot, (col, row) in self.LAYOUT.items():
-            meta = cfg["slots"].get(slot, {"label": slot, "unlock_level": 1, "role": ""})
-            locked = lvl < meta["unlock_level"]
+            meta = cfg["slots"].get(slot, {"label": slot, "role": ""})
+            cap = game.slot_capacity(slot, lvl, cfg)
             items = by_slot.get(slot, [])
+            locked = cap == 0
             lines = []
             for p in items:
                 pnl = (p["price"] - p["avg_cost"]) * p["qty"]
-                lines.append((f"{p['symbol']} ×{p['qty']:g}  ${p['qty'] * p['price']:,.0f}  {pnl:+,.0f}",
+                el = game.asset_info(p["symbol"], cfg)
+                lines.append((f"{el['element_icon']} {p['symbol']} ×{p['qty']:g}  ${p['qty'] * p['price']:,.0f}  {pnl:+,.0f}",
                               BAR["gold"] if pnl >= 0 else BAR["red"]))
             y = top0 + row * rowh
             if row == 3:                                   # armor sits just above the backpack
-                n_bp = 2 + len(by_slot.get("backpack", []))
+                n_bp = 3 + len(by_slot.get("backpack", []))
                 bp_h = self.lh * (n_bp + 1) + round(8 * k)
                 y = self.H - M - bp_h - round(8 * k) - (self.lh * (1 + max(1, len(lines))) + round(8 * k))
-            self._box(xs[col], y, BW, meta["label"] + (f"  🔒 Lv{meta['unlock_level']}" if locked else "")
-                      + ("  ⚠ over-equipped" if locked and items else ""),
+            enc = cap is not None and len(items) > cap
+            self._box(xs[col], y, BW, f"{meta['label']} {len(items)}/{cap}"
+                      + ("  ⚠ ENCUMBERED" if enc else "  (full)" if cap is not None and len(items) == cap and cap else "")
+                      + ("  🔒" if locked else ""),
                       lines, locked, meta.get("role", ""))
         # backpack + potions along the bottom
         watch = [t for t in out["limits"]["allowlist"] if t not in held]
         mana = acct.get("buying_power")
         bp = [(f"🧪 Mana (buying power)  ${mana:,.0f}" if mana is not None else "🧪 Mana: awaiting next run",
                BAR["mana"]),
-              (f"💰 Cash  ${acct['cash']:,.0f}   ·   Watching: " + (", ".join(watch) or "—"), BAR["cash"])]
-        bp += [(f"{p['symbol']} ×{p['qty']:g}  (no slot set)", WARN) for p in by_slot.get("backpack", [])]
+              (f"💰 Cash  ${acct['cash']:,.0f}   ·   Scouting {len(watch)} tickers in "
+               f"{len({game.asset_info(t, cfg)['sector'] for t in watch})} sectors", BAR["cash"])]
+        bp += [(f"{p['symbol']} ×{p['qty']:g}  (unclassified: set its item type in Control → Sectors)", WARN)
+               for p in by_slot.get("backpack", [])]
+        ip = cfg.get("iron_purse", {})
+        bp.append((("⚜ " + ip.get("label", "Iron Purse") + ": sworn (never sells at a loss)") if ip.get("enabled")
+                   else "🩸 Blood Price: classic stop below cost", GOLD if ip.get("enabled") else BAR["red"]))
         self._box(M, self.H - (self.lh * (len(bp) + 1) + round(8 * k)) - M, W - 2 * M, "Backpack", bp, False, "")
         self.top.after(5000, self.draw)

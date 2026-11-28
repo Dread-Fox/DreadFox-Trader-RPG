@@ -34,14 +34,29 @@ def test_pnl_marks():
     assert kinds(evaluate(st, C, q(110.5), pos, [], {})) == [("pnl", "AU")]
 
 
-def test_raid_triggers():
+BLOOD = {**C, "iron_purse": {**C["iron_purse"], "enabled": False}}
+OATH = {**C, "iron_purse": {**C["iron_purse"], "enabled": True}}
+
+
+def test_raid_triggers_blood_price():
     raids = [{"trade_id": "R-1", "symbol": "AGQ", "qty": 5, "entry": 100.0, "stop": 97.0, "trailing": False}]
     pos = {"AGQ": {"qty": 5, "avg_cost": 100.0}}
     st = {}
     q = lambda p: {"AGQ": {"price": p, "prev_close": p}}
-    assert ("near_stop", "AGQ") in kinds(evaluate(st, C, q(97.8), pos, raids, {}))
-    assert ("goal", "AGQ") in kinds(evaluate(st, C, q(106.1), pos, raids, {}))
-    assert ("vanished", "AGQ") in kinds(evaluate(st, C, q(96), {}, raids, {}))
+    assert ("near_stop", "AGQ") in kinds(evaluate(st, BLOOD, q(97.8), pos, raids, {}))
+    assert ("goal", "AGQ") in kinds(evaluate(st, BLOOD, q(106.1), pos, raids, {}))
+    assert ("vanished", "AGQ") in kinds(evaluate(st, BLOOD, q(96), {}, raids, {}))
+
+
+def test_raid_triggers_iron_purse():
+    """Under the Oath: no trailing-goal wake-up (the ratchet handles gains), no near-stop without a stop."""
+    raids = [{"trade_id": "R-1", "symbol": "AGQ", "qty": 5, "entry": 100.0, "stop": None, "trailing": False}]
+    pos = {"AGQ": {"qty": 5, "avg_cost": 100.0}}
+    st = {}
+    q = lambda p: {"AGQ": {"price": p, "prev_close": p}}
+    assert kinds(evaluate(st, OATH, q(97.8), pos, raids, {})) == []
+    assert ("goal", "AGQ") not in kinds(evaluate(st, OATH, q(106.1), pos, raids, {}))
+    assert ("vanished", "AGQ") in kinds(evaluate(st, OATH, q(96), {}, raids, {}))
 
 
 def test_news_first_poll_is_baseline():

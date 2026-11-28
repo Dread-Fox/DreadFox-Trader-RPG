@@ -6,7 +6,8 @@ Triggers (settings in config.json -> "triggers"):
   near_stop price within 1% of an open raid's stop
   goal      an open raid reached the +goal (switch to trailing now)
   vanished  a raid's shares are gone (stop filled / sold): reconcile
-  news      new headline on a held/unlocked ticker
+  news      new headline on a held ticker (or an open raid)
+Also runs the Oath of the Iron Purse ratchet (dreadfox/ratchet.py) on every poll.
 Rate limits: min gap between event runs, per-trigger cooldown, daily cap, one run at a time.
 
 Run as a service: .venv/bin/python -m dreadfox.watcher
@@ -19,7 +20,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from dreadfox import game, raid
+from dreadfox import game, raid, ratchet
 
 ET = ZoneInfo("America/New_York")
 HERE = Path(__file__).resolve().parent
@@ -48,6 +49,7 @@ def evaluate(st: dict, cfg: dict, quotes: dict, positions: dict, raids: list, ne
     raids: open raids from the journal; news: {sym: [{"id", "title", "published_at"}]}"""
     t = cfg["triggers"]
     s = cfg["strategy"]
+    oath = cfg.get("iron_purse", {}).get("enabled", False)
     out = []
     bands, marks, once = st.setdefault("bands", {}), st.setdefault("marks", {}), st.setdefault("once", {})
     seen = st.setdefault("news_seen", {})
@@ -84,12 +86,12 @@ def evaluate(st: dict, cfg: dict, quotes: dict, positions: dict, raids: list, ne
         q = quotes.get(sym)
         if not q:
             continue
-        if not r.get("trailing") and q["price"] >= r["entry"] * (1 + s["trail_trigger_pct"] / 100) \
+        if not oath and not r.get("trailing") and q["price"] >= r["entry"] * (1 + s["trail_trigger_pct"] / 100) \
                 and not once.get(f"goal:{tid}"):
             out.append({"kind": "goal", "symbol": sym, "trade_id": tid,
                         "detail": f"price {q['price']} reached +{s['trail_trigger_pct']}% goal"})
             once[f"goal:{tid}"] = True
-        if not r.get("trailing") and q["price"] <= r["stop"] * (1 + t["near_stop_pct"] / 100) \
+        if r.get("stop") and not r.get("trailing") and q["price"] <= r["stop"] * (1 + t["near_stop_pct"] / 100) \
                 and not once.get(f"near:{tid}"):
             out.append({"kind": "near_stop", "symbol": sym, "trade_id": tid,
                         "detail": f"price {q['price']} within {t['near_stop_pct']}% of stop {r['stop']}"})
@@ -186,12 +188,24 @@ def main():
                 if q > 0:
                     positions[rh.get_symbol_by_url(p["instrument"])] = {
                         "qty": q, "avg_cost": float(p.get("average_buy_price") or 0)}
+            unknown = [x for x in positions if x not in cfg.get("assets", {})]
+            if unknown and cfg.get("classify", {}).get("auto_add_traded_tickers", True):
+                from dreadfox import classify
+                for k in classify.add_to_universe(unknown, rh):
+                    print(f"watcher: auto-classified {k['symbol']} -> {k['sector']} / {k.get('item_type')}"
+                          + ("" if k.get("confident") else " (NEEDS REVIEW)"), flush=True)
+                cfg = game.cfg()
+                game.sync()
             raids = raid.open_raids()
             symbols = sorted(set(lim["allowlist"]) | set(positions) | {r["symbol"] for r in raids})
             if not symbols:
                 time.sleep(t["poll_quotes_sec"])
                 continue
             quotes = _fetch(rh, symbols)
+            try:
+                ratchet.run(broker, positions, quotes, log=lambda m: print(f"watcher: {m}", flush=True))
+            except Exception as e:
+                print(f"watcher: ratchet error {type(e).__name__}: {e}", flush=True)
             try:                                   # keep the widget's health bar live between runs
                 prof = rh.load_account_profile(account_number=acct_no)
                 game.write_account({"account": acct_no, "cash": float(prof["portfolio_cash"]),
@@ -203,7 +217,7 @@ def main():
                 print(f"watcher: account refresh failed: {e}", flush=True)
             news = {}
             if time.time() - last_news >= t["poll_news_sec"]:
-                news = _news(rh, symbols)
+                news = _news(rh, sorted(set(positions) | {r["symbol"] for r in raids}))
                 last_news = time.time()
             pending += evaluate(st, cfg, quotes, positions, raids, news)
         except Exception as e:

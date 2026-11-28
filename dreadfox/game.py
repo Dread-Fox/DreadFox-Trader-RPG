@@ -96,7 +96,8 @@ def compute(events: list, c: dict, account: dict | None = None, stored_peak: flo
                 continue
             open_now.pop(e["trade_id"], None)
             pnl = (float(e["exit"]) - float(o["entry"])) * float(o["qty"])
-            risk = (float(o["entry"]) - float(o["stop"])) * float(o["qty"])
+            stop_ref = o.get("stop") or float(o["entry"]) * (1 - c["strategy"]["initial_stop_pct"] / 100)
+            risk = (float(o["entry"]) - float(stop_ref)) * float(o["qty"])
             r = pnl / risk if risk > 0 else 0.0
             breaks = e.get("rule_breaks") or []
             hp += pnl
@@ -161,19 +162,75 @@ def compute(events: list, c: dict, account: dict | None = None, stored_peak: flo
     }
 
 
+def asset_info(sym: str, c: dict) -> dict:
+    """Sector, item type, slot and element of a ticker (config.assets; else the classifier cache)."""
+    sym = sym.upper()
+    a = c.get("assets", {}).get(sym)
+    if a is None:
+        cache_f = STATE / "classify_cache.json"
+        k = {}
+        if cache_f.exists():
+            f = json.loads(cache_f.read_text()).get(sym, {}).get("f")
+            if f:
+                from dreadfox import classify
+                k = classify.classify(sym, f, c)
+        a = {"sectors": [k.get("sector", "Unclassified")], "item_type": k.get("item_type"), "unknown": True}
+    sector = (a.get("sectors") or ["Unclassified"])[0]
+    it = a.get("item_type")
+    slot = c.get("item_types", {}).get(it, {}).get("slot", "backpack") if it else "backpack"
+    els = c.get("elements", {})
+    el = els.get(sector) or els.get(sector.split(" - ")[0]) or els.get("Unclassified", {"name": "Mundane", "icon": "·"})
+    return {"symbol": sym, "sector": sector, "item_type": it, "slot": slot, "element": el.get("name"),
+            "element_icon": el.get("icon"), "element_color": el.get("color"),
+            "leveraged": bool(a.get("leveraged")), "inverse": bool(a.get("inverse")),
+            "enabled": bool(a.get("enabled", True)) and not a.get("unknown"), "unknown": bool(a.get("unknown"))}
+
+
+def slot_capacity(slot: str, level: int, c: dict):
+    caps = c.get("slots", {}).get(slot, {}).get("capacity_by_level")
+    if not caps:
+        return None                                   # backpack: unlimited, never equipped
+    return caps[min(level, len(caps)) - 1]
+
+
+def slot_usage(held_symbols: list, level: int, c: dict) -> dict:
+    """{slot: {label, cap, used, items, full, encumbered}} for the Fox's current holdings."""
+    out = {}
+    for slot, meta in c.get("slots", {}).items():
+        if slot.startswith("_"):
+            continue
+        out[slot] = {"label": meta.get("label", slot), "role": meta.get("role", ""),
+                     "cap": slot_capacity(slot, level, c), "used": 0, "items": []}
+    out.setdefault("backpack", {"label": "Backpack", "role": "unclassified", "cap": None, "used": 0, "items": []})
+    for sym in held_symbols:
+        info = asset_info(sym, c)
+        b = out.setdefault(info["slot"], {"label": info["slot"], "role": "", "cap": None, "used": 0, "items": []})
+        b["used"] += 1
+        b["items"].append(sym)
+    for b in out.values():
+        b["full"] = b["cap"] is not None and b["used"] >= b["cap"]
+        b["encumbered"] = b["cap"] is not None and b["used"] > b["cap"]
+    return out
+
+
 def limits_for(sheet: dict, c: dict) -> dict:
-    lv = level_row(sheet["level"], c)
     s = c["sizing"]
     mult = {"healthy": 1.0, "wounded": s["wounded_multiplier"], "critical": 0.0}[sheet["health"]]
-    tickers = [t for ts in sheet["grounds"].values() for t in ts][: lv["max_tickers"]]
+    tickers = sorted(t for t, a in c.get("assets", {}).items() if a.get("enabled", True))
+    acct = sheet.get("account") or {}
+    held = [p["symbol"] for p in acct.get("positions", [])]
+    slots = slot_usage(held, sheet["level"], c)
+    ip = c.get("iron_purse", {})
     return {
         "mode": c["mode"],
         "trading_allowed": sheet["health"] != "critical",
         "allowlist": tickers,
-        "max_open_positions": lv["max_positions"] if mult else 0,
-        "max_dollars_per_order": round(sheet["hp"] * lv.get("sector_cap_pct", s["position_pct_of_hp"]) / 100 * mult, 2),
-        "max_sectors": lv.get("max_sectors", 1),
-        "max_total_invested_pct": lv.get("max_total_invested_pct", 100.0),
+        "max_dollars_per_order": round(sheet["hp"] * s["position_pct_of_hp"] / 100 * mult, 2),
+        "max_total_invested_pct": c.get("exposure", {}).get("max_total_invested_pct", 100.0),
+        "asset_slots": {t: asset_info(t, c)["slot"] for t in set(tickers) | set(held)},
+        "slots": {k: {x: v[x] for x in ("cap", "used", "full", "encumbered", "items")} for k, v in slots.items()},
+        "encumbered": sorted(k for k, v in slots.items() if v["encumbered"]),
+        "iron_purse": bool(ip.get("enabled", False)),
     }
 
 
@@ -255,14 +312,15 @@ def health_bar(sheet: dict, start_hp: float, prices: dict | None = None,
 
 def status_line(sheet: dict, start_hp: float = 1000, prices: dict | None = None, color: bool = True) -> str:
     eye = {"healthy": "amber", "wounded": "red", "critical": "dim"}[sheet["health"]]
-    grounds = ", ".join(t for ts in sheet["grounds"].values() for t in ts)
+    held = [p["symbol"] for p in (sheet.get("account") or {}).get("positions", [])]
+    grounds = ", ".join(held) or "none held"
     pc = sheet["promotion_checks"]
     hb = health_bar(sheet, start_hp, prices, color=color)
     inv = (f" · gold ${hb['gain_value']:,.0f} ({hb['gain_pnl']:+,.0f}) · red ${hb['loss_value']:,.0f} "
            f"({hb['loss_pnl']:+,.0f})" if hb["invested_value"] else "")
     return (f"Dread Fox · Lv{sheet['level']} {sheet['title']} · [{hb['bar']}] HP ${hb['equity']:,.0f} "
             f"(cash ${hb['cash']:,.0f}{inv}) · {sheet['health']}, eyes {eye} · XP {sheet['xp']} · "
-            f"Hunting grounds: {grounds} · Next level at ${sheet['next_level_at']:,.0f}"
+            f"Holdings: {grounds} · Next level at ${sheet['next_level_at']:,.0f}"
             + (" · DEMOTED (capital fell below level)" if sheet["demoted"] else "")
             + (" · PROMOTION READY (awaiting your approval)" if sheet["promotion_ready"] else ""))
 

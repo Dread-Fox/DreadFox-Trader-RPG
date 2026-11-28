@@ -308,10 +308,19 @@ class Widget:
         self.other_lbl.config(text="   ".join(f"{o['label']} acct ${o['total_value']:,.2f}" for o in oth))
         self.pnl.config(text=(f"gold {hb['gain_pnl']:+,.0f}" if hb["gain_value"] else ""),)
         self.pnl_red.config(text=(f"red {hb['loss_pnl']:+,.0f}" if hb["loss_value"] else ""))
-        grounds = ", ".join(t for ts in s["grounds"].values() for t in ts)
+        c = game.cfg()
+        held = [p["symbol"] for p in (s.get("account") or {}).get("positions", [])]
+        els = []
+        for sym in held:
+            ic = game.asset_info(sym, c)["element_icon"]
+            if ic not in els:
+                els.append(ic)
+        lim = game.limits_for(s, c)
+        oath = "⚜ Iron Purse" if lim.get("iron_purse") else "🩸 Blood Price"
         eye = {"healthy": "amber", "wounded": "red", "critical": "dim"}[s["health"]]
-        self.info.config(text=f"{s['health']} (eyes {eye}) · XP {s['xp']}\n"
-                              f"next level ${s['next_level_at']:,.0f} · {grounds}"
+        self.info.config(text=f"{s['health']} (eyes {eye}) · XP {s['xp']} · {oath}\n"
+                              f"next level ${s['next_level_at']:,.0f} · {' '.join(els) or 'no gear'}"
+                              + (f"\n⚠ ENCUMBERED: {', '.join(lim['encumbered'])}" if lim["encumbered"] else "")
                               + ("\n★ PROMOTION READY: awaiting your approval" if s["promotion_ready"] else ""))
         self._draw_bar()
         self.anim_key = None if self.view == "portrait" else self.anim_key

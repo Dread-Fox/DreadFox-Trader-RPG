@@ -40,7 +40,7 @@ def limits() -> dict:
     lim["account_number"] = local("trading_account")          # private: from local.json
     if GAME_LIMITS.exists():
         g = json.loads(GAME_LIMITS.read_text())
-        for k in ("allowlist", "max_open_positions", "max_dollars_per_order", "trading_allowed"):
+        for k in ("allowlist", "max_dollars_per_order", "trading_allowed", "slots", "asset_slots", "iron_purse"):
             if k in g:
                 lim[k] = g[k]
     return lim
@@ -105,6 +105,29 @@ def login() -> None:
 def price(symbol: str) -> float:
     login()
     return float(rh.get_latest_price(symbol, includeExtendedHours=False)[0])
+
+
+def avg_cost(symbol: str) -> float | None:
+    """Average cost per share of the account's position in symbol (None if not held)."""
+    login()
+    acct = limits()["account_number"]
+    for p in rh.get_open_stock_positions(account_number=acct) or []:
+        if float(p["quantity"]) > 0 and rh.get_symbol_by_url(p["instrument"]) == symbol.upper():
+            return float(p.get("average_buy_price") or 0) or None
+    return None
+
+
+ALLOW_LOSS = False     # set only by the interactive CLI flag --user-approves-loss
+
+
+def _oath(symbol: str, worst_price: float, what: str) -> None:
+    """Oath of the Iron Purse: refuse any sell that could fill below average cost."""
+    if not limits().get("iron_purse") or ALLOW_LOSS:
+        return
+    cost = avg_cost(symbol)
+    if cost and worst_price < cost:
+        raise GuardError(f"Oath of the Iron Purse: {what} at {worst_price:.2f} is below cost {cost:.2f} "
+                         f"for {symbol.upper()}; the Fox never sells at a loss (the user can, by hand)")
 
 
 def positions() -> dict:
@@ -189,11 +212,11 @@ def _guard(symbol: str, side: str, qty: float, ref_price: float) -> dict:
         notional = qty * ref_price
         if notional > lim["max_dollars_per_order"]:
             raise GuardError(f"order ${notional:.2f} exceeds cap ${lim['max_dollars_per_order']}")
-        allowed = {s.upper() for s in lim["allowlist"]}
-        held = {s for s in positions() if s in allowed}    # cap counts hunting-ground tickers only
-        if symbol not in held and len(held) >= lim["max_open_positions"]:
-            raise GuardError(f"already at max_open_positions ({lim['max_open_positions']}) "
-                             f"in unlocked tickers: {sorted(held)}")
+        slot = (lim.get("asset_slots") or {}).get(symbol)
+        sl = (lim.get("slots") or {}).get(slot or "", {})
+        if symbol not in positions() and sl.get("full"):
+            raise GuardError(f"encumbered: {slot} slots {sl.get('used')}/{sl.get('cap')} are full "
+                             f"({', '.join(sl.get('items', []))}); free one before equipping {symbol}")
     if side == "sell":
         held = positions().get(symbol, 0)
         if lim.get("sell_scope", "fox_only") == "any":
@@ -233,6 +256,7 @@ def place_stop(symbol: str, qty: int, stop_price: float, reason: str = ""):
     _guard(symbol, "sell", qty, px)
     if stop_price >= px:
         raise GuardError(f"stop {stop_price} must be below current price {px}")
+    _oath(symbol, stop_price, "stop")
     desc = {"action": "place_stop", "symbol": symbol.upper(), "qty": qty,
             "stop_price": round(stop_price, 2), "ref_price": px, "reason": reason}
     return _send(rh.order_sell_stop_loss, desc, symbol.upper(), qty, round(stop_price, 2), timeInForce="gtc")
@@ -288,6 +312,7 @@ def place_trailing_stop(symbol: str, qty: int, trail_pct: float, reason: str = "
     login()
     px = price(symbol)
     _guard(symbol, "sell", qty, px)
+    _oath(symbol, px * (1 - trail_pct / 100), f"trailing stop {trail_pct}% (could fill)")
     desc = {"action": "place_trailing_stop", "symbol": symbol.upper(), "qty": qty,
             "trail_pct": trail_pct, "ref_price": px, "reason": reason}
     return _send(lambda *a, account_number=None, **k: rh_orders.order_trailing_stop(
@@ -301,6 +326,7 @@ def switch_to_trailing(symbol: str, qty: int, trail_pct: float, reason: str = ""
     if not limits().get("live", False):
         journal("DRY_RUN", action="switch_to_trailing", symbol=symbol.upper(), qty=qty, trail_pct=trail_pct)
         return {"dry_run": True}
+    _oath(symbol, price(symbol) * (1 - trail_pct / 100), f"trailing stop {trail_pct}% (could fill)")
     _cancel_stops(symbol.upper())
     return place_trailing_stop(symbol, qty, trail_pct, reason)
 
@@ -312,6 +338,7 @@ def exit_market(symbol: str, qty: int, reason: str = ""):
     if not limits().get("live", False):
         journal("DRY_RUN", action="exit_market", symbol=symbol.upper(), qty=qty, ref_price=px, reason=reason)
         return {"dry_run": True}
+    _oath(symbol, px, "market exit")
     _cancel_stops(symbol.upper())
     _guard(symbol, "sell", qty, px)
     desc = {"action": "exit_market", "symbol": symbol.upper(), "qty": qty, "ref_price": px, "reason": reason}
@@ -352,6 +379,13 @@ def main(argv):
         "exit": lambda s_, q, *r: print(exit_market(s_, int(q), " ".join(r))),
         "order": lambda i: print(json.dumps(order_status(i), indent=2)),
     }
+    global ALLOW_LOSS
+    if "--user-approves-loss" in argv:
+        if not sys.stdin.isatty():
+            print("--user-approves-loss must be typed by the user in an interactive terminal", file=sys.stderr)
+            return 2
+        ALLOW_LOSS = True
+        argv = [a for a in argv if a != "--user-approves-loss"]
     if not argv or argv[0] not in cmds:
         print("usage: python -m rh_individual.broker {" + "|".join(cmds) + "} ...")
         return 2

@@ -34,10 +34,46 @@ def size(last: float, max_dollars: float, buying_power: float) -> dict:
             "reason": "ok" if qty >= 1 else f"not enough mana: ${budget:,.2f} < 1 share at ${last:,.2f}"}
 
 
-def manage(trade: dict, bars_since_entry: list, last: float, s: dict) -> dict:
+# ---------------- Oath of the Iron Purse ----------------
+
+def lock_fraction(peak_pct: float, ladder: list) -> float:
+    """Share of the peak gain to lock, interpolated along the ladder [[gain_pct, fraction], ...]."""
+    pts = sorted((float(g), float(f)) for g, f in ladder)
+    if peak_pct <= pts[0][0]:
+        return pts[0][1]
+    for (g0, f0), (g1, f1) in zip(pts, pts[1:]):
+        if peak_pct <= g1:
+            return f0 + (f1 - f0) * (peak_pct - g0) / (g1 - g0)
+    return pts[-1][1]
+
+
+def ratchet_stop(cost: float, peak: float, ip: dict) -> dict:
+    """Where the Iron Purse stop belongs for a position with this cost and best price so far.
+    No stop until the peak gain reaches activate_pct; then lock max(min_lock_pct, peak% x fraction)."""
+    peak_pct = (peak / cost - 1) * 100 if cost > 0 else 0.0
+    if peak_pct < ip["activate_pct"]:
+        return {"active": False, "peak_pct": round(peak_pct, 2), "stop": None,
+                "reason": f"peak {peak_pct:+.2f}% < +{ip['activate_pct']}% activation: no stop (never sell at a loss)"}
+    lock = max(ip.get("min_lock_pct", 0.5), peak_pct * lock_fraction(peak_pct, ip["lock_ladder"]))
+    return {"active": True, "peak_pct": round(peak_pct, 2), "lock_pct": round(lock, 2),
+            "stop": round(cost * (1 + lock / 100), 2),
+            "reason": f"peak {peak_pct:+.2f}% → lock {lock:+.2f}% over cost"}
+
+
+def needs_raise(current_stop, target: dict, cost: float, price: float, ip: dict) -> bool:
+    """True when the ratchet target is meaningfully above the current stop and below the price."""
+    if not target["active"] or target["stop"] >= price:
+        return False
+    if current_stop is None:
+        return True
+    return target["stop"] - float(current_stop) >= cost * ip.get("min_raise_pct", 0.5) / 100
+
+
+def manage(trade: dict, bars_since_entry: list, last: float, s: dict, ip: dict | None = None) -> dict:
     """What to do with an open raid today.
     trade: {"entry", "stop", "trailing": bool, "opened": "YYYY-MM-DD"}
-    bars_since_entry: completed daily bars after the entry day (oldest first)."""
+    bars_since_entry: completed daily bars after the entry day (oldest first).
+    ip: the Iron Purse settings when the oath is on (else the classic Blood Price rules)."""
     entry = float(trade["entry"])
     peak = max([float(b["high"]) for b in bars_since_entry] + [last, entry])
     gain_pct = (last - entry) / entry * 100
@@ -45,6 +81,20 @@ def manage(trade: dict, bars_since_entry: list, last: float, s: dict) -> dict:
     days_held = len(bars_since_entry) + 1          # today counts as a trading day held
     out = {"last": round(last, 2), "gain_pct": round(gain_pct, 2), "peak": round(peak, 2),
            "peak_pct": round(peak_pct, 2), "days_held": days_held}
+    if ip and ip.get("enabled"):
+        tgt = ratchet_stop(entry, peak, ip)
+        out["ratchet"] = tgt
+        if tgt["active"] and needs_raise(trade.get("stop"), tgt, entry, last, ip):
+            return {**out, "action": "hold" if ip.get("auto_ratchet") else "ratchet_stop",
+                    "new_stop": tgt["stop"],
+                    "reason": tgt["reason"] + (" (the watcher raises it)" if ip.get("auto_ratchet") else "")}
+        if days_held >= s["time_stop_days"]:
+            if gain_pct > 0:
+                return {**out, "action": "exit_time_stop",
+                        "reason": f"{days_held} trading days; in gain {gain_pct:+.2f}% so the Oath allows the exit"}
+            return {**out, "action": "hold",
+                    "reason": f"time stop waived: {gain_pct:+.2f}% is a loss and the Oath of the Iron Purse forbids it"}
+        return {**out, "action": "hold", "reason": tgt["reason"]}
     if trade.get("trailing"):
         return {**out, "action": "hold", "reason": "native trailing stop is working"}
     if peak_pct >= s["trail_trigger_pct"]:
@@ -54,6 +104,38 @@ def manage(trade: dict, bars_since_entry: list, last: float, s: dict) -> dict:
         return {**out, "action": "exit_time_stop",
                 "reason": f"{days_held} trading days without reaching +{s['trail_trigger_pct']}%"}
     return {**out, "action": "hold", "reason": f"fixed stop at {trade['stop']}; waiting"}
+
+
+# ---------------- War Council: dynamic sector weights ----------------
+
+def sector_strength(bars: list, last: float, lookback: int = 20) -> dict | None:
+    """20-day return and whether price is above its 20-day average, for one ticker."""
+    if len(bars) < lookback:
+        return None
+    closes = [float(b["close"]) for b in bars[-lookback:]]
+    ret = (last / closes[0] - 1) * 100
+    sma = sum(closes) / len(closes)
+    return {"ret_pct": round(ret, 2), "above_sma": last > sma}
+
+
+def council_weights(strengths: dict, tilts: dict | None = None) -> dict:
+    """strengths: {sector: [ticker strength dicts]}. Score = mean 20d return x share above the 20d SMA
+    (0 for sectors falling or below trend). Weights = scores x Fox tilt, normalised to 1."""
+    tilts = tilts or {}
+    rows = {}
+    for sec, items in strengths.items():
+        items = [x for x in items if x]
+        if not items:
+            continue
+        ret = sum(x["ret_pct"] for x in items) / len(items)
+        trend = sum(1 for x in items if x["above_sma"]) / len(items)
+        score = max(0.0, ret) * trend
+        rows[sec] = {"ret_pct": round(ret, 2), "trend": round(trend, 2), "score": round(score, 3),
+                     "tilt": float(tilts.get(sec, 1.0))}
+    total = sum(r["score"] * r["tilt"] for r in rows.values())
+    for r in rows.values():
+        r["weight"] = round(r["score"] * r["tilt"] / total, 4) if total > 0 else 0.0
+    return rows
 
 
 def r_multiple(entry: float, stop: float, exit_: float) -> float:
