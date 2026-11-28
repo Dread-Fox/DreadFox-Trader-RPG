@@ -88,7 +88,7 @@ FIELDS = [
     ("Triggers", "triggers.poll_quotes_sec", "Price check interval (seconds)", "int", None),
     ("Triggers", "triggers.poll_news_sec", "News check interval (seconds)", "int", None),
 
-    ("Warden", "warden.enabled", "🦉 The Warden reviews the Fox's trades", "bool", None),
+    ("Warden", "warden.enabled", "The Warden reviews the Fox's trades", "bool", None),
     ("Warden", "warden.strictness", "Strictness", "choice", ["lenient", "standard", "strict"]),
     ("Warden", "warden.earnings_blackout_trading_days", "Veto if earnings within (trading days)", "int", None),
     ("Warden", "warden.veto_structural_news", "Veto on structural news (fraud, bankruptcy, guidance)", "bool", None),
@@ -97,8 +97,6 @@ FIELDS = [
     ("Warden", "warden.review_tide_harvest", "Also review Tide Harvest buys", "bool", None),
     ("Warden", "warden.review_war_council_sells", "Also review War Council trims/rotations", "bool", None),
     ("Warden", "warden.review_chat_orders", "Also review orders I give in chat", "bool", None),
-    ("Warden", "warden.xp_correct_veto", "Warden XP for a veto that proved right", "int", None),
-    ("Warden", "warden.xp_wrong_veto", "Warden XP for a veto that proved wrong", "int", None),
 
     ("Risk", "sizing.allow_margin", "Buys may use margin", "bool", None),
     ("Risk", "daily_loss_limit.pct_of_hp", "Daily loss limit (% of HP)", "num", None),
@@ -133,7 +131,7 @@ TABS = ["Controls", "Strategy", "Iron Purse", "Warden", "Risk", "Skills", "After
 
 # settings that exist in config.json but that no code acts on yet (shown with a warning in the panel)
 NOT_ENFORCED = ("daily_loss_limit", "leveraged_exit", "orderbook", "scalping", "rotation", "gadgets",
-                "day_trading", "warden.xp_", "display.refresh", "web_game", "loss_review")
+                "day_trading", "display.refresh", "web_game", "loss_review")
 
 
 def not_enforced(path: str) -> bool:
