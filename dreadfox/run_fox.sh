@@ -39,7 +39,8 @@ timeout --kill-after=60 40m claude -p "$PROMPT" \
     "Bash(.venv/bin/python -m dreadfox.raid:*)" \
     "Bash(.venv/bin/python -m dreadfox.memory:*)" \
     "Bash(.venv/bin/python -m dreadfox.widget set-state:*)" \
-    "Bash(.venv/bin/python -m dreadfox.chat tell:*)" "Bash(.venv/bin/python -m dreadfox.settings standing)" \
+    "Bash(.venv/bin/python -m dreadfox.chat tell:*)" "Bash(.venv/bin/python -m dreadfox.chat warden:*)" \
+    "Bash(.venv/bin/python -m dreadfox.settings standing)" \
     "Bash(.venv/bin/python -m dreadfox.game status)" \
     "Bash(.venv/bin/python -m rh_individual.broker:*)" \
     "Read" "Edit(dreadfox/state/snapshot.json)" \

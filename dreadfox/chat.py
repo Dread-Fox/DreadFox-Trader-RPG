@@ -69,7 +69,7 @@ def build_prompt(c: dict | None = None) -> str:
     """The conversation section appended to FOX_CHAT.md for one reply."""
     lines = ["## Conversation (oldest first; reply to the last user message)"]
     for h in history(CONTEXT_TURNS):
-        who = {"user": "User", "fox": "Fox", "system": "System"}.get(h["role"], h["role"])
+        who = {"user": "User", "fox": "Fox", "system": "System", "warden": "Warden"}.get(h["role"], h["role"])
         lines.append(f"**{who}** ({h['ts'][:16].replace('T', ' ')} UTC): {h['text']}")
     so = settings.standing()
     lines.append("\n## Standing orders from the user")
@@ -100,6 +100,9 @@ def main(argv):
         return 0
     if argv[:1] == ["tell"] and len(argv) > 1:      # a run leaves the user a message; never waits for a reply
         append("fox", " ".join(argv[1:]), note=True)
+        return 0
+    if argv[:1] == ["warden"] and len(argv) > 1:    # the Warden's side of a debate / verdict
+        append("warden", " ".join(argv[1:]), note=True)
         return 0
     if argv[:1] == ["history"]:
         for h in history():

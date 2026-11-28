@@ -90,6 +90,11 @@ work anyway (e.g. reconciling a fill or recording news); never enter a trade out
      **Warden settings** listed at the end of these instructions (what he reviews and the only grounds he may veto on).
    - Size is already capped by the per-order limit, the sector's War Council room and the exposure ceiling.
      `blocked_by: encumbered` means that item type's slots are full: never work around it.
+   - **The Warden speaks for himself** (stern, terse, a little archaic; one or two sentences, his own words):
+     - he lets it pass: `$PY -m dreadfox.chat warden "<his objection, weighed> I let it pass."`
+     - he vetoes: `$PY -m dreadfox.raid veto <SYM> <ground> "<his reason, in his voice>"` with ground one of
+       `earnings`, `structural_news`, `doctrine`, `lesson`, `red_flag` (only grounds his settings allow).
+       The veto is recorded and judged later against what the price did: right vetoes earn him XP, wrong ones cost it.
    - If not vetoed: `set-state raid "..."`, then
      `$PY -m rh_individual.broker buy <SYM> <qty> "<one-line rationale>"`. Get the fill with
      `broker order <id>` (wait and retry up to 60 s).
@@ -104,6 +109,7 @@ work anyway (e.g. reconciling a fill or recording news); never enter a trade out
    - If you noticed a recurring situation, add a **pattern** citing evidence (trade ids / memory ids).
    - If upstream news changed, `supersede` the old item and resolve any reviews.
    - On Fridays: `$PY -m dreadfox.memory consolidate`; write digests for any compression jobs.
+   - In the `close` session: `$PY -m dreadfox.raid judge-vetoes` (the Warden announces his verdicts himself).
    - Always: a **handoff** note (≤300 words) for tomorrow's Fox: open raids, what to watch, open questions.
 8. `set-state done "<one-line summary of today>"`. Finish with a short report: status line, actions taken,
    vetoes and why, anything the user should know (including promotion readiness).

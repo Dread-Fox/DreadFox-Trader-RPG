@@ -35,6 +35,7 @@ PANEL = "#17121f"
 GOLD_T = "#d9a441"
 TEXT = "#e8d9b0"
 MUTED = "#a08f9f"
+WARDEN_C = "#c9b27c"                 # the Warden's colour in the chat (old parchment gold)
 BAR = {"cash": "#3fa34d", "gold": "#d9a441", "red": "#c0302a", "mana": "#2f6fe0", "edge": "#5a4a3f",
        "empty": "#231b2b", "damage": "#3a1418", "mana_empty": "#141c33"}
 BASE_W = 300                      # layout designed at 1x; graphics multiply by S, text by S * TF
@@ -141,6 +142,10 @@ class Widget:
         self.canvas = tk.Canvas(self.root, width=W, height=SPRITE_H, bg=BG, highlightthickness=0)
         self.canvas.pack()
         self.sprite_id = self.canvas.create_image(W // 2, SPRITE_H // 2)
+        # the Warden (owl): appears beside the Fox during debates and right after his verdicts
+        self.owl_h = round(SPRITE_H * 0.42)
+        self.owl_id = self.canvas.create_image(W - px(14), SPRITE_H - px(4), anchor="se", state="hidden")
+        self.owl_cache, self.owl_key, self.owl_i, self.owl_after = {}, None, 0, None
         self.bar = tk.Canvas(self.root, width=W - px(20), height=px(18), bg=BG, highlightthickness=0)
         self.bar.pack(pady=(px(2), px(2)))
         self.hp = tk.Label(self.root, text="", fg=TEXT, bg=BG, font=F(12, "bold"))
@@ -298,6 +303,8 @@ class Widget:
         self.chat_log.tag_configure("who_fox", foreground=GOLD_T, font=F(10, "bold"))
         self.chat_log.tag_configure("who_user", foreground="#9fd0f0", font=F(10, "bold"))
         self.chat_log.tag_configure("system", foreground=MUTED)
+        self.chat_log.tag_configure("who_warden", foreground=WARDEN_C, font=F(10, "bold"))
+        self.chat_log.tag_configure("warden", foreground=WARDEN_C)
         self.chat_log.config(state="disabled")
         self.pending_box = tk.Frame(box, bg=BG)
         self.pending_box.pack(fill="x")
@@ -341,6 +348,9 @@ class Widget:
                 elif h["role"] == "fox":
                     log.insert("end", "📜 Fox (from his run): " if h.get("note") else "Fox: ", "who_fox")
                     log.insert("end", h["text"] + "\n", "fox")
+                elif h["role"] == "warden":
+                    log.insert("end", "🦉 Warden: ", "who_warden")
+                    log.insert("end", h["text"] + "\n", "warden")
                 else:
                     log.insert("end", "· " + h["text"] + "\n", "system")
             if not rows:
@@ -408,6 +418,7 @@ class Widget:
             self.msg.config(text=f"⚠ {type(ex).__name__}: {ex}")
         try:
             self._chat_refresh()
+            self._owl_update()
         except Exception as ex:
             self.chat_status.config(text=f"⚠ chat: {ex}")
         self._ensure_anim()
@@ -443,7 +454,12 @@ class Widget:
         lim = game.limits_for(s, c)
         oath = "⚜ Iron Purse" if lim.get("iron_purse") else "🩸 Blood Price"
         eye = {"healthy": "amber", "wounded": "red", "critical": "dim"}[s["health"]]
-        self.info.config(text=f"{s['health']} (eyes {eye}) · XP {s['xp']} · {oath}\n"
+        wd = s.get("warden") or {}
+        rec = wd.get("record", {})
+        warden_line = (f"\n🦉 Warden Lv{wd.get('level', 1)} {wd.get('title', '')} · XP {wd.get('xp', 0)} · "
+                       f"{rec.get('right', 0)}✓ {rec.get('wrong', 0)}✗" + (f" · {rec['pending']} pending"
+                                                                          if rec.get("pending") else "")) if wd else ""
+        self.info.config(text=f"{s['health']} (eyes {eye}) · XP {s['xp']} · {oath}{warden_line}\n"
                               f"next level ${s['next_level_at']:,.0f} · {' '.join(els) or 'no gear'}"
                               + (f"\n⚠ ENCUMBERED: {', '.join(lim['encumbered'])}" if lim["encumbered"] else "")
                               + ("\n★ PROMOTION READY: awaiting your approval" if s["promotion_ready"] else ""))
@@ -484,6 +500,61 @@ class Widget:
         self.msg.config(text=f"[{a.get('state', 'idle')}{' ' + ts if ts else ''}] {a.get('message', '')}".strip())
 
     # ---------- animation ----------
+    # ---------- the Warden ----------
+    def _owl_frames(self, key):
+        if key not in self.owl_cache:
+            im = Image.open(ANIM / f"{key}.webp")
+            frames, durs = [], []
+            for f in ImageSequence.Iterator(im):
+                f = f.convert("RGBA")
+                f = f.resize((round(f.width * self.owl_h / f.height), self.owl_h), Image.NEAREST)
+                frames.append(ImageTk.PhotoImage(f))            # keeps transparency over the Fox's canvas
+                durs.append(max(40, f.info.get("duration", 100)))
+            self.owl_cache[key] = (frames, durs)
+        return self.owl_cache[key]
+
+    def _owl_update(self):
+        """Show the Warden while the Fox debates (ponder) and for 90 s after his last verdict."""
+        last = None
+        try:
+            for h in reversed(self.chat_mod.history(20)):
+                if h["role"] == "warden":
+                    last = h
+                    break
+        except Exception:
+            pass
+        recent = False
+        if last:
+            try:
+                recent = (datetime.now(timezone.utc) - datetime.fromisoformat(last["ts"])).total_seconds() < 90
+            except ValueError:
+                recent = False
+        key = None
+        if recent:
+            key = "warden_veto" if last["text"].startswith("VETO") else "warden_nod"
+        elif self.agent.get("state") == "ponder":
+            key = "warden_idle"
+        if key == self.owl_key:
+            return
+        self.owl_key, self.owl_i = key, 0
+        if self.owl_after:
+            self.root.after_cancel(self.owl_after)
+            self.owl_after = None
+        if key is None:
+            self.canvas.itemconfig(self.owl_id, state="hidden")
+            return
+        self.canvas.itemconfig(self.owl_id, state="normal")
+        self._owl_tick()
+
+    def _owl_tick(self):
+        frames, durs = self._owl_frames(self.owl_key)
+        i = self.owl_i
+        if self.owl_key != "warden_idle" and i >= len(frames):  # verdicts play once, then hold the last frame
+            return
+        self.canvas.itemconfig(self.owl_id, image=frames[i % len(frames)])
+        self.owl_i = i + 1
+        self.owl_after = self.root.after(durs[i % len(durs)], self._owl_tick)
+
     def _ensure_anim(self):
         if self.view == "portrait":
             key = f"portrait_{self.sheet['health'] if self.sheet else 'healthy'}"

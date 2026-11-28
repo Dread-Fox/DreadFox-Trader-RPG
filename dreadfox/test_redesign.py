@@ -231,3 +231,49 @@ def test_harvest_review_holds_in_window_and_exits_after():
     assert rows["JEPI"]["council"].startswith("harvest_hold")
     assert rows["DIVO"]["council"].startswith("harvest_exit") and rows["DIVO"]["sell_qty"] == 10
     assert rows["SCHD"]["council"].startswith("harvest_wait")       # below cost: strict Oath
+
+
+# ---------- the Warden's record ----------
+
+def _b(h, l, c):
+    return {"high": h, "low": l, "close": c}
+
+
+def test_judge_veto_goal_first_means_veto_wrong():
+    bars = [_b(101, 99, 100), _b(106.5, 100, 106)]
+    assert signals.judge_veto(100, bars, S, 10)["verdict"] == "wrong"
+
+
+def test_judge_veto_stop_first_means_veto_right():
+    bars = [_b(101, 96.5, 97)]
+    assert signals.judge_veto(100, bars, S, 10)["verdict"] == "right"
+
+
+def test_judge_veto_same_bar_both_is_neutral_and_pending_until_horizon():
+    assert signals.judge_veto(100, [_b(107, 96, 100)], S, 10)["verdict"] == "neutral"
+    assert signals.judge_veto(100, [_b(101, 99.5, 100)] * 3, S, 10)["verdict"] == "pending"
+
+
+def test_judge_veto_after_horizon_uses_close():
+    flat = [_b(101, 99.5, 100)] * 9
+    assert signals.judge_veto(100, flat + [_b(102, 100, 101.5)], S, 10)["verdict"] == "wrong"
+    assert signals.judge_veto(100, flat + [_b(100, 98.5, 98.8)], S, 10)["verdict"] == "right"
+    assert signals.judge_veto(100, flat + [_b(100.5, 99.5, 100.2)], S, 10)["verdict"] == "neutral"
+
+
+def test_warden_levels():
+    w = C["warden"]
+    assert signals.warden_level(0, w) == {"level": 1, "title": "Night Watch"}
+    assert signals.warden_level(25, w)["title"] == "Keeper of the Ledger"
+    assert signals.warden_level(999, w)["title"] == "Elder Warden"
+
+
+def test_warden_xp_from_journal():
+    ev = [{"ts": "1", "event": "veto", "veto_id": "V-1", "symbol": "GD"},
+          {"ts": "2", "event": "veto", "veto_id": "V-2", "symbol": "LHX"},
+          {"ts": "3", "event": "veto", "veto_id": "V-3", "symbol": "NOC"},
+          {"ts": "4", "event": "veto_judged", "veto_id": "V-1", "verdict": "right"},
+          {"ts": "5", "event": "veto_judged", "veto_id": "V-2", "verdict": "wrong"}]
+    w = game.compute(ev, C)["warden"]
+    assert w["xp"] == C["warden"]["xp_correct_veto"] + C["warden"]["xp_wrong_veto"]
+    assert w["record"] == {"right": 1, "wrong": 1, "neutral": 0, "pending": 1}

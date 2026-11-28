@@ -182,6 +182,39 @@ def trail_pct(atr: float | None, price: float, cost: float, a: dict, oath: dict 
             "reason": f"{a.get('trail_mult', 2.0)}x {a.get('interval', 'hour')} ATR {atr:.2f}%"}
 
 
+# ---------------- the Warden's record ----------------
+
+def judge_veto(ref: float, bars_after: list, s: dict, horizon: int) -> dict:
+    """Would the vetoed raid have worked? Replays it as a classic raid from `ref`:
+    goal (+trail_trigger_pct) before stop (-initial_stop_pct) = it would have worked (veto WRONG);
+    stop first = veto RIGHT; same bar touches both = NEUTRAL; neither within `horizon` bars:
+    close >= +1% WRONG, <= -1% RIGHT, else NEUTRAL. Fewer bars: PENDING."""
+    goal = ref * (1 + s["trail_trigger_pct"] / 100)
+    stop = ref * (1 - s["initial_stop_pct"] / 100)
+    for i, b in enumerate(bars_after[:horizon], 1):
+        hit_goal, hit_stop = float(b["high"]) >= goal, float(b["low"]) <= stop
+        if hit_goal and hit_stop:
+            return {"verdict": "neutral", "detail": f"day {i} touched both +goal and -stop"}
+        if hit_goal:
+            return {"verdict": "wrong", "detail": f"day {i} reached +{s['trail_trigger_pct']}%: the raid would have worked"}
+        if hit_stop:
+            return {"verdict": "right", "detail": f"day {i} fell to -{s['initial_stop_pct']}%: the raid would have failed"}
+    if len(bars_after) < horizon:
+        return {"verdict": "pending", "detail": f"{len(bars_after)}/{horizon} days seen"}
+    chg = (float(bars_after[horizon - 1]["close"]) / ref - 1) * 100
+    v = "wrong" if chg >= 1 else "right" if chg <= -1 else "neutral"
+    return {"verdict": v, "detail": f"after {horizon} days {chg:+.2f}% (no goal, no stop)"}
+
+
+def warden_level(xp: int, w: dict) -> dict:
+    lv = 1
+    for i, need in enumerate(w.get("level_xp", [0]), 1):
+        if xp >= need:
+            lv = i
+    titles = w.get("titles", ["Warden"])
+    return {"level": lv, "title": titles[min(lv, len(titles)) - 1]}
+
+
 def r_multiple(entry: float, stop: float, exit_: float) -> float:
     risk = entry - stop
     return round((exit_ - entry) / risk, 2) if risk > 0 else 0.0

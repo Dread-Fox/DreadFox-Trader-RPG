@@ -8,6 +8,8 @@
   python -m dreadfox.raid open-raids
   python -m dreadfox.raid council                  War Council: sector strength, weights and budgets
   python -m dreadfox.raid tilt SECTOR MULT REASON  Fox's tilt on a sector weight (within fox_tilt_range)
+  python -m dreadfox.raid veto SYM GROUND REASON   the Warden vetoes a candidate (recorded for his XP)
+  python -m dreadfox.raid judge-vetoes             judge past vetoes against what the price did since
 
 Snapshot format (written by the Fox from Robinhood connector results):
 {
@@ -340,6 +342,47 @@ def holdings_review(c: dict, acct: dict, budgets: dict, atrs: dict | None = None
     return out
 
 
+VETO_GROUNDS = ("earnings", "structural_news", "doctrine", "lesson", "red_flag")
+
+
+def veto(sym: str, ground: str, reason: str, action: str = "buy") -> dict:
+    """Record the Warden's veto of a candidate at today's price; judged later by judge_vetoes()."""
+    if ground not in VETO_GROUNDS:
+        raise ValueError(f"ground must be one of {VETO_GROUNDS}")
+    mk = json.loads(MARKET.read_text())["market"]
+    sym = sym.upper()
+    if sym not in mk:
+        raise ValueError(f"no market data for {sym} in this snapshot")
+    rec = game.append("veto", veto_id="V-" + uuid.uuid4().hex[:6], symbol=sym, ground=ground, reason=reason,
+                      action=action, ref=float(mk[sym]["last"]), date=date.today().isoformat())
+    from dreadfox import chat
+    chat.append("warden", f"VETO {sym}: {reason}", note=True)
+    game.sync()
+    return rec
+
+
+def judge_vetoes() -> list:
+    """Judge every pending veto with the bars now in the market snapshot."""
+    c = game.cfg()
+    mk = json.loads(MARKET.read_text())["market"] if MARKET.exists() else {}
+    horizon = c.get("warden", {}).get("judge_after_trading_days", 10)
+    judged = {e["veto_id"] for e in game.read_journal() if e["event"] == "veto_judged"}
+    out = []
+    for e in game.read_journal():
+        if e["event"] != "veto" or e["veto_id"] in judged or e["symbol"] not in mk:
+            continue
+        after = [b for b in mk[e["symbol"]]["bars"] if b["date"] > e["date"]]
+        j = signals.judge_veto(e["ref"], after, c["strategy"], horizon)
+        if j["verdict"] != "pending":
+            game.append("veto_judged", veto_id=e["veto_id"], symbol=e["symbol"], **j)
+            from dreadfox import chat
+            word = {"right": "was RIGHT", "wrong": "was WRONG", "neutral": "proved neither right nor wrong"}[j["verdict"]]
+            chat.append("warden", f"My veto of {e['symbol']} on {e['date']} {word}: {j['detail']}.", note=True)
+        out.append({"veto_id": e["veto_id"], "symbol": e["symbol"], **j})
+    game.sync()
+    return out
+
+
 def tilt(sector: str, mult: float, reason: str) -> dict:
     c = game.cfg()
     lo, hi = c.get("sector_weights", {}).get("fox_tilt_range", [0.5, 1.5])
@@ -383,6 +426,8 @@ def main(argv):
     sub.add_parser("plan").add_argument("--session", default="preclose")
     sub.add_parser("open-raids")
     sub.add_parser("council")
+    vt = sub.add_parser("veto"); vt.add_argument("symbol"); vt.add_argument("ground"); vt.add_argument("reason")
+    sub.add_parser("judge-vetoes")
     tl = sub.add_parser("tilt"); tl.add_argument("sector"); tl.add_argument("mult", type=float); tl.add_argument("reason")
     o = sub.add_parser("record-open")
     for a in ("symbol", "qty", "entry", "stop", "order_id"):
@@ -403,6 +448,10 @@ def main(argv):
             mk = json.loads(MARKET.read_text())["market"]
             acct = json.loads((STATE / "account.json").read_text())
             print(json.dumps(council_report(game.cfg(), mk, acct), indent=2))
+        elif args.cmd == "veto":
+            print(json.dumps(veto(args.symbol, args.ground, args.reason), indent=2))
+        elif args.cmd == "judge-vetoes":
+            print(json.dumps(judge_vetoes(), indent=2))
         elif args.cmd == "tilt":
             print(json.dumps(tilt(args.sector, args.mult, args.reason), indent=2))
         elif args.cmd == "open-raids":

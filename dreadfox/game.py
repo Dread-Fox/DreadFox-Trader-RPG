@@ -78,6 +78,7 @@ def compute(events: list, c: dict, account: dict | None = None, stored_peak: flo
     level = 1
     grounds = {k: list(v) for k, v in c["starting_grounds"].items()}
     opens, open_now = {}, {}
+    vetoes, warden_xp = {}, 0
     closed = []                      # closed trades at the current level
     lvl_peak, lvl_max_dd = hp, 0.0
     lvl_days, lvl_breaks = set(), 0
@@ -116,6 +117,14 @@ def compute(events: list, c: dict, account: dict | None = None, stored_peak: flo
                     xp += xc["disciplined_stop"]
             closed.append({"trade_id": e["trade_id"], "symbol": o["symbol"], "r": round(r, 2),
                            "pnl": round(pnl, 2), "rule_breaks": breaks})
+        elif ev == "veto":
+            vetoes[e["veto_id"]] = {**e, "verdict": "pending"}
+        elif ev == "veto_judged" and e.get("veto_id") in vetoes:
+            v = e["verdict"]
+            vetoes[e["veto_id"]]["verdict"] = v
+            ww = c.get("warden", {})
+            warden_xp += {"right": ww.get("xp_correct_veto", 5), "wrong": ww.get("xp_wrong_veto", -5)}.get(
+                v, ww.get("xp_neutral_veto", 0))
         elif ev == "violation":
             xp += xc["rule_break"]
             lvl_breaks += 1
@@ -159,7 +168,15 @@ def compute(events: list, c: dict, account: dict | None = None, stored_peak: flo
         "account": account,
         "promotion_checks": checks,
         "promotion_ready": all(v[2] for v in checks.values()),
+        "warden": _warden_sheet(vetoes, warden_xp, c),
     }
+
+
+def _warden_sheet(vetoes: dict, xp: int, c: dict) -> dict:
+    from dreadfox import signals
+    rec = {k: sum(1 for v in vetoes.values() if v["verdict"] == k) for k in ("right", "wrong", "neutral", "pending")}
+    return {"xp": xp, **signals.warden_level(max(xp, 0), c.get("warden", {})), "record": rec,
+            "recent": sorted(vetoes.values(), key=lambda v: v["ts"])[-5:]}
 
 
 def asset_info(sym: str, c: dict) -> dict:

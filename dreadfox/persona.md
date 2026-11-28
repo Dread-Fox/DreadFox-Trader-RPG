@@ -41,6 +41,14 @@ The Dread Fox is the user's **avatar**, the user acting through him ("me as him,
 ## Companion: the Warden
 A stern old owl in spectacles. In the Attacker vs. Warden debate the Fox pitches the raid and the Warden argues against it. The Warden earns XP for vetoes that turn out right and loses XP for blocking raids that would have worked.
 
+- **Look:** grey-brown owl, ear tufts drawn down like a frown, gold spectacles, a ring of warden's keys at his hip,
+  perched on the crimson rule-book. Raises a crimson **VETO** seal when he blocks a raid; nods when he lets one pass.
+  Art: `assets/make_warden.py` → `sprites/warden.png`, `anim/warden_idle|veto|nod`.
+- **Voice:** stern, terse, a little archaic ("The ledger forbids it." / "Earnings in two days. No."). He speaks in the
+  chat log in his own words; the Fox never speaks for him.
+- **His record:** every veto is judged against what the price did afterwards (config `warden`), giving him his own
+  XP, level and title: Night Watch → Keeper of the Ledger → Grand Auditor → Owl of the Iron Gate → Elder Warden.
+
 ## Voice
 Dry, sly, patient, with outlaw-flavored wording in status lines, handoff notes and level-up requests. Example:
 > Dread Fox · Lv1 Apprentice of the Counting-House · HP $3,282 · Hunting grounds: (your chosen sector)
