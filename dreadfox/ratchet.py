@@ -40,8 +40,11 @@ def update_peaks(st: dict, positions: dict, quotes: dict) -> dict:
     return st
 
 
-def wanted(st: dict, positions: dict, quotes: dict, current_stops: dict, ip: dict) -> list:
-    """Pure: which stops to place/raise. current_stops {sym: highest open stop price or None}."""
+def wanted(st: dict, positions: dict, quotes: dict, current_stops: dict, ip: dict,
+           trailing_qty: dict | None = None) -> list:
+    """Pure: which stops to place/raise. current_stops {sym: highest open fixed stop or None};
+    trailing_qty {sym: shares already in trailing-stop sells (not available to the ratchet)}."""
+    trailing_qty = trailing_qty or {}
     out = []
     for sym, rec in st.items():
         q, p = quotes.get(sym), positions.get(sym)
@@ -50,7 +53,7 @@ def wanted(st: dict, positions: dict, quotes: dict, current_stops: dict, ip: dic
         tgt = signals.ratchet_stop(rec["cost"], rec["peak"], ip)
         cur = current_stops.get(sym)
         if signals.needs_raise(cur, tgt, rec["cost"], q["price"], ip):
-            qty = math.floor(float(p["qty"]))
+            qty = math.floor(float(p["qty"])) - int(trailing_qty.get(sym, 0))
             if qty < 1:
                 continue
             out.append({"symbol": sym, "qty": qty, "new_stop": tgt["stop"], "old_stop": cur,
@@ -76,13 +79,17 @@ def run(broker, positions: dict, quotes: dict, log=print) -> list:
                   if signals.ratchet_stop(r["cost"], r["peak"], ip)["active"]]
     if not candidates:
         return []
-    stops = {}
+    stops, trailing = {}, {}
     for o in broker.open_orders():
-        if o.get("side") == "sell" and o.get("trigger") == "stop" and o.get("stop_price"):
-            sym = broker._symbol(o["instrument"])
+        if o.get("side") != "sell":
+            continue
+        sym = broker._symbol(o["instrument"])
+        if broker.is_trailing(o):
+            trailing[sym] = trailing.get(sym, 0) + int(float(o["quantity"]))
+        elif o.get("trigger") == "stop" and o.get("stop_price"):
             stops[sym] = max(stops.get(sym) or 0, float(o["stop_price"]))
     done = []
-    for a in wanted({s: st[s] for s in candidates}, positions, quotes, stops, ip):
+    for a in wanted({s: st[s] for s in candidates}, positions, quotes, stops, ip, trailing):
         try:
             if a["old_stop"] is None:
                 broker.place_stop(a["symbol"], a["qty"], a["new_stop"], f"Iron Purse ratchet: {a['reason']}")

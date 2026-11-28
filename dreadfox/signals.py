@@ -138,6 +138,40 @@ def council_weights(strengths: dict, tilts: dict | None = None) -> dict:
     return rows
 
 
+# ---------------- ATR trailing stops ----------------
+
+def atr_pct(bars: list, period: int = 14) -> float | None:
+    """Average True Range over `period` days, as % of the last close (Wilder's true range, simple mean)."""
+    if len(bars) < period + 1:
+        return None
+    trs = []
+    for prev, b in zip(bars[-period - 1:-1], bars[-period:]):
+        h, l, pc = float(b["high"]), float(b["low"]), float(prev["close"])
+        trs.append(max(h - l, abs(h - pc), abs(l - pc)))
+    last = float(bars[-1]["close"])
+    return round(sum(trs) / len(trs) / last * 100, 3) if last > 0 else None
+
+
+def trail_pct(atr: float | None, price: float, cost: float, a: dict, oath: dict | None = None) -> dict:
+    """Trailing-stop width: mult x ATR, clamped. Under the Oath it is narrowed so the worst fill
+    (price x (1 - trail)) stays at least min_lock_pct above cost; if even min_trail_pct can't
+    fit, there is no room yet ("wait")."""
+    if atr is None:
+        return {"trail_pct": None, "reason": "no ATR (need 15 daily bars)"}
+    want = min(max(atr * a.get("trail_mult", 2.0), a.get("min_trail_pct", 1.5)), a.get("max_trail_pct", 15.0))
+    out = {"atr_pct": round(atr, 2), "atr_trail_pct": round(want, 2)}
+    if oath and oath.get("enabled"):
+        floor = cost * (1 + oath.get("min_lock_pct", 0.5) / 100)
+        room = (1 - floor / price) * 100 if price > 0 else 0.0
+        if room < a.get("min_trail_pct_oath", 0.5):
+            return {**out, "trail_pct": None, "oath_room_pct": round(room, 2),
+                    "reason": f"Oath: price {price} leaves {room:.2f}% above the cost floor {floor:.2f}; wait"}
+        if room < want:
+            return {**out, "trail_pct": round(room, 2), "oath_room_pct": round(room, 2),
+                    "reason": f"{want:.2f}% (2x ATR) narrowed to {room:.2f}% so the fill stays above cost"}
+    return {**out, "trail_pct": round(want, 2), "reason": f"{a.get('trail_mult', 2.0)}x ATR {atr:.2f}%"}
+
+
 def r_multiple(entry: float, stop: float, exit_: float) -> float:
     risk = entry - stop
     return round((exit_ - entry) / risk, 2) if risk > 0 else 0.0

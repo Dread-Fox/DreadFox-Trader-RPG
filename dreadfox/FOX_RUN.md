@@ -58,13 +58,25 @@ work anyway (e.g. reconciling a fill or recording news); never enter a trade out
      `broker order <id>`; then `record-close <trade_id> <average_price> "time stop"`.
    - **hold**: nothing (under the Oath a time stop at a loss is waived and shows as hold).
    - **War Council** (`council` and each row of `holdings`): sector budgets follow 20-day strength.
-     - `rotate_out` / `trim` on a holding: hold the Attacker vs. Warden debate; if it stands,
-       `$PY -m rh_individual.broker exit <SYM> <whole qty> "War Council: <why>"`, and if it was a raid,
-       `record-close`. The freed budget goes to the strongest sector's candidates.
+     - **Selling is always partial-to-budget and by trailing stop.** `trim` sells only the shares that put the
+       sector over its budget; `rotate_out` sells the position. Both rows carry `sell_qty` and `trail.trail_pct`
+       (2x ATR, narrowed by the Oath if needed). Hold the Attacker vs. Warden debate; if it stands:
+       `$PY -m rh_individual.broker scale-out <SYM> <sell_qty> <trail_pct> "War Council: <why>"`.
+       Never sell more than `sell_qty`, never use a market `exit` for these. When a trailing stop later fills
+       (shares drop), `record-close` the raid if it was one. The freed budget goes to the strongest sector.
      - `hold_weak` / `hold_overweight` / `unknown`: note in the handoff only.
+   - **Tide Harvest** (dividend capture, income ETFs only, with the income sectors' War Council budget):
+     - `harvest_hold`: the ex-date is inside the buy window; keep the shares for the dividend.
+     - `harvest_exit`: past the ex-date and price alone is above cost:
+       `$PY -m rh_individual.broker scale-out <SYM> <sell_qty> <trail_pct> "Tide Harvest: dividend captured"`.
+     - `harvest_wait`: below cost (strict Oath) or fractional only: hold, note it.
+     - Income ETFs show as `avoid` in entries outside their window: never buy them then.
      - You may **tilt** a sector when news or memory justifies it (within the allowed range):
        `$PY -m dreadfox.raid tilt "<Sector>" <0.5-1.5> "<reason with evidence>"`; reset with `1.0`.
-6. **Candidates** (`action: candidate`, in `preclose` and `event` sessions; `watch` rows are setups to note, not trade):
+6. **Candidates** (`action: candidate` or `harvest_buy`, in `preclose` and `event` sessions; `watch` rows are setups
+   to note, not trade). A `harvest_buy` is an income ETF inside its pre-ex-dividend window (`harvest` has the
+   ex-date and dividend); the Warden checks the dividend is real and the window is right (buy no later than the
+   trading day before the ex-date). Record it like any raid with rationale starting "Tide Harvest:".
    - `set-state research "..."`. Recall memory:
      `$PY -m dreadfox.memory recall --tickers <SYM> --sector <sector> --features '{"dip": <dip_pct>}'`.
    - `set-state ponder "..."`. Hold the **Attacker vs. Warden** debate (a few lines each). The Warden may veto

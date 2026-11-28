@@ -19,11 +19,12 @@ Snapshot format (written by the Fox from Robinhood connector results):
 """
 import argparse
 import json
+import math
 import sys
 import uuid
 from datetime import date, datetime, timezone
 
-from dreadfox import game, signals
+from dreadfox import dividends, game, signals
 
 STATE = game.STATE
 MARKET = STATE / "market.json"
@@ -136,6 +137,12 @@ def plan(session: str = "preclose") -> dict:
 
     council = council_report(c, mk, acct)
     budgets = council["budgets"]
+    atr_n = c.get("atr", {}).get("period", 14)
+    atrs = {sym: signals.atr_pct(m["bars"], atr_n) for sym, m in mk.items()}
+    prices = {sym: m["last"] for sym, m in mk.items()}
+    prices.update({p["symbol"]: float(p["price"]) for p in acct["positions"]})
+    dc = c.get("dividend_capture", {})
+    divcal = dividends.calendar(c, prices) if dc.get("enabled") else {}
     entries = []
     raid_syms = {r["symbol"] for r in raids}
     invested = sum(float(p["qty"]) * float(p["price"]) for p in acct["positions"])
@@ -154,7 +161,21 @@ def plan(session: str = "preclose") -> dict:
                 entries.append({"symbol": sym, "action": "need_data"})
                 continue
             info = game.asset_info(sym, c)
-            sig = signals.entry_signal(m["bars"], m["last"], s)
+            harvest = dc.get("enabled") and info["item_type"] in dc.get("item_types", ["income_etf"])
+            if harvest:
+                d = divcal.get(sym, {})
+                if not d.get("in_window"):
+                    entries.append({"symbol": sym, "sector": info["sector"], "action": "avoid",
+                                    "reason": f"Tide Harvest: next ex-date {d.get('ex_date')}"
+                                              f"{' (est.)' if d.get('estimated') else ''}, "
+                                              f"{d.get('days_to_ex')} trading days away; outside the buy window"})
+                    continue
+                sig = {"signal": True, "entry": round(m["last"], 2), "last": round(m["last"], 2),
+                       "reason": f"Tide Harvest: ex-date {d['ex_date']} in {d['days_to_ex']} trading day(s); "
+                                 f"dividend ${d['dividend_per_share']:.4f}/sh ({d.get('capture_yield_pct')}%)",
+                       "harvest": d}
+            else:
+                sig = signals.entry_signal(m["bars"], m["last"], s)
             row = {"symbol": sym, "sector": info["sector"], "element": info["element"], "slot": info["slot"], **sig}
             if lim.get("iron_purse"):
                 row["stop"] = None
@@ -183,9 +204,9 @@ def plan(session: str = "preclose") -> dict:
                 blocked = f"War Council: {info['sector']} budget used (${b['invested']:,.0f} of ${b['budget']:,.0f})"
             elif sz["qty"] < 1:
                 blocked = sz["reason"]
-            row["action"] = "blocked" if blocked else "candidate"
+            row["action"] = "blocked" if blocked else ("harvest_buy" if harvest else "candidate")
             row["blocked_by"] = blocked
-            if row["action"] == "candidate" and not entries_allowed:
+            if row["action"] in ("candidate", "harvest_buy") and not entries_allowed:
                 row["action"] = "watch"
                 row["blocked_by"] = f"entries only in the preclose/event sessions (this is '{session}')"
             entries.append(row)
@@ -193,7 +214,8 @@ def plan(session: str = "preclose") -> dict:
             "status": game.status_line(sheet, c["start_hp"], color=False),
             "limits": {k: v for k, v in lim.items() if k != "asset_slots"}, "buying_power": bp,
             "invested_pct": round(invested / total * 100, 1) if total else 0, "cap_room": round(cap_room, 2),
-            "council": council["sectors"], "holdings": holdings_review(c, acct, budgets),
+            "council": council["sectors"], "holdings": holdings_review(c, acct, budgets, atrs, divcal),
+            "dividend_calendar": divcal,
             "manage": manage, "entries": entries}
 
 
@@ -235,8 +257,18 @@ def council_report(c: dict, mk: dict, acct: dict) -> dict:
             "ceiling": round(ceiling, 2)}
 
 
-def holdings_review(c: dict, acct: dict, budgets: dict) -> list:
-    """Every position: element, slot, gain, Iron Purse ratchet target, and War Council rotation flags."""
+def _sell_plan(qty_whole: int, px: float, cost: float, atr, c: dict) -> dict:
+    t = signals.trail_pct(atr, px, cost, c.get("atr", {}), c.get("iron_purse"))
+    if qty_whole < 1:
+        return {"sell_qty": 0, "trail": t, "note": "fractional only: trailing stops need whole shares"}
+    return {"sell_qty": qty_whole, "trail": t}
+
+
+def holdings_review(c: dict, acct: dict, budgets: dict, atrs: dict | None = None, divcal: dict | None = None) -> list:
+    """Every position: element, slot, gain, Iron Purse ratchet target, War Council trims/rotations
+    (sold through ATR trailing stops) and Tide Harvest dividend-capture status."""
+    atrs, divcal = atrs or {}, divcal or {}
+    dc = c.get("dividend_capture", {})
     ip = c.get("iron_purse", {})
     trim = c.get("sector_weights", {}).get("overweight_trim_pct", 25.0)
     rstate = json.loads((STATE / "ratchet.json").read_text()) if (STATE / "ratchet.json").exists() else {}
@@ -256,14 +288,45 @@ def holdings_review(c: dict, acct: dict, budgets: dict) -> list:
         stronger = sorted((sec for sec, x in budgets.items()
                            if sec != info["sector"] and x.get("weight", 0) > 0 and x.get("room", 0) > 0),
                           key=lambda sec: -budgets[sec]["weight"])
+        whole = math.floor(float(p["qty"]))
+        atr = atrs.get(sym)
+        if dc.get("enabled") and info["item_type"] in dc.get("item_types", ["income_etf"]) \
+                and dc.get("applies_to_user_holdings", True):
+            d = divcal.get(sym, {})
+            row["harvest"] = d
+            if d.get("in_window"):
+                row["council"] = f"harvest_hold: ex-date {d['ex_date']} in {d['days_to_ex']} trading day(s); keep for the dividend"
+            else:
+                sp = _sell_plan(whole, px, cost, atr, c)
+                row.update(sp)
+                if sp["sell_qty"] and sp["trail"].get("trail_pct"):
+                    row["council"] = (f"harvest_exit: next ex-date {d.get('ex_date')} is {d.get('days_to_ex')} trading days "
+                                      f"away; sell {sp['sell_qty']} via trailing {sp['trail']['trail_pct']}%")
+                else:
+                    row["council"] = ("harvest_wait: " + (sp.get("note") or sp["trail"].get("reason", "")) +
+                                      " (strict Oath: price alone must be above cost)")
+            out.append(row)
+            continue
         if not b.get("scored"):
             row["council"] = f"unknown: no price history for {info['sector']} in this snapshot"
         elif b.get("weight", 0) <= 0 and stronger:
-            row["council"] = ("rotate_out" if in_gain else "hold_weak") + \
-                f": {info['sector']} is falling/below trend; stronger: {', '.join(stronger[:3])}"
-        elif b.get("budget", 0) > 0 and b["invested"] > b["budget"] * (1 + trim / 100):
-            row["council"] = ("trim" if in_gain else "hold_overweight") + \
-                f": {info['sector']} ${b['invested']:,.0f} vs budget ${b['budget']:,.0f}"
+            sp = _sell_plan(whole, px, cost, atr, c)
+            ok = in_gain and sp["sell_qty"] and sp["trail"].get("trail_pct")
+            if ok:
+                row.update(sp)
+            row["council"] = ("rotate_out" if ok else "hold_weak") + \
+                f": {info['sector']} is falling/below trend; stronger: {', '.join(stronger[:3])}" + \
+                (f"; sell {sp['sell_qty']} via trailing {sp['trail']['trail_pct']}%" if ok else "")
+        elif b.get("budget", 0) >= 0 and b["invested"] > b["budget"] * (1 + trim / 100) and b["invested"] > 0:
+            excess = b["invested"] - b["budget"]                 # sell back to budget, not just under the band
+            n = min(whole, math.ceil(excess / px)) if px > 0 else 0
+            sp = _sell_plan(n, px, cost, atr, c)
+            ok = in_gain and sp["sell_qty"] and sp["trail"].get("trail_pct")
+            if ok:
+                row.update(sp)
+            row["council"] = ("trim" if ok else "hold_overweight") + \
+                f": {info['sector']} ${b['invested']:,.0f} vs budget ${b['budget']:,.0f}" + \
+                (f"; sell {sp['sell_qty']} of {whole} via trailing {sp['trail']['trail_pct']}%" if ok else "")
         if ip.get("enabled") and row.get("council", "").startswith("hold_"):
             row["council"] += (f" (gain {gain:+.2f}% is below the Oath's +{min_gain}% minimum: "
                                "the Oath of the Iron Purse forbids selling)")

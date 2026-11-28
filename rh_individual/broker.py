@@ -169,9 +169,35 @@ def open_orders() -> list:
     return out
 
 
+def _trailing_ids() -> set:
+    """Order ids this broker placed as trailing stops (from its own journal)."""
+    ids = set()
+    if JOURNAL.exists():
+        for line in JOURNAL.read_text().splitlines():
+            if '"place_trailing_stop"' in line:
+                rid = json.loads(line).get("response_id")
+                if rid:
+                    ids.add(rid)
+    return ids
+
+
+def is_trailing(o: dict, _ids: set | None = None) -> bool:
+    """Robinhood's order listing has no trailing_peg field: a trailing stop shows a last_trail_price;
+    orders this broker placed as trailing are also known by id."""
+    return bool(o.get("trailing_peg") or o.get("last_trail_price")) or o.get("id") in (
+        _ids if _ids is not None else _trailing_ids())
+
+
 def open_stop_orders(symbol: str) -> list:
+    """Fixed sell-stops only (trailing stops are listed by open_trailing_orders)."""
     return [o for o in open_orders()
-            if o.get("side") == "sell" and o.get("trigger") == "stop" and _symbol(o["instrument"]) == symbol.upper()]
+            if o.get("side") == "sell" and o.get("trigger") == "stop" and not is_trailing(o)
+            and _symbol(o["instrument"]) == symbol.upper()]
+
+
+def open_trailing_orders(symbol: str) -> list:
+    return [o for o in open_orders()
+            if o.get("side") == "sell" and is_trailing(o) and _symbol(o["instrument"]) == symbol.upper()]
 
 
 def fox_holdings() -> dict:
@@ -331,6 +357,32 @@ def switch_to_trailing(symbol: str, qty: int, trail_pct: float, reason: str = ""
     return place_trailing_stop(symbol, qty, trail_pct, reason)
 
 
+def scale_out(symbol: str, qty: int, trail_pct: float, reason: str = ""):
+    """Sell `qty` shares through a native trailing stop (ATR width chosen by the plan) and keep the
+    rest protected: the fixed stop is cancelled, the trailing stop placed on qty, and the fixed stop
+    re-placed at its old price on the remaining whole shares (shares can't sit in two sell orders)."""
+    login()
+    symbol = symbol.upper()
+    px = price(symbol)
+    _guard(symbol, "sell", qty, px)
+    _oath(symbol, px * (1 - trail_pct / 100), f"trailing stop {trail_pct}% (could fill)")
+    held = int(positions().get(symbol, 0))
+    in_trailing = sum(int(float(o["quantity"])) for o in open_trailing_orders(symbol))
+    if qty > held - in_trailing:
+        raise GuardError(f"scale-out {qty} {symbol}: only {held - in_trailing} whole shares not already trailing")
+    if not limits().get("live", False):
+        journal("DRY_RUN", action="scale_out", symbol=symbol, qty=qty, trail_pct=trail_pct, reason=reason)
+        return {"dry_run": True}
+    old = open_stop_orders(symbol)
+    old_stop = max((float(o["stop_price"]) for o in old), default=None)
+    _cancel_stops(symbol)
+    res = place_trailing_stop(symbol, qty, trail_pct, reason)
+    rest = held - in_trailing - qty
+    if old_stop and rest >= 1 and old_stop < px:
+        place_stop(symbol, rest, old_stop, f"re-placed on the {rest} shares kept after scale-out")
+    return res
+
+
 def exit_market(symbol: str, qty: int, reason: str = ""):
     """Close a raid now (time stop): cancel its stop, then sell at market."""
     login()
@@ -377,6 +429,8 @@ def main(argv):
         "cancel": lambda i, *r: print(cancel(i, " ".join(r))),
         "trail": lambda s_, q, p, *r: print(switch_to_trailing(s_, int(q), float(p), " ".join(r))),
         "exit": lambda s_, q, *r: print(exit_market(s_, int(q), " ".join(r))),
+        "scale-out": lambda s_, q, p, *r: print(scale_out(s_, int(q), float(p), " ".join(r))),
+        "trailing": lambda s: print(json.dumps(open_trailing_orders(s), indent=2)),
         "order": lambda i: print(json.dumps(order_status(i), indent=2)),
     }
     global ALLOW_LOSS

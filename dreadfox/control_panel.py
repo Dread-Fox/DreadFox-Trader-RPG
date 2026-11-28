@@ -36,6 +36,14 @@ FIELDS = [
     ("Iron Purse", "iron_purse.min_lock_pct", "Smallest gain the stop locks (%)", "num", None),
     ("Iron Purse", "iron_purse.min_raise_pct", "Raise the stop in steps of at least (% of cost)", "num", None),
     ("Iron Purse", "iron_purse.auto_ratchet", "Watcher raises stops by itself", "bool", None),
+    ("Iron Purse", "atr.trail_mult", "Trailing stop width (x ATR)", "num", None),
+    ("Iron Purse", "atr.period", "ATR period (days)", "int", None),
+    ("Iron Purse", "atr.min_trail_pct", "Narrowest trailing stop (%)", "num", None),
+    ("Iron Purse", "atr.max_trail_pct", "Widest trailing stop (%)", "num", None),
+
+    ("Sectors", "dividend_capture.enabled", "🌊 Tide Harvest: capture income-ETF dividends", "bool", None),
+    ("Sectors", "dividend_capture.buy_window_trading_days", "Tide Harvest: buy within N trading days of ex-date", "int", None),
+    ("Sectors", "dividend_capture.applies_to_user_holdings", "Tide Harvest: also cycle income ETFs I bought", "bool", None),
 
     ("After hours", "leveraged_exit.enabled", "Exit leveraged no-24h ETFs before cutoff", "bool", None),
     ("After hours", "leveraged_exit.cutoff_mt", "Cutoff (Mountain time, HH:MM)", "time", None),

@@ -159,3 +159,75 @@ def test_user_sector_wins_and_unknown_is_flagged():
     assert k["sector"] == "Technology" and k["source"] == "universe.csv"
     k = classify.classify("ODD", F("Miscellaneous", "Something Odd", "An unusual thing."), C)
     assert k["sector"] == "Unclassified" and not k["confident"]
+
+
+# ---------- ATR trailing stops ----------
+from datetime import date
+from dreadfox import dividends
+
+A = C["atr"]
+
+
+def _ohlc(n, close=100.0, rng=4.0):
+    return [{"high": close + rng / 2, "low": close - rng / 2, "close": close} for _ in range(n)]
+
+
+def test_atr_pct():
+    assert signals.atr_pct(_ohlc(10)) is None                     # needs period + 1 bars
+    assert signals.atr_pct(_ohlc(20, 100, 4)) == 4.0              # constant 4-point range on 100
+
+
+def test_trail_is_two_atr_clamped():
+    assert signals.trail_pct(3.5, 120, 100, A)["trail_pct"] == 7.0
+    assert signals.trail_pct(0.3, 120, 100, A)["trail_pct"] == A["min_trail_pct"]
+    assert signals.trail_pct(20, 120, 100, A)["trail_pct"] == A["max_trail_pct"]
+
+
+def test_oath_narrows_trail_so_fill_stays_above_cost():
+    t = signals.trail_pct(3.5, 103, 100, A, IP)
+    assert t["trail_pct"] < 7.0
+    assert 103 * (1 - t["trail_pct"] / 100) >= 100 * (1 + IP["min_lock_pct"] / 100) - 0.01
+    assert signals.trail_pct(3.5, 100.6, 100, A, IP)["trail_pct"] is None     # no room yet: wait
+
+
+def test_ratchet_leaves_trailing_shares_alone():
+    st = {"MU": {"cost": 100.0, "peak": 110.0}}
+    w = ratchet.wanted(st, {"MU": {"qty": 14}}, {"MU": {"price": 109.0}}, {}, IP, {"MU": 5})
+    assert w[0]["qty"] == 9
+    assert ratchet.wanted(st, {"MU": {"qty": 14}}, {"MU": {"price": 109.0}}, {}, IP, {"MU": 14}) == []
+
+
+# ---------- Tide Harvest ----------
+
+def test_next_ex_date_listed_or_estimated():
+    today = date(2026, 11, 27)
+    assert dividends.next_ex_date("2026-12-09", "Quarterly", today) == {"ex_date": "2026-12-09", "estimated": False}
+    nx = dividends.next_ex_date("2026-11-24", "Monthly", today)
+    assert nx["ex_date"] == "2026-12-24" and nx["estimated"]
+    assert dividends.next_ex_date("2026-09-10", "Quarterly", today)["ex_date"] == "2026-12-10"
+    assert dividends.next_ex_date("2026-11-27", "Monthly", today)["ex_date"] == "2026-11-27"   # today
+    assert dividends.next_ex_date(None, "Monthly", today)["ex_date"] is None
+
+
+def test_buy_window_is_last_trading_days_before_ex():
+    fri = date(2026, 11, 27)
+    w = dividends.window("2026-12-01", fri, 3)                    # Tue: Mon + Tue = 2 trading days
+    assert w["in_window"] and w["days_to_ex"] == 2
+    assert not dividends.window("2026-12-09", fri, 3)["in_window"]   # 8 trading days away
+    assert not dividends.window("2026-11-27", fri, 3)["in_window"]   # ex-date today: too late
+    assert dividends.window("2026-11-30", fri, 3)["days_to_ex"] == 1  # Monday ex: today is the last day
+
+
+def test_harvest_review_holds_in_window_and_exits_after():
+    acct = {"cash": 0, "positions": [
+        {"symbol": "JEPI", "qty": 5.3, "avg_cost": 50.0, "price": 55.0},
+        {"symbol": "DIVO", "qty": 10, "avg_cost": 50.0, "price": 55.0},
+        {"symbol": "SCHD", "qty": 10, "avg_cost": 50.0, "price": 49.0}]}
+    from dreadfox import raid
+    cal = {"JEPI": {"ex_date": "2026-12-01", "in_window": True, "days_to_ex": 2},
+           "DIVO": {"ex_date": "2026-12-24", "in_window": False, "days_to_ex": 19},
+           "SCHD": {"ex_date": "2026-12-09", "in_window": False, "days_to_ex": 8}}
+    rows = {r["symbol"]: r for r in raid.holdings_review(C, acct, {}, {"JEPI": 1.0, "DIVO": 1.0, "SCHD": 1.0}, cal)}
+    assert rows["JEPI"]["council"].startswith("harvest_hold")
+    assert rows["DIVO"]["council"].startswith("harvest_exit") and rows["DIVO"]["sell_qty"] == 10
+    assert rows["SCHD"]["council"].startswith("harvest_wait")       # below cost: strict Oath
