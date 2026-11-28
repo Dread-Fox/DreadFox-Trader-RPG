@@ -1,0 +1,102 @@
+"""Chat between the user (widget chat box) and the Fox.
+
+Each user message starts one headless Fox session (chat_fox.sh) with the recent conversation,
+standing orders and pending setting proposals. Replies land in state/chat/history.jsonl, which
+the widget polls.
+
+  python -m dreadfox.chat send "message"     (what the widget does)
+  python -m dreadfox.chat history
+"""
+import json
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+from dreadfox import game, settings
+
+HERE = Path(__file__).resolve().parent
+CHAT = game.STATE / "chat"
+HISTORY = CHAT / "history.jsonl"
+BUSY = CHAT / "busy"
+RUNNER = HERE / "chat_fox.sh"
+CONTEXT_TURNS = 12
+
+
+def _now():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def append(role: str, text: str) -> dict:
+    CHAT.mkdir(parents=True, exist_ok=True)
+    rec = {"ts": _now(), "role": role, "text": text}
+    with HISTORY.open("a") as f:
+        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    return rec
+
+
+def history(n: int | None = None) -> list:
+    if not HISTORY.exists():
+        return []
+    rows = [json.loads(l) for l in HISTORY.read_text().splitlines() if l.strip()]
+    return rows[-n:] if n else rows
+
+
+def busy() -> bool:
+    if not BUSY.exists():
+        return False
+    try:
+        pid = int(BUSY.read_text().strip())
+        Path(f"/proc/{pid}").stat()
+        return True
+    except (ValueError, OSError):
+        BUSY.unlink(missing_ok=True)
+        return False
+
+
+def build_prompt(c: dict | None = None) -> str:
+    """The conversation section appended to FOX_CHAT.md for one reply."""
+    lines = ["## Conversation (oldest first; reply to the last user message)"]
+    for h in history(CONTEXT_TURNS):
+        who = {"user": "User", "fox": "Fox", "system": "System"}.get(h["role"], h["role"])
+        lines.append(f"**{who}** ({h['ts'][:16].replace('T', ' ')} UTC): {h['text']}")
+    so = settings.standing()
+    lines.append("\n## Standing orders from the user")
+    lines += [f"- {o['id']}: {o['order']}" for o in so] or ["- (none)"]
+    pend = settings._read(settings.PENDING, [])
+    lines.append("\n## Setting changes waiting for the user's Apply")
+    lines += [f"- {p['id']}: {p['path']} {p['old']} -> {p['new']}" for p in pend] or ["- (none)"]
+    return "\n".join(lines)
+
+
+def send(text: str) -> dict:
+    text = text.strip()
+    if not text:
+        raise ValueError("empty message")
+    rec = append("user", text)
+    if busy():
+        append("system", "The Fox is still answering the last message; he'll read this one next.")
+        return rec
+    p = subprocess.Popen([str(RUNNER)], cwd=HERE.parent, start_new_session=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    BUSY.write_text(str(p.pid))
+    return rec
+
+
+def main(argv):
+    if argv[:1] == ["send"] and len(argv) > 1:
+        send(" ".join(argv[1:]))
+        return 0
+    if argv[:1] == ["history"]:
+        for h in history():
+            print(f"[{h['ts'][:16]}] {h['role']}: {h['text']}")
+        return 0
+    if argv[:1] == ["prompt"]:
+        print(build_prompt())
+        return 0
+    print(__doc__)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

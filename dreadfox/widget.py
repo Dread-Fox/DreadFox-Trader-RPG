@@ -114,9 +114,13 @@ class Widget:
         self.root.title("Dread Fox")
         self.root.configure(bg=BG)
         self.on_top = bool(_prefs().get("on_top", True))
-        # On top: frameless overlay (GNOME always stacks these above other windows).
+        # Always a window the window manager manages (a frameless override-redirect window never
+        # gets keyboard focus on GNOME, so the chat box couldn't be typed into).
+        # On top: kept above other windows (_NET_WM_STATE_ABOVE) with its title bar hidden.
         # Not on top: a normal window, so it can go behind others, minimize and Alt-Tab.
-        self.root.overrideredirect(self.on_top)
+        self.root.overrideredirect(False)
+        if self.on_top:
+            self.root.after(150, self._undecorate)
         # HiDPI desktops render text at a higher scale than images; measure and
         # compensate so text matches the pixel-art size.
         import tkinter.font as tkfont
@@ -167,6 +171,7 @@ class Widget:
             b.pack(side="left", expand=True, fill="x", padx=px(2))
             if "Pause" in label:
                 self.pause_btn = b
+        self._build_chat(F)
 
         self.cache = {}
         self.view = "body"            # or "portrait"
@@ -201,14 +206,31 @@ class Widget:
 
     # ---------- window behaviour ----------
     def _drag_start(self, e):
-        self._dx, self._dy = e.x_root - self.root.winfo_x(), e.y_root - self.root.winfo_y()
+        # screen coordinates (winfo_x/y are relative to the window manager's frame for managed windows)
+        self._dx, self._dy = e.x_root - self.root.winfo_rootx(), e.y_root - self.root.winfo_rooty()
 
     def _drag(self, e):
         self.root.geometry(f"+{e.x_root - self._dx}+{e.y_root - self._dy}")
 
     def _drag_end(self, e):
         STATE.mkdir(exist_ok=True)
-        WIDGET_POS.write_text(json.dumps({"x": self.root.winfo_x(), "y": self.root.winfo_y()}))
+        WIDGET_POS.write_text(json.dumps({"x": self.root.winfo_rootx(), "y": self.root.winfo_rooty()}))
+
+    def _undecorate(self):
+        """Ask the window manager to drop the title bar (Motif hints: decorations = 0)."""
+        import subprocess
+        try:
+            self.root.update_idletasks()
+            # the window GNOME manages is Tk's wrapper: the parent of the root's own X window
+            # (wm_frame() returns the window manager's outer frame instead, which ignores the hint)
+            tree = subprocess.run(["xwininfo", "-tree", "-id", hex(self.root.winfo_id())],
+                                  capture_output=True, text=True, timeout=3).stdout
+            wid = next(l.split(":")[1].split()[0] for l in tree.splitlines() if "Parent window id" in l)
+            subprocess.run(["xprop", "-id", wid, "-f", "_MOTIF_WM_HINTS", "32c", "-set", "_MOTIF_WM_HINTS",
+                            "2, 0, 0, 0, 0"], check=False, timeout=3, capture_output=True)
+            self.root.attributes("-topmost", True)
+        except Exception:
+            pass
 
     def _rezoom(self, factor):
         """Save the new zoom and restart the widget so every size is rebuilt cleanly."""
@@ -257,6 +279,104 @@ class Widget:
                                   fg="#e0904a" if paused else TEXT)
 
     # ---------- data ----------
+    # ---------- chat ----------
+    def _build_chat(self, F):
+        from dreadfox import chat as chat_mod
+        self.chat_mod = chat_mod
+        box = tk.Frame(self.root, bg=BG)
+        box.pack(fill="both", expand=True, padx=px(8), pady=(0, px(8)))
+        head = tk.Frame(box, bg=BG)
+        head.pack(fill="x")
+        tk.Label(head, text="💬 Talk to the Fox", fg=GOLD_T, bg=BG, font=F(10, "bold")).pack(side="left")
+        self.chat_status = tk.Label(head, text="", fg=MUTED, bg=BG, font=F(9))
+        self.chat_status.pack(side="right")
+        self.chat_log = tk.Text(box, width=1, height=8, wrap="word", bg=PANEL, fg=TEXT, relief="flat", font=F(10),
+                                padx=px(6), pady=px(4), highlightthickness=0, cursor="arrow")
+        self.chat_log.pack(fill="both", expand=True, pady=(px(2), px(4)))
+        self.chat_log.tag_configure("user", foreground="#9fd0f0")
+        self.chat_log.tag_configure("fox", foreground=TEXT)
+        self.chat_log.tag_configure("who_fox", foreground=GOLD_T, font=F(10, "bold"))
+        self.chat_log.tag_configure("who_user", foreground="#9fd0f0", font=F(10, "bold"))
+        self.chat_log.tag_configure("system", foreground=MUTED)
+        self.chat_log.config(state="disabled")
+        self.pending_box = tk.Frame(box, bg=BG)
+        self.pending_box.pack(fill="x")
+        row = tk.Frame(box, bg=BG)
+        row.pack(fill="x", pady=(px(4), 0))
+        self.chat_var = tk.StringVar()
+        self.chat_entry = tk.Entry(row, width=1, textvariable=self.chat_var, bg=PANEL, fg=TEXT, insertbackground=GOLD_T,
+                                   relief="flat", font=F(10), highlightthickness=1, highlightcolor=GOLD_T,
+                                   highlightbackground="#3a2a3f")
+        self.chat_entry.pack(side="left", fill="x", expand=True, ipady=px(3))
+        # a frameless (always-on-top) window gets no keyboard focus from the window manager: take it on click
+        self.chat_entry.bind("<Button-1>", lambda e: (self.root.focus_force(), self.chat_entry.focus_set()))
+        self.chat_entry.bind("<Return>", lambda e: self._chat_send())
+        tk.Button(row, text="Send", command=self._chat_send, bg=GOLD_T, fg=BG, relief="flat",
+                  activebackground="#f0c060", font=F(10, "bold")).pack(side="left", padx=(px(4), 0))
+        self._chat_seen = None
+        self._pending_seen = None
+
+    def _chat_send(self):
+        text = self.chat_var.get().strip()
+        if not text:
+            return
+        self.chat_var.set("")
+        try:
+            self.chat_mod.send(text)
+        except Exception as e:
+            self.chat_status.config(text=f"⚠ {e}")
+        self._chat_refresh(force=True)
+
+    def _chat_refresh(self, force=False):
+        hist_f = self.chat_mod.HISTORY
+        if force or self._changed(hist_f):
+            rows = self.chat_mod.history(40)
+            log = self.chat_log
+            log.config(state="normal")
+            log.delete("1.0", "end")
+            for h in rows:
+                if h["role"] == "user":
+                    log.insert("end", "You: ", "who_user")
+                    log.insert("end", h["text"] + "\n", "user")
+                elif h["role"] == "fox":
+                    log.insert("end", "Fox: ", "who_fox")
+                    log.insert("end", h["text"] + "\n", "fox")
+                else:
+                    log.insert("end", "· " + h["text"] + "\n", "system")
+            if not rows:
+                log.insert("end", "Ask the Fox anything, give him orders, or ask him to change a setting.", "system")
+            log.config(state="disabled")
+            log.see("end")
+        self.chat_status.config(text="the Fox is thinking…" if self.chat_mod.busy() else "")
+        from dreadfox import settings as st
+        if force or self._changed(st.PENDING):
+            for w in self.pending_box.winfo_children():
+                w.destroy()
+            for item in st._read(st.PENDING, []):
+                fr = tk.Frame(self.pending_box, bg=PANEL)
+                fr.pack(fill="x", pady=(px(2), 0))
+                txt = f"⚙ {item['path']}: {item['old']} → {item['new']}" + ("  🔒" if item.get("locked") else "")
+                tk.Label(fr, text=txt, fg=GOLD_T, bg=PANEL, font=self.F(9), anchor="w", justify="left",
+                         wraplength=W - px(150)).pack(side="left", fill="x", expand=True, padx=px(4))
+                tk.Button(fr, text="Reject", bg="#2a2033", fg=TEXT, relief="flat", font=self.F(9),
+                          command=lambda i=item["id"]: self._pending(i, False)).pack(side="right", padx=px(2))
+                tk.Button(fr, text="Apply", bg="#3fa34d", fg=BG, relief="flat", font=self.F(9, "bold"),
+                          command=lambda i=item["id"]: self._pending(i, True)).pack(side="right", padx=px(2))
+
+    def _pending(self, pid, ok):
+        from dreadfox import settings as st
+        try:
+            if ok:
+                it = st.apply(pid)
+                self.chat_mod.append("system", f"Applied: {it['path']} {it['old']} → {it['new']}")
+            else:
+                st.reject(pid)
+                self.chat_mod.append("system", f"Rejected change {pid}")
+        except Exception as e:
+            self.chat_mod.append("system", f"Could not apply {pid}: {e}")
+        self.sheet = None                              # settings may change limits/HP display
+        self._chat_refresh(force=True)
+
     def _changed(self, path: Path) -> bool:
         m = path.stat().st_mtime if path.exists() else 0
         if self._mt.get(path) != m:
@@ -286,6 +406,10 @@ class Widget:
                 self._draw_msg()
         except Exception as ex:                       # keep the widget alive on bad data
             self.msg.config(text=f"⚠ {type(ex).__name__}: {ex}")
+        try:
+            self._chat_refresh()
+        except Exception as ex:
+            self.chat_status.config(text=f"⚠ chat: {ex}")
         self._ensure_anim()
         self._sync_pause()
         self.root.after(2000, self.refresh)

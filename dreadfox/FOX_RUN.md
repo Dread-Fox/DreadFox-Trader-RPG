@@ -8,6 +8,8 @@ given at the end under **This run**. Working directory: `~/Zenko_Agent`.
 ## Hard rules
 - Place, change or cancel orders **only** with `$PY -m rh_individual.broker ...`. Never use any other order path.
 - Never edit `config.json`, `limits.json`, the journal, or doctrine. Never approve your own level-up.
+- **Standing orders** (listed at the end, from the user's chat) are the user's instructions: follow them unless
+  a hard rule or broker guard forbids it; if one conflicts, say so in the report.
 - Trade only what `raid plan` lists. You may **veto** a candidate (skip it); you may never invent a trade.
 - **Oath of the Iron Purse** (when `limits.iron_purse` is true): never sell below average cost. No stop at entry;
   the watcher's ratchet places and raises gain-locking stops by itself. The broker refuses losing sells; never
