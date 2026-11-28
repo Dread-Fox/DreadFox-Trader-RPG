@@ -1,4 +1,5 @@
-"""Dread Fox desktop widget: animated sprite + health bar + status.
+"""Dread Fox desktop widget (legacy). The desktop app `python -m dreadfox.app` replaces it; this module
+stays for `set-state` (the Fox's runs use it) and shared drawing helpers.
 
 Run:        .venv/bin/python -m dreadfox.widget [--portrait]
 Set state:  .venv/bin/python -m dreadfox.widget set-state research "Reading the news"

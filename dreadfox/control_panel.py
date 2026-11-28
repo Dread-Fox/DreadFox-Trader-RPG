@@ -235,11 +235,50 @@ def toggle(parent, var, F):
     return b
 
 
-class ControlPanel:
-    def __init__(self, master, F, open_tab=None):
+class VTabs(tk.Frame):
+    """Vertical tab list (used inside the app, where 13 tabs don't fit across). Notebook-like API:
+    add(frame, text=...), select(frame) / select() -> current id, tab(id, "text")."""
+
+    def __init__(self, master, F):
+        super().__init__(master, bg=BG)
         self.F = F
-        self.top = tk.Toplevel(master, bg=BG)
-        self.top.title("Dread Fox · Control panel")
+        self.side = tk.Frame(self, bg=PANEL)
+        self.side.pack(side="left", fill="y")
+        self.btns, self.texts, self.cur = {}, {}, None
+
+    def add(self, fr, text=""):
+        b = tk.Button(self.side, text=text, anchor="w", bg=PANEL, fg=TEXT, relief="flat", font=self.F(10),
+                      activebackground="#2a2033", command=lambda f=fr: self.select(f))
+        b.pack(fill="x", ipady=2)
+        self.btns[str(fr)], self.texts[str(fr)] = b, text
+        if self.cur is None:
+            self.select(fr)
+
+    def select(self, fr=None):
+        if fr is None:
+            return str(self.cur)
+        if self.cur is not None:
+            self.cur.pack_forget()
+            self.btns[str(self.cur)].config(bg=PANEL, fg=TEXT)
+        self.cur = fr
+        fr.pack(side="left", fill="both", expand=True)
+        self.btns[str(fr)].config(bg="#2a2033", fg=GOLD)
+
+    def tab(self, tab_id, option):
+        return self.texts.get(str(tab_id), "")
+
+
+class ControlPanel:
+    def __init__(self, master, F, open_tab=None, embed=False):
+        """embed=True: build inside `master` (a page of the app) instead of a separate window."""
+        self.F = F
+        self.embed = embed
+        if embed:
+            self.top = tk.Frame(master, bg=BG)
+            self.top.pack(fill="both", expand=True)
+        else:
+            self.top = tk.Toplevel(master, bg=BG)
+            self.top.title("Dread Fox · Control panel")
         self.cfg = load()
         st = ttk.Style(self.top)
         st.theme_use("clam")
@@ -247,13 +286,17 @@ class ControlPanel:
         st.configure("TNotebook.Tab", background=PANEL, foreground=TEXT, font=F(11), padding=(8, 4))
         st.map("TNotebook.Tab", background=[("selected", "#2a2033")], foreground=[("selected", GOLD)])
         self.top.option_add("*TCombobox*Listbox.font", F(10))
-        self.nb = ttk.Notebook(self.top)
+        bar = tk.Frame(self.top, bg=BG)                       # Save bar first, anchored to the bottom
+        bar.pack(side="bottom", fill="x", padx=6, pady=(0, 6))
+        self.nb = VTabs(self.top, F) if embed else ttk.Notebook(self.top)
         self.nb.pack(fill="both", expand=True, padx=6, pady=6)
-        self.vars, self.frames = {}, {}
+        self.vars, self.frames, self.outer = {}, {}, {}
         for t in TABS:
-            fr = tk.Frame(self.nb, bg=BG)
-            self.nb.add(fr, text=t)
-            self.frames[t] = fr
+            outer = tk.Frame(self.nb, bg=BG)
+            self.nb.add(outer, text=t)
+            self.outer[t] = outer
+            # tabs scroll when the window is short (Sectors and All settings scroll on their own)
+            self.frames[t] = outer if t in ("Sectors", "All settings") else self._scroll(outer)
         self._controls(self.frames["Controls"])
         for tab, path, label, kind, opts in FIELDS:
             self._field(self.frames[tab], path, label, kind, opts)
@@ -261,14 +304,15 @@ class ControlPanel:
         self._all_settings(self.frames["All settings"])
         self._assets(self.frames["Sectors"])
         self._levels_table(self.frames["Levels"])
-        bar = tk.Frame(self.top, bg=BG)
-        bar.pack(fill="x", padx=6, pady=(0, 6))
         tk.Button(bar, text="Save", command=self._save, bg=GOLD, fg=BG, font=F(12, "bold")).pack(side="right")
-        tk.Button(bar, text="Close", command=self.top.destroy, bg=PANEL, fg=TEXT, font=F(12)).pack(side="right", padx=6)
+        if not embed:
+            tk.Button(bar, text="Close", command=self.top.destroy, bg=PANEL, fg=TEXT, font=F(12)).pack(side="right", padx=6)
+        else:
+            tk.Button(bar, text="Reload", command=self.reload, bg=PANEL, fg=TEXT, font=F(12)).pack(side="right", padx=6)
         self.status = tk.Label(bar, text="", bg=BG, fg=MUTED, font=F(10))
         self.status.pack(side="left")
         if open_tab in TABS:
-            self.top.after(300, lambda: self.nb.select(self.frames[open_tab]))
+            self.top.after(300, lambda: self.nb.select(self.outer[open_tab]))
 
     # ---------- generic fields ----------
     def _row(self, parent, label, unconfirmed):
@@ -317,17 +361,24 @@ class ControlPanel:
                      height=tkfont.Font(font=self.F(10)).metrics("linespace") * 24)
         cv.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
-        # wheel anywhere over the list (rows included) scrolls it; released when the pointer leaves
-        def on(_):
-            cv.bind_all("<Button-4>", lambda e: cv.yview_scroll(-3, "units"))
-            cv.bind_all("<Button-5>", lambda e: cv.yview_scroll(3, "units"))
-
-        def off(_):
-            cv.unbind_all("<Button-4>")
-            cv.unbind_all("<Button-5>")
-        cv.bind("<Enter>", on)
-        cv.bind("<Leave>", off)
+        cv._scrollable = True                              # found by the wheel handler below
+        if not getattr(self, "_wheel_bound", False):
+            self._wheel_bound = True
+            self.top.bind_all("<Button-4>", lambda e: self._wheel(e, -3), add="+")
+            self.top.bind_all("<Button-5>", lambda e: self._wheel(e, 3), add="+")
         return inner
+
+    def _wheel(self, e, n):
+        """Scroll the scrollable list under the pointer (works over rows too, any tab)."""
+        try:
+            w = self.top.winfo_containing(e.x_root, e.y_root)
+        except (KeyError, tk.TclError):
+            return
+        while w is not None:
+            if getattr(w, "_scrollable", False):
+                w.yview_scroll(n, "units")
+                return
+            w = w.master
 
     def _all_settings(self, fr):
         tk.Label(fr, text="Every other setting in config.json (lists and empty values as JSON). "
@@ -510,6 +561,20 @@ class ControlPanel:
         self.cfg = new
         self._say(f"Saved {datetime.now():%H:%M:%S}. The Fox uses these from his next run.")
 
+    def select(self, tab):
+        if tab in self.outer:
+            self.nb.select(self.outer[tab])
+
+    def reload(self):
+        """Embedded: rebuild every tab from config.json (e.g. after a chat Apply)."""
+        master, tab = self.top.master, None
+        try:
+            tab = self.nb.tab(self.nb.select(), "text")
+        except tk.TclError:
+            pass
+        self.top.destroy()
+        self.__init__(master, self.F, tab, embed=True)
+
     def _say(self, msg):
         self.status.config(text=msg)
 
@@ -522,18 +587,45 @@ class Inventory:
               "greaves": (2, 2),
               "armor": (1, 3)}
 
-    def __init__(self, master, F, portrait_img):
-        import tkinter.font as tkfont
-        self.F = F
-        self.lh = tkfont.Font(font=F(10)).metrics("linespace") + 2
-        self.top = tk.Toplevel(master, bg=BG)
-        self.top.title("Dread Fox · Inventory")
-        k = self.k = getattr(F, "scale", 1.0)
-        self.W, self.H = round(760 * k), round(660 * k)
-        self.cv = tk.Canvas(self.top, width=self.W, height=self.H, bg=BG, highlightthickness=0)
-        self.cv.pack()
+    def __init__(self, master, F, portrait_img, embed=False, portrait_loader=None):
+        """embed=True: fills `master` (a page of the app) and rescales its layout to the space it gets.
+        portrait_loader(height) -> PhotoImage lets the embedded screen resize the portrait too."""
+        self.base_F = F
+        self.base_k = getattr(F, "scale", 1.0)
+        self.embed = embed
+        self.portrait_loader = portrait_loader
+        if embed:
+            self.top = tk.Frame(master, bg=BG)
+            self.top.pack(fill="both", expand=True)
+        else:
+            self.top = tk.Toplevel(master, bg=BG)
+            self.top.title("Dread Fox · Inventory")
         self.portrait = portrait_img
+        self._rescale(self.base_k)
+        self.cv = tk.Canvas(self.top, width=self.W, height=self.H, bg=BG, highlightthickness=0)
+        self.cv.pack(fill="both", expand=embed)
+        if embed:
+            self.cv.bind("<Configure>", self._on_resize)
         self.draw()
+
+    def _rescale(self, k):
+        """Layout scale k: box sizes and text both follow it (design size 760 x 660 at k = 1)."""
+        import tkinter.font as tkfont
+        ratio = k / self.base_k if self.base_k else 1.0
+        self.k = k
+        self.F = lambda size, *st: self.base_F(size * ratio, *st)
+        self.lh = tkfont.Font(font=self.F(10)).metrics("linespace") + 2
+        self.W, self.H = round(760 * k), round(660 * k)
+        if self.portrait_loader and self.embed:
+            self.portrait = self.portrait_loader(max(40, round(self.H * 0.45)))
+
+    def _on_resize(self, e):
+        k = max(0.3, min(e.width / 760, e.height / 660))
+        if abs(k - self.k) / self.k < 0.04:
+            return
+        if getattr(self, "_rs", None):
+            self.top.after_cancel(self._rs)
+        self._rs = self.top.after(120, lambda: (self._rescale(k), self.draw(schedule=False)))
 
     def _box(self, x, y, w, title, lines, locked, role):
         cv, lh = self.cv, self.lh
@@ -547,7 +639,9 @@ class Inventory:
             cv.create_text(x + 6 * self.k, y + 4 * self.k + lh * (i + 1), anchor="nw", text=txt, fill=col, font=self.F(10, "bold"))
         return h
 
-    def draw(self):
+    def draw(self, schedule=True):
+        if not self.cv.winfo_exists():
+            return
         cfg = load()
         out = game.sync()
         sheet = out["sheet"]
@@ -612,4 +706,5 @@ class Inventory:
         bp.append((("⚜ " + ip.get("label", "Iron Purse") + ": sworn (never sells at a loss)") if ip.get("enabled")
                    else "🩸 Blood Price: classic stop below cost", GOLD if ip.get("enabled") else BAR["red"]))
         self._box(M, self.H - (self.lh * (len(bp) + 1) + round(8 * k)) - M, W - 2 * M, "Backpack", bp, False, "")
-        self.top.after(5000, self.draw)
+        if schedule:                                     # one refresh loop (resizes redraw without scheduling)
+            self.top.after(5000, self.draw)
