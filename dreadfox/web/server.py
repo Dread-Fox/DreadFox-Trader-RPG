@@ -1,6 +1,6 @@
 """Dread Fox web game server (FastAPI). Phase 1: the battlefield.
 
-Run (local only until the login phase exists):
+Run (local only, no login: this PC only):
     .venv/bin/python -m dreadfox.web.server            -> http://127.0.0.1:8787/battle
 Battle data: live Level 2 via robin_stocks (view only). When the market has no
 resting orders (closed), a demo book is shown and clearly labeled.
@@ -23,18 +23,15 @@ app = FastAPI(title="Dread Fox", docs_url=None, redoc_url=None, openapi_url=None
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 from fastapi import Request                       # noqa: E402
-from fastapi.responses import Response            # noqa: E402
-from dreadfox.web import auth                     # noqa: E402
 
 
 @app.middleware("http")
-async def password_gate(request: Request, call_next):
-    ip = request.headers.get("cf-connecting-ip") or (request.client.host if request.client else "?")
-    if not auth.check(request.headers.get("authorization"), ip):
-        if auth.locked_out(ip):
-            return Response("Too many attempts; try again in 15 minutes.", status_code=429)
-        return Response("Dread Fox: login required", status_code=401,
-                        headers={"WWW-Authenticate": 'Basic realm="Dread Fox (dev)", charset="UTF-8"'})
+async def local_only(request: Request, call_next):
+    """No login (user's choice): the game is for this PC only, so refuse anything not from localhost."""
+    host = request.client.host if request.client else ""
+    if host not in ("127.0.0.1", "::1", "localhost") or request.headers.get("cf-connecting-ip"):
+        from fastapi.responses import Response
+        return Response("Dread Fox: local only", status_code=403)
     resp = await call_next(request)
     resp.headers["Cache-Control"] = "no-store"
     resp.headers["X-Frame-Options"] = "DENY"
@@ -118,7 +115,7 @@ def battle(symbol: str, demo: bool = False):
 
 def main():
     import uvicorn
-    uvicorn.run(app, host="127.0.0.1", port=8787, log_level="warning")   # local only (no login yet)
+    uvicorn.run(app, host="127.0.0.1", port=8787, log_level="warning")   # local only: never bind 0.0.0.0
 
 
 if __name__ == "__main__":

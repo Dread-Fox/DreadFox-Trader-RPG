@@ -1,5 +1,5 @@
 [Unit]
-Description=Dread Fox web game (localhost only until the login phase)
+Description=Dread Fox web game (this PC only, no login)
 After=network-online.target
 
 [Service]
