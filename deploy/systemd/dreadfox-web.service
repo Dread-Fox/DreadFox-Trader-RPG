@@ -1,0 +1,12 @@
+[Unit]
+Description=Dread Fox web game (localhost only until the login phase)
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/Zenko_Agent
+ExecStart=%h/Zenko_Agent/.venv/bin/python -m dreadfox.web.server
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
