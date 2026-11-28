@@ -179,7 +179,7 @@ def test_atr_pct():
 
 def test_trail_is_two_atr_clamped():
     assert signals.trail_pct(3.5, 120, 100, A)["trail_pct"] == 7.0
-    assert signals.trail_pct(0.3, 120, 100, A)["trail_pct"] == A["min_trail_pct"]
+    assert signals.trail_pct(0.1, 120, 100, A)["trail_pct"] == A["min_trail_pct"]
     assert signals.trail_pct(20, 120, 100, A)["trail_pct"] == A["max_trail_pct"]
 
 

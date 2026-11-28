@@ -137,8 +137,14 @@ def plan(session: str = "preclose") -> dict:
 
     council = council_report(c, mk, acct)
     budgets = council["budgets"]
-    atr_n = c.get("atr", {}).get("period", 14)
-    atrs = {sym: signals.atr_pct(m["bars"], atr_n) for sym, m in mk.items()}
+    atrs = {}
+    try:                                         # trailing stops use INTRADAY (hourly) ATR, fetched live
+        import rh_individual.broker as broker
+        broker.login()
+        for p_ in acct["positions"]:
+            atrs[p_["symbol"]] = signals.intraday_atr(broker.rh, p_["symbol"], c.get("atr", {}))
+    except Exception as e:                       # offline: rows show "no ATR"; the broker recomputes at order time
+        atrs = {"_error": f"{type(e).__name__}: {e}"}
     prices = {sym: m["last"] for sym, m in mk.items()}
     prices.update({p["symbol"]: float(p["price"]) for p in acct["positions"]})
     dc = c.get("dividend_capture", {})

@@ -357,12 +357,27 @@ def switch_to_trailing(symbol: str, qty: int, trail_pct: float, reason: str = ""
     return place_trailing_stop(symbol, qty, trail_pct, reason)
 
 
-def scale_out(symbol: str, qty: int, trail_pct: float, reason: str = ""):
+def auto_trail(symbol: str) -> float:
+    """Trailing width right now: 2x hourly ATR (config atr), narrowed by the Oath if needed."""
+    from dreadfox import game, signals
+    c = game.cfg()
+    px = price(symbol)
+    atr = signals.intraday_atr(rh, symbol, c.get("atr", {}))
+    cost = avg_cost(symbol) or 0.0
+    t = signals.trail_pct(atr, px, cost, c.get("atr", {}), c.get("iron_purse") if limits().get("iron_purse") else None)
+    journal("AUTO_TRAIL", symbol=symbol.upper(), price=px, cost=cost, **{k: v for k, v in t.items()})
+    if not t.get("trail_pct"):
+        raise GuardError(f"no trailing width for {symbol.upper()}: {t.get('reason')}")
+    return float(t["trail_pct"])
+
+
+def scale_out(symbol: str, qty: int, trail_pct, reason: str = ""):
     """Sell `qty` shares through a native trailing stop (ATR width chosen by the plan) and keep the
     rest protected: the fixed stop is cancelled, the trailing stop placed on qty, and the fixed stop
     re-placed at its old price on the remaining whole shares (shares can't sit in two sell orders)."""
     login()
     symbol = symbol.upper()
+    trail_pct = auto_trail(symbol) if str(trail_pct).lower() == "auto" else float(trail_pct)
     px = price(symbol)
     _guard(symbol, "sell", qty, px)
     _oath(symbol, px * (1 - trail_pct / 100), f"trailing stop {trail_pct}% (could fill)")
@@ -429,7 +444,8 @@ def main(argv):
         "cancel": lambda i, *r: print(cancel(i, " ".join(r))),
         "trail": lambda s_, q, p, *r: print(switch_to_trailing(s_, int(q), float(p), " ".join(r))),
         "exit": lambda s_, q, *r: print(exit_market(s_, int(q), " ".join(r))),
-        "scale-out": lambda s_, q, p, *r: print(scale_out(s_, int(q), float(p), " ".join(r))),
+        "scale-out": lambda s_, q, p, *r: print(scale_out(s_, int(q), p, " ".join(r))),
+        "auto-trail": lambda s_: print(auto_trail(s_)),
         "trailing": lambda s: print(json.dumps(open_trailing_orders(s), indent=2)),
         "order": lambda i: print(json.dumps(order_status(i), indent=2)),
     }

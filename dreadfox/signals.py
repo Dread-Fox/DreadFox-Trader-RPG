@@ -152,12 +152,21 @@ def atr_pct(bars: list, period: int = 14) -> float | None:
     return round(sum(trs) / len(trs) / last * 100, 3) if last > 0 else None
 
 
+def intraday_atr(rh, symbol: str, a: dict) -> float | None:
+    """ATR % from robin_stocks intraday bars (config atr.interval/span/bounds, default hourly / 1 week)."""
+    h = rh.get_stock_historicals(symbol, interval=a.get("interval", "hour"), span=a.get("span", "week"),
+                                 bounds=a.get("bounds", "regular")) or []
+    bars = [{"high": float(x["high_price"]), "low": float(x["low_price"]), "close": float(x["close_price"])}
+            for x in h if x and x.get("close_price") and not x.get("interpolated")]
+    return atr_pct(bars, a.get("period", 14))
+
+
 def trail_pct(atr: float | None, price: float, cost: float, a: dict, oath: dict | None = None) -> dict:
     """Trailing-stop width: mult x ATR, clamped. Under the Oath it is narrowed so the worst fill
     (price x (1 - trail)) stays at least min_lock_pct above cost; if even min_trail_pct can't
     fit, there is no room yet ("wait")."""
     if atr is None:
-        return {"trail_pct": None, "reason": "no ATR (need 15 daily bars)"}
+        return {"trail_pct": None, "reason": f"no ATR (need {a.get('period', 14) + 1} {a.get('interval', 'hour')} bars)"}
     want = min(max(atr * a.get("trail_mult", 2.0), a.get("min_trail_pct", 1.5)), a.get("max_trail_pct", 15.0))
     out = {"atr_pct": round(atr, 2), "atr_trail_pct": round(want, 2)}
     if oath and oath.get("enabled"):
@@ -168,8 +177,9 @@ def trail_pct(atr: float | None, price: float, cost: float, a: dict, oath: dict 
                     "reason": f"Oath: price {price} leaves {room:.2f}% above the cost floor {floor:.2f}; wait"}
         if room < want:
             return {**out, "trail_pct": round(room, 2), "oath_room_pct": round(room, 2),
-                    "reason": f"{want:.2f}% (2x ATR) narrowed to {room:.2f}% so the fill stays above cost"}
-    return {**out, "trail_pct": round(want, 2), "reason": f"{a.get('trail_mult', 2.0)}x ATR {atr:.2f}%"}
+                    "reason": f"{want:.2f}% ({a.get('trail_mult', 2.0)}x ATR) narrowed to {room:.2f}% so the fill stays above cost"}
+    return {**out, "trail_pct": round(want, 2),
+            "reason": f"{a.get('trail_mult', 2.0)}x {a.get('interval', 'hour')} ATR {atr:.2f}%"}
 
 
 def r_multiple(entry: float, stop: float, exit_: float) -> float:

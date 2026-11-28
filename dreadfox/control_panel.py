@@ -37,7 +37,9 @@ FIELDS = [
     ("Iron Purse", "iron_purse.min_raise_pct", "Raise the stop in steps of at least (% of cost)", "num", None),
     ("Iron Purse", "iron_purse.auto_ratchet", "Watcher raises stops by itself", "bool", None),
     ("Iron Purse", "atr.trail_mult", "Trailing stop width (x ATR)", "num", None),
-    ("Iron Purse", "atr.period", "ATR period (days)", "int", None),
+    ("Iron Purse", "atr.interval", "ATR bar size", "choice", ["5minute", "10minute", "hour", "day"]),
+    ("Iron Purse", "atr.span", "ATR history window", "choice", ["day", "week", "month"]),
+    ("Iron Purse", "atr.period", "ATR period (bars)", "int", None),
     ("Iron Purse", "atr.min_trail_pct", "Narrowest trailing stop (%)", "num", None),
     ("Iron Purse", "atr.max_trail_pct", "Widest trailing stop (%)", "num", None),
 

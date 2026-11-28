@@ -60,15 +60,16 @@ work anyway (e.g. reconciling a fill or recording news); never enter a trade out
    - **War Council** (`council` and each row of `holdings`): sector budgets follow 20-day strength.
      - **Selling is always partial-to-budget and by trailing stop.** `trim` sells only the shares that put the
        sector over its budget; `rotate_out` sells the position. Both rows carry `sell_qty` and `trail.trail_pct`
-       (2x ATR, narrowed by the Oath if needed). Hold the Attacker vs. Warden debate; if it stands:
-       `$PY -m rh_individual.broker scale-out <SYM> <sell_qty> <trail_pct> "War Council: <why>"`.
+       (2x hourly ATR, narrowed by the Oath if needed). Hold the Attacker vs. Warden debate; if it stands:
+       `$PY -m rh_individual.broker scale-out <SYM> <sell_qty> auto "War Council: <why>"`
+       (`auto` = 2x the **hourly** ATR measured at order time, narrowed by the Oath; the plan's `trail` is a preview).
        Never sell more than `sell_qty`, never use a market `exit` for these. When a trailing stop later fills
        (shares drop), `record-close` the raid if it was one. The freed budget goes to the strongest sector.
      - `hold_weak` / `hold_overweight` / `unknown`: note in the handoff only.
    - **Tide Harvest** (dividend capture, income ETFs only, with the income sectors' War Council budget):
      - `harvest_hold`: the ex-date is inside the buy window; keep the shares for the dividend.
      - `harvest_exit`: past the ex-date and price alone is above cost:
-       `$PY -m rh_individual.broker scale-out <SYM> <sell_qty> <trail_pct> "Tide Harvest: dividend captured"`.
+       `$PY -m rh_individual.broker scale-out <SYM> <sell_qty> auto "Tide Harvest: dividend captured"`.
      - `harvest_wait`: below cost (strict Oath) or fractional only: hold, note it.
      - Income ETFs show as `avoid` in entries outside their window: never buy them then.
      - You may **tilt** a sector when news or memory justifies it (within the allowed range):
