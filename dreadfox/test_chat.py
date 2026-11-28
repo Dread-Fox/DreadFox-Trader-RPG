@@ -56,3 +56,17 @@ def test_standing_orders(sandbox):
     assert [x["order"] for x in settings.standing()] == ["don't sell SPCX this week"]
     settings.standing_remove(o["id"])
     assert settings.standing() == []
+
+
+def test_run_notes_dont_count_as_replies(tmp_path, monkeypatch):
+    from dreadfox import chat
+    monkeypatch.setattr(chat, "CHAT", tmp_path)
+    monkeypatch.setattr(chat, "HISTORY", tmp_path / "history.jsonl")
+    assert not chat.awaiting_reply()
+    chat.append("user", "sell 5 MU?")
+    assert chat.awaiting_reply()
+    chat.append("fox", "premarket: MU gapped up 4%", note=True)      # a run's note in between
+    chat.append("system", "something")
+    assert chat.awaiting_reply()                                     # still owes the user an answer
+    chat.append("fox", "Done: 5 MU on a 2.4% trailing stop.")
+    assert not chat.awaiting_reply()

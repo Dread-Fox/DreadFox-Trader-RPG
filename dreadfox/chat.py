@@ -6,6 +6,7 @@ the widget polls.
 
   python -m dreadfox.chat send "message"     (what the widget does)
   python -m dreadfox.chat history
+  python -m dreadfox.chat tell "message"     (a run leaves the user a note; it never waits for an answer)
 """
 import json
 import subprocess
@@ -27,9 +28,10 @@ def _now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def append(role: str, text: str) -> dict:
+def append(role: str, text: str, note: bool = False) -> dict:
+    """note=True: a message from a scheduled/event run (not a reply), so it doesn't answer the user."""
     CHAT.mkdir(parents=True, exist_ok=True)
-    rec = {"ts": _now(), "role": role, "text": text}
+    rec = {"ts": _now(), "role": role, "text": text, **({"note": True} if note else {})}
     with HISTORY.open("a") as f:
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
     return rec
@@ -40,6 +42,15 @@ def history(n: int | None = None) -> list:
         return []
     rows = [json.loads(l) for l in HISTORY.read_text().splitlines() if l.strip()]
     return rows[-n:] if n else rows
+
+
+def awaiting_reply() -> bool:
+    """True when the user's latest message has no Fox reply yet (run notes don't count as replies)."""
+    for h in reversed(history()):
+        if h.get("note") or h["role"] == "system":
+            continue
+        return h["role"] == "user"
+    return False
 
 
 def busy() -> bool:
@@ -86,6 +97,9 @@ def send(text: str) -> dict:
 def main(argv):
     if argv[:1] == ["send"] and len(argv) > 1:
         send(" ".join(argv[1:]))
+        return 0
+    if argv[:1] == ["tell"] and len(argv) > 1:      # a run leaves the user a message; never waits for a reply
+        append("fox", " ".join(argv[1:]), note=True)
         return 0
     if argv[:1] == ["history"]:
         for h in history():

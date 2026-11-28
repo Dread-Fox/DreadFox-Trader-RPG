@@ -30,11 +30,13 @@ if [ -e rh_individual/KILL ] || [ -e dreadfox/KILL ]; then
   $PY -m dreadfox.widget set-state idle "Kill switch present; no run." ; exit 0
 fi
 R="mcp__claude_ai_Robinhood"
-claude -p "$PROMPT" \
+# hard time limit: a hung run must never block later triggers or sessions (watcher waits for it; run.lock)
+timeout --kill-after=60 40m claude -p "$PROMPT" \
   --allowedTools \
     "Bash(.venv/bin/python -m dreadfox.raid:*)" \
     "Bash(.venv/bin/python -m dreadfox.memory:*)" \
     "Bash(.venv/bin/python -m dreadfox.widget set-state:*)" \
+    "Bash(.venv/bin/python -m dreadfox.chat tell:*)" "Bash(.venv/bin/python -m dreadfox.settings standing)" \
     "Bash(.venv/bin/python -m dreadfox.game status)" \
     "Bash(.venv/bin/python -m rh_individual.broker:*)" \
     "Read" "Edit(dreadfox/state/snapshot.json)" \
@@ -47,5 +49,6 @@ claude -p "$PROMPT" \
   >> "$LOG" 2>&1
 STATUS=$?
 echo "--- exit $STATUS at $(date)" >> "$LOG"
+[ $STATUS -eq 124 ] && $PY -m dreadfox.chat tell "My $SESSION run hit the 40-minute limit and was stopped; the next trigger or session runs as normal."
 [ $STATUS -ne 0 ] && $PY -m dreadfox.widget set-state idle "Raid run failed (exit $STATUS); see $LOG"
 exit $STATUS

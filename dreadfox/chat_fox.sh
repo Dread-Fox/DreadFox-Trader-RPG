@@ -9,15 +9,14 @@ echo $$ > dreadfox/state/chat/busy
 trap 'rm -f dreadfox/state/chat/busy' EXIT
 R="mcp__claude_ai_Robinhood"
 for _ in 1 2 3; do        # answer queued messages (up to 3 in a row)
-  LAST=$($PY -c 'from dreadfox import chat; h=chat.history(1); print(h[0]["role"] if h else "")')
-  [ "$LAST" = "user" ] || break
+  $PY -c 'import sys; from dreadfox import chat; sys.exit(0 if chat.awaiting_reply() else 1)' || break
   PROMPT="$($PY -c 'import json; l=json.load(open("local.json")); print(open("dreadfox/FOX_CHAT.md").read().replace("{TRADING_ACCOUNT}", l["trading_account"]))')
 
 $($PY -m dreadfox.chat prompt)
 
 - local time: $(date '+%F %H:%M %Z')"
   echo "=== $(date '+%F %T') chat ===" >> "$LOG"
-  REPLY=$(claude -p "$PROMPT" --output-format text \
+  REPLY=$(timeout --kill-after=30 10m claude -p "$PROMPT" --output-format text \
     --allowedTools \
       "Bash(.venv/bin/python -m dreadfox.raid plan:*)" "Bash(.venv/bin/python -m dreadfox.raid council)" \
       "Bash(.venv/bin/python -m dreadfox.raid open-raids)" "Bash(.venv/bin/python -m dreadfox.raid record-open:*)" \

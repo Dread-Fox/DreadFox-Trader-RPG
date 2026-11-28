@@ -339,7 +339,7 @@ class Widget:
                     log.insert("end", "You: ", "who_user")
                     log.insert("end", h["text"] + "\n", "user")
                 elif h["role"] == "fox":
-                    log.insert("end", "Fox: ", "who_fox")
+                    log.insert("end", "📜 Fox (from his run): " if h.get("note") else "Fox: ", "who_fox")
                     log.insert("end", h["text"] + "\n", "fox")
                 else:
                     log.insert("end", "· " + h["text"] + "\n", "system")
