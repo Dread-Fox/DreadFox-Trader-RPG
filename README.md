@@ -1,41 +1,42 @@
 # DreadFox Trader RPG
 
-An autonomous trading avatar, the **Dread Fox**, run by Claude Code, with a 90s-RPG game layer:
-HP and mana bars, levels, XP, an equipment inventory, and a desktop widget.
+An autonomous trading avatar, the **Dread Fox**, run by Claude Code, with a 90s-RPG game layer: HP and mana bars,
+XP and levels, an equipment inventory, elements per sector, and the Warden, a stern old owl who argues against
+his raids. A desktop app shows it all and lets you talk to him.
 
-> ⚠️ Live trading software. It can place real orders on a brokerage account. Use at your own risk.
+> ⚠️ **Live trading software.** It places real orders on a real brokerage account, including on margin.
+> Use at your own risk; nothing here is financial advice.
 
-## Layout
-| Path | What |
-|---|---|
-| `dreadfox/game.py` | Journal → character sheet: HP (account value vs. peak), mana (buying power vs. peak), XP, levels, health, limits |
-| `dreadfox/signals.py` | Strategy math: dip + bounce entry, −3% stop from average cost, +6% goal → trailing stop, time stop |
-| `dreadfox/raid.py` | Ingest connector data → deterministic plan → record actions |
-| `dreadfox/memory.py` | Time-aware, self-revising memory (episodes, news, patterns, lessons, doctrine) with forgetting and a per-run budget |
-| `dreadfox/watcher.py` | Cheap polling that wakes the Fox on price, P&L, stop, goal, fill and news triggers |
-| `dreadfox/schedule_today.py` | Plans each day's sessions from the real market calendar (holidays, half days) |
-| `dreadfox/run_fox.sh` + `FOX_RUN.md` | One headless Claude Code run with a narrow tool allowlist |
-| `dreadfox/widget.py`, `control_panel.py` | Desktop widget, control panel (all settings), inventory screen |
-| `dreadfox/assets/` | Character sheet, sprites, animations (`make_sprites.py` rebuilds them) |
-| `rh_individual/broker.py` | Guarded order placement via robin_stocks (kill switch, allowlist, size caps, sell scope) |
-| `deploy/systemd/` | User units: watcher, morning scheduler, per-session runner |
+**→ Full manual, including what every setting does: [MANUAL.md](MANUAL.md)**
+· Every setting with its current value: [docs/SETTINGS_INDEX.md](docs/SETTINGS_INDEX.md)
 
-Market data for decisions comes from the Robinhood MCP connector (in Claude Code); robin_stocks is used for
-orders and for cheap polling.
+## Highlights
+- **Desktop app** (`python -m dreadfox.app`): Overview, Chat, Scanner, Battlefield (live Level 2 as bulls vs
+  bears), Inventory, Control — one resizable window.
+- **Sector scanner** over a 63-ticker universe: dip + bounce, breakouts, trend pullbacks, support reversals,
+  relative strength vs the S&P 500; the **War Council** funds sectors by strength.
+- **Oath of the Iron Purse**: never sells below cost; trend-scaled ATR stops (**Hunter's Patience**) that let
+  winners run; partial exits by ATR trailing stops.
+- **Tide Harvest** (dividend capture), **Quick Strikes** (VWAP scalps measured for predictability),
+  **Twilight Exit** for leveraged ETFs.
+- **Wards**: Brink Ward margin-call guard, daily loss limit, exposure ceiling, kill switch; every order passes
+  the broker guards.
+- **Chat**: questions, orders, setting proposals with Apply/Reject, standing orders; phone alerts via ntfy.
 
-## Setup
+## Quick start
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-cp local.example.json local.json && chmod 600 local.json   # account numbers, ntfy topics (never committed)
-# Robinhood login for robin_stocks: ~/.config/rh_individual/credentials.env (chmod 600), then:
+cp local.example.json local.json && chmod 600 local.json      # account numbers, ntfy topics (never committed)
+# ~/.config/rh_individual/credentials.env (chmod 600): RH_USERNAME, RH_PASSWORD[, RH_TOTP_SECRET]
 .venv/bin/python -m rh_individual.broker login
 cp deploy/systemd/* ~/.config/systemd/user/ && systemctl --user daemon-reload
 systemctl --user enable --now dreadfox-watcher.service dreadfox-scheduler.timer
-.venv/bin/python -m dreadfox.widget
+.venv/bin/python -m dreadfox.app
 ```
+Details, every page of the app, and the settings reference are in the [manual](MANUAL.md).
 
 ## Not in the repo (by design)
-`local.json`, credentials, the trade journal, memory database, runtime state, logs and screenshots stay on the machine.
+`local.json`, credentials, the trade journal, memory database, runtime state and logs stay on the machine.
 
 ## Tests
 ```bash

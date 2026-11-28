@@ -162,8 +162,15 @@ TABS = ["Controls", "Strategy", "Iron Purse", "Patience", "Warden", "Risk", "Ski
         "Triggers", "Alerts", "All settings"]
 
 # settings that exist in config.json but that no code acts on yet (shown with a warning in the panel)
-NOT_ENFORCED = ("daily_loss_limit.scope", "daily_loss_limit.on_hit", "leveraged_exit.price_band", "orderbook", "rotation", "gadgets",
-                "day_trading", "warden.xp_", "display.refresh", "web_game", "loss_review")
+NOT_ENFORCED = ("daily_loss_limit.scope", "daily_loss_limit.on_hit", "leveraged_exit.price_band", "leveraged_exit.applies_to",
+                "orderbook.use_for_exits", "orderbook.use_for_entries", "orderbook.window_pct",
+                "orderbook.seller_heavy_entry", "rotation", "gadgets", "day_trading", "display", "web_game",
+                "loss_review", "skills", "skills_control", "dividends", "starting_grounds", "exposure.mode",
+                "sessions.premarket.time_mt", "sessions.open.time_mt", "sessions.preclose.time_mt", "sessions.close.time_mt",
+                "notifications.reply_method", "notifications.ntfy_reply_topic", "notifications.pushover_user",
+                "notifications.telegram_chat", "sizing.margin_borrow_limit", "brink_ward.overrides_patience",
+                "sector_weights.mode", "scale_out", "dividend_capture.budget", "dividend_capture.sell_rule",
+                "scalping.tuned_by", "scalping.bounds")
 
 
 def not_enforced(path: str) -> bool:
@@ -350,7 +357,7 @@ class ControlPanel:
 
     # ---------- skills ----------
     def _skills(self, fr):
-        tk.Label(fr, text="Skills the Fox may use (the Fox can propose changes in chat; you Apply)",
+        tk.Label(fr, text="Skill labels (not enforced yet: use each feature's own switch, e.g. Risk → Quick Strikes)",
                  bg=BG, fg=GOLD, font=self.F(10, "bold")).pack(anchor="w", padx=10, pady=(10, 2))
         for key, sk in self.cfg.get("skills", {}).items():
             self._field(fr, f"skills.{key}.active", f"{sk.get('label', key)}: {sk.get('desc', '')[:60]}", "bool", None)
