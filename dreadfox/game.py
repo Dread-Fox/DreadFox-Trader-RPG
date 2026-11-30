@@ -214,8 +214,17 @@ def slot_capacity(slot: str, level: int, c: dict):
     return caps[min(level, len(caps)) - 1]
 
 
-def slot_usage(held_symbols: list, level: int, c: dict) -> dict:
-    """{slot: {label, cap, used, items, full, encumbered}} for the Fox's current holdings."""
+def exposure_ceiling(acct: dict | None, c: dict) -> float:
+    """Dollars the account may have invested: equity x exposure.max_total_invested_pct."""
+    if not acct:
+        return 0.0
+    eq = float(acct.get("cash", 0)) + sum(float(p["qty"]) * float(p["price"]) for p in acct.get("positions", []))
+    return max(0.0, eq) * float(c.get("exposure", {}).get("max_total_invested_pct", 100.0)) / 100
+
+
+def slot_usage(held_symbols: list, level: int, c: dict, acct: dict | None = None) -> dict:
+    """{slot: {label, cap, used, items, full, encumbered, weights...}} for the Fox's current holdings.
+    With the account: each holding's value (weight) against the slot's weight limits (% of the exposure ceiling)."""
     out = {}
     for slot, meta in c.get("slots", {}).items():
         if slot.startswith("_"):
@@ -228,9 +237,21 @@ def slot_usage(held_symbols: list, level: int, c: dict) -> dict:
         b = out.setdefault(info["slot"], {"label": info["slot"], "role": "", "cap": None, "used": 0, "items": []})
         b["used"] += 1
         b["items"].append(sym)
-    for b in out.values():
+    ceiling = exposure_ceiling(acct, c)
+    values = {p["symbol"]: float(p["qty"]) * float(p["price"]) for p in (acct or {}).get("positions", [])}
+    for slot, b in out.items():
         b["full"] = b["cap"] is not None and b["used"] >= b["cap"]
         b["encumbered"] = b["cap"] is not None and b["used"] > b["cap"]
+        meta = c.get("slots", {}).get(slot, {})
+        if ceiling and (meta.get("max_item_pct_of_ceiling") or meta.get("max_total_pct_of_ceiling")):
+            item_cap = ceiling * float(meta.get("max_item_pct_of_ceiling", 100)) / 100
+            total_cap = ceiling * float(meta.get("max_total_pct_of_ceiling", 100)) / 100
+            weight = sum(values.get(x, 0.0) for x in b["items"])
+            b.update(ceiling=round(ceiling, 2), item_cap=round(item_cap, 2), total_cap=round(total_cap, 2),
+                     weight=round(weight, 2), values={x: round(values.get(x, 0.0), 2) for x in b["items"]},
+                     heavy=sorted(x for x in b["items"] if values.get(x, 0.0) > item_cap),
+                     overweight=weight > total_cap)
+            b["encumbered"] = b["encumbered"] or b["overweight"] or bool(b["heavy"])
     return out
 
 
@@ -240,7 +261,7 @@ def limits_for(sheet: dict, c: dict) -> dict:
     tickers = sorted(t for t, a in c.get("assets", {}).items() if a.get("enabled", True))
     acct = sheet.get("account") or {}
     held = [p["symbol"] for p in acct.get("positions", [])]
-    slots = slot_usage(held, sheet["level"], c)
+    slots = slot_usage(held, sheet["level"], c, acct)
     ip = c.get("iron_purse", {})
     return {
         "mode": c["mode"],
@@ -249,7 +270,9 @@ def limits_for(sheet: dict, c: dict) -> dict:
         "max_dollars_per_order": round(sheet["hp"] * s["position_pct_of_hp"] / 100 * mult, 2),
         "max_total_invested_pct": c.get("exposure", {}).get("max_total_invested_pct", 100.0),
         "asset_slots": {t: asset_info(t, c)["slot"] for t in set(tickers) | set(held)},
-        "slots": {k: {x: v[x] for x in ("cap", "used", "full", "encumbered", "items")} for k, v in slots.items()},
+        "slots": {k: {x: v[x] for x in ("cap", "used", "full", "encumbered", "items", "item_cap", "total_cap",
+                                         "weight", "values", "heavy", "overweight") if x in v}
+                  for k, v in slots.items()},
         "encumbered": sorted(k for k, v in slots.items() if v["encumbered"]),
         "iron_purse": bool(ip.get("enabled", False)),
     }

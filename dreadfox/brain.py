@@ -30,9 +30,12 @@ CLAUDE_MODELS = ["default", "fable", "opus", "sonnet", "haiku",
                  "claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
 EFFORTS = ["default", "low", "medium", "high", "xhigh", "max"]
 DEFAULT = {
-    "run": {"provider": "claude", "model": "default", "effort": "default", "fallback_model": ""},
-    "chat": {"provider": "claude", "model": "default", "effort": "default", "fallback_model": ""},
-    "warden": {"provider": "claude", "model": "haiku", "effort": "low", "fallback_model": ""},
+    "run": {"provider": "claude", "model": "default", "effort": "default", "fallback_model": "",
+            "backup_provider": "", "backup_model": ""},
+    "chat": {"provider": "claude", "model": "default", "effort": "default", "fallback_model": "",
+             "backup_provider": "", "backup_model": ""},
+    "warden": {"provider": "claude", "model": "haiku", "effort": "low", "fallback_model": "",
+               "backup_provider": "", "backup_model": ""},
     "local": {"lmstudio_url": "http://localhost:1234", "ollama_url": "http://localhost:11434",
               "allow_trading_runs": False},
 }
@@ -48,11 +51,107 @@ def local_url(provider: str, b: dict | None = None) -> str:
     return b["local"].get(f"{provider}_url", DEFAULT["local"][f"{provider}_url"]).rstrip("/")
 
 
+# ---------------- local backup while Claude is unavailable ----------------
+STATUS_F = game.STATE / "brain_status.json"
+PROBE_EVERY_S = 600
+DOWN_SIGNS = ("hit your", "usage limit", "spend limit", "rate limit", "rate_limit", "overloaded", "credit balance",
+              "out of usage", "please run /login", "not logged in", "invalid api key", "authentication_error",
+              "oauth token", "api error: 5", "could not resolve host", "connection error", "econnrefused",
+              "service unavailable", "529")
+
+
+def backup_for(role: str, b: dict | None = None) -> dict | None:
+    """A role's local backup ({provider, model}) or None when it has none."""
+    c = (b or cfg())[role]
+    prov, model = (c.get("backup_provider") or "").strip(), (c.get("backup_model") or "").strip()
+    return {"provider": prov, "model": model} if prov in ("lmstudio", "ollama") and model else None
+
+
+def claude_status() -> dict:
+    try:
+        return json.loads(STATUS_F.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _note_chat(text: str):
+    try:
+        from dreadfox import chat
+        chat.append("system", text, note=True)
+    except Exception:
+        pass
+
+
+def mark_claude_down(reason: str):
+    st = claude_status()
+    if not st.get("down"):
+        _note_chat(f"🧠 Claude is unavailable ({reason[:160]}). The Fox and the owl use their local backup models "
+                   "until Claude answers again (checked every 10 minutes).")
+    import time
+    STATUS_F.write_text(json.dumps({"down": True, "since": st.get("since") if st.get("down") else game_now(),
+                                    "reason": reason[:300], "last_probe": time.time()}))
+
+
+def game_now() -> str:
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def looks_like_claude_down(text: str) -> bool:
+    t = (text or "").lower()
+    return any(x in t for x in DOWN_SIGNS)
+
+
+def claude_down(probe: bool = True) -> bool:
+    """Is Claude marked unavailable? Every PROBE_EVERY_S a tiny prompt checks whether it is back."""
+    import time
+    st = claude_status()
+    if not st.get("down"):
+        return False
+    if probe and time.time() - st.get("last_probe", 0) > PROBE_EVERY_S:
+        st["last_probe"] = time.time()
+        STATUS_F.write_text(json.dumps(st))
+        ok, out = _probe_claude()
+        if ok:
+            STATUS_F.write_text(json.dumps({"down": False, "back_since": game_now()}))
+            _note_chat("🧠 Claude is reachable again: the Fox and the owl are back on their Claude models.")
+            return False
+    return True
+
+
+def _probe_claude(timeout=90) -> tuple[bool, str]:
+    cmd = ["claude", "-p", "Reply with exactly: OK", "--output-format", "text", "--tools", "", "--strict-mcp-config",
+           "--model", "haiku", *ISOLATION_ARGS]
+    try:
+        p = subprocess.run(cmd, env=child_env({}), capture_output=True, text=True, timeout=timeout,
+                           cwd=game.STATE.parent.parent, stdin=subprocess.DEVNULL)
+    except Exception as e:
+        return False, str(e)
+    out = (p.stdout or "") + (p.stderr or "")
+    return p.returncode == 0 and bool(p.stdout.strip()) and not looks_like_claude_down(p.stdout), out[:200]
+
+
+def claude_failed(role: str, text: str) -> bool:
+    """After a failed session: was it Claude being unavailable, and does this role have a backup? Then mark Claude
+    down (the next resolve() uses the backup) and return True (the caller retries once)."""
+    if not looks_like_claude_down(text) or not backup_for(role):
+        return False
+    c, _ = choice(role)
+    if c["provider"] != "claude":
+        return False                                   # it already ran on a local model
+    mark_claude_down(next((ln.strip() for ln in text.splitlines() if looks_like_claude_down(ln)), text.strip())[:200])
+    return True
+
+
 def choice(role: str, b: dict | None = None) -> tuple[dict, str]:
     """The effective settings for a role, and a note when they were overridden for safety."""
     b = b or cfg()
     c = dict(b[role])
     note = ""
+    bk = backup_for(role, b)
+    if c["provider"] == "claude" and bk and claude_down():            # Claude unavailable: the local backup
+        return ({**c, "provider": bk["provider"], "model": bk["model"], "effort": "default", "fallback_model": ""},
+                "Claude unavailable: local backup")
     if c["provider"] not in PROVIDERS:
         note, c = f"unknown provider {c['provider']!r}; using Claude", {**c, "provider": "claude", "model": "default"}
     if role == "run" and c["provider"] != "claude" and not b["local"].get("allow_trading_runs"):
@@ -196,7 +295,7 @@ def child_env(extra: dict | None = None) -> dict:
     return {**env, **ISOLATION_ENV, **(extra or {})}
 
 
-def ask(role: str, prompt: str, b: dict | None = None, timeout=600) -> str:
+def ask(role: str, prompt: str, b: dict | None = None, timeout=600, _retry: bool = False) -> str:
     """One answer from a role's brain with NO tools and NO MCP servers (pets think, they never act).
     Raises RuntimeError on failure."""
     env, args, _ = resolve(role, b)
@@ -209,6 +308,9 @@ def ask(role: str, prompt: str, b: dict | None = None, timeout=600) -> str:
         raise RuntimeError("the claude command was not found")
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"no answer within {timeout}s")
+    if (p.returncode != 0 or not p.stdout.strip() or looks_like_claude_down(p.stdout[:300])) \
+            and claude_failed(role, (p.stdout or "") + (p.stderr or "")) and not _retry:
+        return ask(role, prompt, b, timeout, _retry=True)            # once, on the local backup
     if p.returncode != 0 or not p.stdout.strip():
         raise RuntimeError(f"exit {p.returncode}: {(p.stderr or p.stdout).strip()[:300]}")
     return p.stdout.strip()
@@ -253,6 +355,19 @@ def main(argv):
         return 0 if ok else 1
     elif argv and argv[0] == "local-note":
         print(local_note())
+    elif len(argv) >= 2 and argv[0] == "claude-failed" and argv[1] in ALL_ROLES:
+        text = ""                                     # files to read (a run's report, the tail of its log) or stdin
+        for f in argv[2:] or ["-"]:
+            try:
+                text += sys.stdin.read() if f == "-" else open(f, errors="replace").read()[-4000:]
+            except OSError:
+                pass
+        ok = claude_failed(argv[1], text)
+        print("claude unavailable: retrying on the local backup" if ok else "not a Claude outage (or no backup)")
+        return 0 if ok else 1
+    elif argv and argv[0] == "status":
+        st = claude_status()
+        print(json.dumps(st) if st else '{"down": false}')
     else:
         print(__doc__)
         return 2

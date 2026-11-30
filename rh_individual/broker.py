@@ -328,6 +328,14 @@ def _guard(symbol: str, side: str, qty: float, ref_price: float) -> dict:
             raise GuardError(f"order ${notional:.2f} exceeds cap ${lim['max_dollars_per_order']}")
         slot = (lim.get("asset_slots") or {}).get(symbol)
         sl = (lim.get("slots") or {}).get(slot or "", {})
+        if sl.get("item_cap") is not None:             # weight: one holding / the whole slot vs the ceiling
+            cur = float((sl.get("values") or {}).get(symbol, 0.0))
+            if cur + notional > sl["item_cap"]:
+                raise GuardError(f"overweight: {symbol} would weigh ${cur + notional:,.0f}, over its limit "
+                                 f"${sl['item_cap']:,.0f} (one {slot} may be at most its share of the exposure ceiling)")
+            if float(sl.get("weight", 0)) + notional > sl["total_cap"]:
+                raise GuardError(f"overweight: {slot}s would weigh ${float(sl['weight']) + notional:,.0f}, over their "
+                                 f"limit ${sl['total_cap']:,.0f}; trim before adding")
         if symbol not in positions() and sl.get("full"):
             raise GuardError(f"encumbered: {slot} slots {sl.get('used')}/{sl.get('cap')} are full "
                              f"({', '.join(sl.get('items', []))}); free one before equipping {symbol}")

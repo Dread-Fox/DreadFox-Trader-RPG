@@ -184,7 +184,12 @@ walked toward the bid/ask, every guard and the Oath apply) when the trail fires:
      - **Selling is always partial-to-budget and by trailing stop.** `trim` sells only the shares that put the
        sector over its budget; `rotate_part` sells only what is needed (enough to fund the stronger sectors' open room or to bring the
        margin cushion back to 10%, at most half the position per rotation, one rotation per ticker every 5 trading
-       days): the rest stays as a core. Never sell a whole position just because its sector weakened. Both rows carry `sell_qty` and `trail.trail_pct`
+       days): the rest stays as a core. Never sell a whole position just because its sector weakened.
+     - **Weight (the user's rule):** a slot can limit how heavy one holding may be and how heavy the whole slot
+       may be, as a share of the exposure ceiling (Weapons: one stock at most 35%, all Weapons together at most
+       the ceiling). `trim_weight` rows sell only the overweight part (`sell_qty`) by trailing stop, only in profit
+       (the Oath): do them like a trim. A buy that would make a holding or its slot overweight is refused by the
+       broker ("overweight"); `hold_overweight` means the Oath does not allow trimming yet. Both rows carry `sell_qty` and `trail.trail_pct`
        (2x hourly ATR, narrowed by the Oath if needed). Weigh it (the Warden's notes may help); if you go ahead:
        `.venv/bin/python -m rh_individual.broker scale-out <SYM> <sell_qty> auto "War Council: <why>"`
        (`auto` = 2x the **hourly** ATR measured at order time, narrowed by the Oath; the plan's `trail` is a preview).

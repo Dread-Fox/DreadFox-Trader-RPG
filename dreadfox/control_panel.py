@@ -416,6 +416,13 @@ class ControlPanel:
              "Aliases (fable, opus, sonnet, haiku) always mean the newest of that family; 'default' = Claude "
              "Code's own choice. Smaller models and lower effort use fewer tokens. Takes effect from the next "
              "run or chat reply after Save; the logs show which brain answered.")
+        st = brain.claude_status()
+        note(("⚠ Claude is marked UNAVAILABLE since " + str(st.get("since", ""))[:16] + " (" + st.get("reason", "")[:90]
+              + "): jobs with a local backup use it; it is re-checked every 10 minutes when a job starts.")
+             if st.get("down") else
+             "Claude is available. If a job fails because Claude is unavailable (usage limit, outage), it is retried "
+             "at once on that job's local backup below, and later jobs use the backup until Claude answers again "
+             "(re-checked every 10 minutes); each switch is posted in the chat.", WARN if st.get("down") else MUTED)
         lv = {}
         for role, title in brain.ALL_ROLES.items():
             c = b[role]
@@ -463,6 +470,37 @@ class ControlPanel:
             row = self._row(fr, "Fallback model when busy (Claude only, optional)", False)
             ttk.Combobox(row, textvariable=var(f"brain.{role}.fallback_model", c["fallback_model"]),
                          values=[""] + brain.CLAUDE_MODELS[1:], width=34, font=self.F(10)).pack(side="left")
+            bprov = var(f"brain.{role}.backup_provider", c.get("backup_provider", ""))
+            row = self._row(fr, "Local backup when Claude is unavailable (usage limit, outage)", False)
+            ttk.Combobox(row, textvariable=bprov, values=["", "lmstudio", "ollama"], state="readonly", width=12,
+                         font=self.F(10)).pack(side="left")
+            bmodel = var(f"brain.{role}.backup_model", c.get("backup_model", ""))
+            row = self._row(fr, "Backup model", False)
+            bmc = ttk.Combobox(row, textvariable=bmodel, values=[c.get("backup_model", "")], width=34, font=self.F(10))
+            bmc.pack(side="left")
+            bmsg = tk.Label(row, text="", bg=BG, fg=MUTED, font=self.F(9))
+
+            def bload(bprov=bprov, bmc=bmc, bmsg=bmsg):
+                p_ = bprov.get()
+                if not p_:
+                    bmsg.config(text="no backup: if Claude is unavailable this job waits", fg=MUTED)
+                    return
+                bmsg.config(text="asking the server…", fg=MUTED)
+                url = self.vars[f"brain.local.{p_}_url"][0].get()
+
+                def work():
+                    try:
+                        ms = brain.list_models(p_, url=url)
+                        r = (ms, f"{len(ms)} model(s) on {p_}", MUTED)
+                    except Exception:
+                        r = (None, brain.not_reachable_hint(p_, url), WARN)
+                    self.top.after(0, lambda: (bmc.config(values=r[0]) if r[0] is not None else None,
+                                               bmsg.config(text=r[1], fg=r[2])))
+                threading.Thread(target=work, daemon=True).start()
+            tk.Button(row, text="↻ Load models", command=bload, bg=PANEL, fg=TEXT, font=self.F(9)).pack(side="left", padx=6)
+            bmsg.pack(side="left")
+            if c.get("backup_provider"):
+                bload()
             row = self._row(fr, "", False)
             res = tk.Label(row, text="", bg=BG, fg=MUTED, font=self.F(9), anchor="w", justify="left",
                            wraplength=tkfont.Font(font=self.F(9)).measure("0") * 60)
@@ -1040,7 +1078,14 @@ class Inventory:
                     lines.append((f"   ⚙ {gov[p['symbol']]}", TEXT, (govk.get(p["symbol"], "classic"), p["symbol"])))
             y = max(top0 + row * rowh, bottom[col] + gap) if row < 3 else bottom[col] + gap
             enc = cap is not None and len(items) > cap
-            bottom[col] = y + self._box(xs[col], y, BW, f"{meta['label']} {len(items)}/{cap}"
+            sw = out["limits"].get("slots", {}).get(slot, {})
+            wt = ""
+            if sw.get("item_cap") is not None and items:          # weight vs the slot's limits
+                wt = f"  ·  weight ${sw['weight']:,.0f}/{sw['total_cap']:,.0f}" + ("  ⚠ OVERWEIGHT" if sw.get("overweight") else "")
+                lines.append((f"   one {meta['label'][:-1].lower() if meta['label'].endswith('s') else meta['label'].lower()} "
+                              f"at most ${sw['item_cap']:,.0f}" + (f"; over it: {', '.join(sw['heavy'])}" if sw.get("heavy") else ""),
+                              BAR["red"] if sw.get("heavy") or sw.get("overweight") else MUTED))
+            bottom[col] = y + self._box(xs[col], y, BW, f"{meta['label']} {len(items)}/{cap}" + wt
                       + ("  ⚠ ENCUMBERED" if enc else "  (full)" if cap is not None and len(items) == cap and cap else "")
                       + ("  🔒" if locked else ""),
                       lines, locked, meta.get("role", ""))

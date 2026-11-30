@@ -105,11 +105,34 @@ def test_all_sectors_falling_means_no_weight():
 # ---------- slots / encumbrance ----------
 
 def test_slot_usage_and_encumbrance():
-    u = game.slot_usage(["MU", "SPCX", "NVDA", "GD"], 1, C)          # 4 blades, 3 weapon slots at L1
-    assert u["weapon"]["used"] == 4 and u["weapon"]["cap"] == 3
+    u = game.slot_usage(["MU", "SPCX", "NVDA", "GD"], 1, C)          # 4 blades, 8 weapon slots at L1
+    assert u["weapon"]["used"] == 4 and u["weapon"]["cap"] == 8
+    assert not u["weapon"]["encumbered"] and not u["weapon"]["full"]
+    nine = ["MU", "SPCX", "NVDA", "GD", "LHX", "NOC", "KTOS", "AVAV", "CCJ"]
+    u = game.slot_usage(nine, 1, C)
     assert u["weapon"]["encumbered"] and u["weapon"]["full"]
     u = game.slot_usage(["SCHD", "JEPI", "DIVO"], 1, C)
     assert u["armor"]["full"] and not u["armor"]["encumbered"]
+
+
+def test_weight_limits_make_a_slot_overweight():
+    acct = {"cash": -6000.0, "positions": [{"symbol": "MU", "qty": 7, "price": 676.0, "avg_cost": 641.4},
+                                           {"symbol": "NVDA", "qty": 27, "price": 151.0, "avg_cost": 150.3},
+                                           {"symbol": "SPCX", "qty": 13, "price": 133.7, "avg_cost": 132.6}]}
+    u = game.slot_usage(["MU", "NVDA", "SPCX"], 1, C, acct)["weapon"]
+    eq = -6000 + 7 * 676 + 27 * 151 + 13 * 133.7
+    assert abs(u["item_cap"] - eq * 2.5 * 0.35) < 0.02 and abs(u["total_cap"] - eq * 2.5) < 0.02
+    assert u["heavy"] == ["MU", "NVDA"] and u["encumbered"]
+
+
+def test_weight_trims_take_only_the_excess():
+    from dreadfox.raid import weight_trims
+    t = weight_trims({"weapon": {"item_cap": 3291, "total_cap": 9403, "weight": 10682,
+                                 "values": {"MU": 4750, "NVDA": 4077, "SPCX": 1740, "WPM": 133}}})
+    assert t == {"MU": 1459, "NVDA": 786}                              # item limits already fix the total
+    t = weight_trims({"weapon": {"item_cap": 5000, "total_cap": 8000, "weight": 10000,
+                                 "values": {"A": 4000, "B": 3500, "C": 2500}}})
+    assert t == {"A": 2000}                                           # the heaviest first
 
 
 def test_asset_info_elements():

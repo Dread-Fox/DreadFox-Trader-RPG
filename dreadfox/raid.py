@@ -329,7 +329,7 @@ def plan(session: str = "preclose") -> dict:
                 row["action"] = "watch"
                 row["blocked_by"] = f"entries only in the preclose/event sessions (this is '{session}')"
             entries.append(row)
-    holdings = holdings_review(c, acct, budgets, atrs, divcal, health)
+    holdings = holdings_review(c, acct, budgets, atrs, divcal, health, lim)
     gadget_view = {"deployed": [], "open_trades": []}
     try:                                         # shares bought by gadgets are the gadget watcher's, not the Fox's
         from dreadfox import gadget_exec, gadgets as gd
@@ -474,8 +474,29 @@ def _since_days(sym: str, event: str) -> int | None:
     return (date.today() - date.fromisoformat(last)).days if last else None
 
 
+def weight_trims(slots: dict) -> dict:
+    """Pure: {SYM: dollars to sell} so every holding is under its slot's item limit and the slot under its total
+    limit (the total excess is taken from the heaviest holdings first). slots: limits["slots"]."""
+    out = {}
+    for b in (slots or {}).values():
+        if b.get("item_cap") is None:
+            continue
+        vals = b.get("values") or {}
+        for sym, v in vals.items():
+            if v > b["item_cap"]:
+                out[sym] = v - b["item_cap"]
+        left = b.get("weight", 0) - sum(out.get(x, 0) for x in vals) - b["total_cap"]
+        for sym, v in sorted(vals.items(), key=lambda kv: -(kv[1] - out.get(kv[0], 0))):
+            if left <= 0:
+                break
+            take = min(left, v - out.get(sym, 0))
+            out[sym] = out.get(sym, 0) + take
+            left -= take
+    return {k: round(v, 2) for k, v in out.items() if v > 0}
+
+
 def holdings_review(c: dict, acct: dict, budgets: dict, atrs: dict | None = None, divcal: dict | None = None,
-                    health: dict | None = None) -> list:
+                    health: dict | None = None, lim: dict | None = None) -> list:
     """Every position: element, slot, gain, Iron Purse ratchet target, War Council trims/rotations
     (sold through ATR trailing stops) and Tide Harvest dividend-capture status."""
     atrs, divcal, health = atrs or {}, divcal or {}, health or {}
@@ -486,6 +507,7 @@ def holdings_review(c: dict, acct: dict, budgets: dict, atrs: dict | None = None
     trim = c.get("sector_weights", {}).get("overweight_trim_pct", 25.0)
     rstate = json.loads((STATE / "ratchet.json").read_text()) if (STATE / "ratchet.json").exists() else {}
     margin_need, margin_ratios = _margin_need(c, acct)
+    trims = weight_trims((lim or {}).get("slots"))
     out = []
     for p in acct["positions"]:
         sym, cost, px = p["symbol"], float(p["avg_cost"]), float(p["price"])
@@ -544,7 +566,19 @@ def holdings_review(c: dict, acct: dict, budgets: dict, atrs: dict | None = None
                                       " (strict Oath: price alone must be above cost)")
             out.append(row)
             continue
-        if not b.get("scored"):
+        if trims.get(sym):                               # overweight: sell only the excess, by trailing stop
+            n = min(whole, math.ceil(trims[sym] / px)) if px > 0 else 0
+            sp = _sell_plan(n, px, cost, atr, c)
+            ok = in_gain and sp["sell_qty"] and sp["trail"].get("trail_pct")
+            if ok:
+                row.update(sp)
+            sl = (lim or {}).get("slots", {}).get(info["slot"], {})
+            row["council"] = ("trim_weight" if ok else "hold_overweight") + \
+                f": {sym} weighs ${row['qty'] * px:,.0f} vs its limit ${sl.get('item_cap', 0):,.0f} " \
+                f"(all {info['slot']}s ${sl.get('weight', 0):,.0f} vs ${sl.get('total_cap', 0):,.0f})" + \
+                (f"; sell {sp['sell_qty']} of {whole} via trailing {sp['trail']['trail_pct']}% (${trims[sym]:,.0f} over)"
+                 if ok else "")
+        elif not b.get("scored"):
             row["council"] = f"unknown: no price history for {info['sector']} in this snapshot"
         elif uptrend and ((b.get("weight", 0) <= 0 and stronger and prot_cfg.get("rotation")) or
                           (b.get("budget", 0) >= 0 and b["invested"] > b["budget"] * (1 + trim / 100)

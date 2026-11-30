@@ -71,3 +71,32 @@ def test_agents_cannot_read_outside_the_project():
     for must in ("Read(~/.claude/projects/**/memory/**)", "Read(~/.claude/projects/**/*.jsonl)", "Read(~/h1/**)",
                  "Read(~/.ssh/**)"):
         assert must in deny
+
+
+def test_claude_outage_switches_to_the_local_backup_and_back(tmp_path, monkeypatch):
+    from dreadfox import brain
+    import time
+    monkeypatch.setattr(brain, "STATUS_F", tmp_path / "brain_status.json")
+    notes = []
+    monkeypatch.setattr(brain, "_note_chat", notes.append)
+    conf = {**brain.DEFAULT, "run": {**brain.DEFAULT["run"], "provider": "claude", "model": "opus",
+                                     "backup_provider": "lmstudio", "backup_model": "qwen-local"},
+            "chat": {**brain.DEFAULT["chat"]}}                     # chat: no backup
+    monkeypatch.setattr(brain, "cfg", lambda: conf)
+    probes = {"ok": False}
+    monkeypatch.setattr(brain, "_probe_claude", lambda timeout=90: (probes["ok"], ""))
+    assert brain.choice("run")[0]["provider"] == "claude"
+    assert not brain.claude_failed("run", "some tool error")            # not an outage: no switch
+    assert not brain.claude_failed("chat", "You've hit your monthly spend limit")   # no backup for chat
+    assert brain.claude_failed("run", "You've hit your monthly spend limit · raise it at ...")
+    c, note = brain.choice("run")
+    assert c["provider"] == "lmstudio" and c["model"] == "qwen-local" and "backup" in note
+    assert notes and "unavailable" in notes[0]
+    st = brain.claude_status()
+    st["last_probe"] = time.time() - 700                              # re-check due, Claude still down
+    brain.STATUS_F.write_text(__import__("json").dumps(st))
+    assert brain.choice("run")[0]["provider"] == "lmstudio"
+    st = brain.claude_status(); st["last_probe"] = time.time() - 700
+    brain.STATUS_F.write_text(__import__("json").dumps(st))
+    probes["ok"] = True                                               # Claude is back
+    assert brain.choice("run")[0]["provider"] == "claude" and "reachable again" in notes[-1]

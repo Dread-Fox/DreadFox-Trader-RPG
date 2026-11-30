@@ -65,6 +65,7 @@ if [ "$SESSION" = forge ]; then                    # the evening forge: workshop
 ${FENCE}
 $CROWNED
 ${FENCE}"
+  forge_once() {
   timeout --kill-after=60 40m claude -p "$PROMPT" "${BRAIN_ARGS[@]}" \
     --allowedTools \
       "Bash(.venv/bin/python -m dreadfox.universe add:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.universe add:*)" "Bash(.venv/bin/python -m dreadfox.workshop:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.workshop:*)" "Bash(.venv/bin/python -m dreadfox.items:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.items:*)" "Bash(.venv/bin/python -m dreadfox.items status)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.items status)" \
@@ -73,9 +74,17 @@ ${FENCE}"
       "Bash(.venv/bin/python -m dreadfox.memory:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.memory:*)" "Bash(.venv/bin/python -m dreadfox.game status)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.game status)" \
       "Bash(.venv/bin/python -m dreadfox.widget set-state:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.widget set-state:*)" "Bash(.venv/bin/python -m dreadfox.chat tell:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.chat tell:*)" \
       "Bash(.venv/bin/python -m dreadfox.scanner board)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.scanner board)" "Read(./**)" \
-    --disallowedTools "Edit" "Write" "Bash(.venv/bin/python -m rh_individual.broker:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m rh_individual.broker:*)" \
-    > dreadfox/state/forge_report.md 2>> "$LOG"
+    --disallowedTools "Edit" "Write" "Bash(.venv/bin/python -m rh_individual.broker:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m rh_individual.broker:*)"
+  }
+  forge_once > dreadfox/state/forge_report.md 2>> "$LOG"
   STATUS=$?
+  if [ $STATUS -ne 0 ] && $PY -m dreadfox.brain claude-failed run dreadfox/state/forge_report.md >> "$LOG" 2>&1; then
+    eval "$($PY -m dreadfox.brain shell run 2>>"$LOG")"           # Claude unavailable: once more on the local backup
+    [ "$BRAIN_LOCAL" = 1 ] && PROMPT="$PROMPT$($PY -m dreadfox.brain local-note)"
+    echo "=== retry on the local backup: brain=$BRAIN_DESC ===" >> "$LOG"
+    forge_once > dreadfox/state/forge_report.md 2>> "$LOG"
+    STATUS=$?
+  fi
   cat dreadfox/state/forge_report.md >> "$LOG"
   if [ $STATUS -eq 0 ] && [ -s dreadfox/state/forge_report.md ]; then   # the user reads the forge report in chat
     $PY -c 'import sys; from dreadfox import chat; chat.append("fox", "🦊 " + open(sys.argv[1]).read().strip())' \
@@ -92,6 +101,7 @@ ${FENCE}"
   exit $STATUS
 fi
 # hard time limit: a hung run must never block later triggers or sessions (watcher waits for it; run.lock)
+run_once() {
 timeout --kill-after=60 40m claude -p "$PROMPT" "${BRAIN_ARGS[@]}" \
   --allowedTools \
     "Bash(.venv/bin/python -m dreadfox.raid:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.raid:*)" "Bash(.venv/bin/python -m dreadfox.scanner board)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.scanner board)" \
@@ -112,9 +122,17 @@ timeout --kill-after=60 40m claude -p "$PROMPT" "${BRAIN_ARGS[@]}" \
     "${R}__get_equity_orders" "${R}__get_equity_fundamentals" "${R}__get_sec_filing_index" \
   --disallowedTools \
     "${R}__place_equity_order" "${R}__place_option_order" "${R}__place_crypto_order" "${R}__place_advanced_order" \
-    "${R}__cancel_equity_order" "${R}__exercise_option" \
-  > dreadfox/state/run_report.md 2>> "$LOG"
+    "${R}__cancel_equity_order" "${R}__exercise_option"
+}
+run_once > dreadfox/state/run_report.md 2>> "$LOG"
 STATUS=$?
+if [ $STATUS -ne 0 ] && $PY -m dreadfox.brain claude-failed run dreadfox/state/run_report.md >> "$LOG" 2>&1; then
+  eval "$($PY -m dreadfox.brain shell run 2>>"$LOG")"           # Claude unavailable: once more on the local backup
+  [ "$BRAIN_LOCAL" = 1 ] && PROMPT="$PROMPT$($PY -m dreadfox.brain local-note)"
+  echo "=== retry on the local backup: brain=$BRAIN_DESC ===" >> "$LOG"
+  run_once > dreadfox/state/run_report.md 2>> "$LOG"
+  STATUS=$?
+fi
 cat dreadfox/state/run_report.md >> "$LOG"
 if [ -s dreadfox/state/run_report.md ]; then      # the user reads every loop's report in chat, like the forge's
   $PY -c 'import sys; from dreadfox import chat; chat.append("fox", "🦊 " + sys.argv[2] + " report\n\n" + open(sys.argv[1]).read().strip(), note=True)' \

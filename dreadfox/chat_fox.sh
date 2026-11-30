@@ -29,7 +29,8 @@ $($PY -m dreadfox.chat prompt)
 - local time: $(date '+%F %H:%M %Z')"
   [ "$BRAIN_LOCAL" = 1 ] && PROMPT="$PROMPT$($PY -m dreadfox.brain local-note)"
   echo "=== $(date '+%F %T') chat brain=$BRAIN_DESC ===" >> "$LOG"
-  REPLY=$(timeout --kill-after=30 10m claude -p "$PROMPT" "${BRAIN_ARGS[@]}" --output-format text \
+  chat_once() {
+    timeout --kill-after=30 10m claude -p "$PROMPT" "${BRAIN_ARGS[@]}" --output-format text \
     --allowedTools \
       "Bash(.venv/bin/python -m dreadfox.raid plan:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.raid plan:*)" "Bash(.venv/bin/python -m dreadfox.raid council)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.raid council)" \
       "Bash(.venv/bin/python -m dreadfox.raid open-raids)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.raid open-raids)" "Bash(.venv/bin/python -m dreadfox.raid record-open:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.raid record-open:*)" \
@@ -49,9 +50,17 @@ $($PY -m dreadfox.chat prompt)
       "${R}__get_equity_fundamentals" "${R}__get_equity_price_book" \
     --disallowedTools \
       "Edit" "Write" "${R}__place_equity_order" "${R}__place_option_order" "${R}__place_crypto_order" \
-      "${R}__place_advanced_order" "${R}__cancel_equity_order" "${R}__exercise_option" \
-    2>>"$LOG")
+      "${R}__place_advanced_order" "${R}__cancel_equity_order" "${R}__exercise_option"
+  }
+  REPLY=$(chat_once 2>>"$LOG")
   STATUS=$?
+  if { [ $STATUS -ne 0 ] || [ -z "$REPLY" ]; } && printf '%s' "$REPLY" | $PY -m dreadfox.brain claude-failed chat - >> "$LOG" 2>&1; then
+    eval "$($PY -m dreadfox.brain shell chat 2>>"$LOG")"        # Claude unavailable: once more on the local backup
+    [ "$BRAIN_LOCAL" = 1 ] && PROMPT="$PROMPT$($PY -m dreadfox.brain local-note)"
+    echo "=== retry on the local backup: brain=$BRAIN_DESC ===" >> "$LOG"
+    REPLY=$(chat_once 2>>"$LOG")
+    STATUS=$?
+  fi
   echo "$REPLY" >> "$LOG"; echo "--- exit $STATUS" >> "$LOG"
   if [ $STATUS -ne 0 ] || [ -z "$REPLY" ]; then
     $PY -c 'import sys; from dreadfox import chat; chat.append("system", "The Fox could not answer (exit '"$STATUS"'); see dreadfox/logs/chat-*.log")'
