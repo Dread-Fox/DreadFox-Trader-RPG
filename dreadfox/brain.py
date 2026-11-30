@@ -25,17 +25,15 @@ from dreadfox import game
 ROLES = {"run": "Trading runs", "chat": "Chat replies"}
 PETS = {"warden": "The Warden (owl): nightly strategy studies"}      # light thinkers; they never trade
 ALL_ROLES = {**ROLES, **PETS}
+BACKUP_JOBS = {"run": "Trading loops", "forge": "Forge loop", "chat": "Chat", "warden": "The Owl (Warden)"}
 PROVIDERS = ["claude", "lmstudio", "ollama"]
 CLAUDE_MODELS = ["default", "fable", "opus", "sonnet", "haiku",
                  "claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
 EFFORTS = ["default", "low", "medium", "high", "xhigh", "max"]
 DEFAULT = {
-    "run": {"provider": "claude", "model": "default", "effort": "default", "fallback_model": "",
-            "backup_provider": "", "backup_model": ""},
-    "chat": {"provider": "claude", "model": "default", "effort": "default", "fallback_model": "",
-             "backup_provider": "", "backup_model": ""},
-    "warden": {"provider": "claude", "model": "haiku", "effort": "low", "fallback_model": "",
-               "backup_provider": "", "backup_model": ""},
+    "run": {"provider": "claude", "model": "default", "effort": "default", "fallback_model": ""},
+    "chat": {"provider": "claude", "model": "default", "effort": "default", "fallback_model": ""},
+    "warden": {"provider": "claude", "model": "haiku", "effort": "low", "fallback_model": ""},
     "local": {"lmstudio_url": "http://localhost:1234", "ollama_url": "http://localhost:11434",
               "allow_trading_runs": False},
 }
@@ -43,7 +41,9 @@ DEFAULT = {
 
 def cfg() -> dict:
     b = game.cfg().get("brain") or {}
-    return {k: {**v, **(b.get(k) or {})} for k, v in DEFAULT.items()}
+    out = {k: {**v, **(b.get(k) or {})} for k, v in DEFAULT.items()}
+    out["backup"] = {j: {"provider": "", "model": "", **((b.get("backup") or {}).get(j) or {})} for j in BACKUP_JOBS}
+    return out
 
 
 def local_url(provider: str, b: dict | None = None) -> str:
@@ -60,10 +60,11 @@ DOWN_SIGNS = ("hit your", "usage limit", "spend limit", "rate limit", "rate_limi
               "service unavailable", "529")
 
 
-def backup_for(role: str, b: dict | None = None) -> dict | None:
-    """A role's local backup ({provider, model}) or None when it has none."""
-    c = (b or cfg())[role]
-    prov, model = (c.get("backup_provider") or "").strip(), (c.get("backup_model") or "").strip()
+def backup_for(job: str, b: dict | None = None) -> dict | None:
+    """A job's local backup ({provider, model}) from the Backup section, or None when it has none.
+    Jobs: run (trading loops), forge, chat, warden."""
+    c = ((b or cfg()).get("backup") or {}).get(job) or {}
+    prov, model = (c.get("provider") or "").strip(), (c.get("model") or "").strip()
     return {"provider": prov, "model": model} if prov in ("lmstudio", "ollama") and model else None
 
 
@@ -131,24 +132,25 @@ def _probe_claude(timeout=90) -> tuple[bool, str]:
     return p.returncode == 0 and bool(p.stdout.strip()) and not looks_like_claude_down(p.stdout), out[:200]
 
 
-def claude_failed(role: str, text: str) -> bool:
+def claude_failed(role: str, text: str, job: str | None = None) -> bool:
     """After a failed session: was it Claude being unavailable, and does this role have a backup? Then mark Claude
     down (the next resolve() uses the backup) and return True (the caller retries once)."""
-    if not looks_like_claude_down(text) or not backup_for(role):
+    if not looks_like_claude_down(text) or not backup_for(job or role):
         return False
-    c, _ = choice(role)
+    c, _ = choice(role, job=job)
     if c["provider"] != "claude":
         return False                                   # it already ran on a local model
     mark_claude_down(next((ln.strip() for ln in text.splitlines() if looks_like_claude_down(ln)), text.strip())[:200])
     return True
 
 
-def choice(role: str, b: dict | None = None) -> tuple[dict, str]:
-    """The effective settings for a role, and a note when they were overridden for safety."""
+def choice(role: str, b: dict | None = None, job: str | None = None) -> tuple[dict, str]:
+    """The effective settings for a role, and a note when they were overridden for safety. job: which backup to
+    use while Claude is unavailable (default: the role's own; the forge runs on the run role with job "forge")."""
     b = b or cfg()
     c = dict(b[role])
     note = ""
-    bk = backup_for(role, b)
+    bk = backup_for(job or role, b)
     if c["provider"] == "claude" and bk and claude_down():            # Claude unavailable: the local backup
         return ({**c, "provider": bk["provider"], "model": bk["model"], "effort": "default", "fallback_model": ""},
                 "Claude unavailable: local backup")
@@ -179,9 +181,9 @@ def local_context(provider: str, model: str, b: dict | None = None, default: int
         return default
 
 
-def resolve(role: str, b: dict | None = None) -> tuple[dict, list, str]:
+def resolve(role: str, b: dict | None = None, job: str | None = None) -> tuple[dict, list, str]:
     """(environment variables, claude CLI arguments, note) for one role."""
-    c, note = choice(role, b)
+    c, note = choice(role, b, job)
     env, args = {}, []
     model = (c.get("model") or "").strip()
     if c["provider"] == "claude":
@@ -226,20 +228,20 @@ def not_reachable_hint(provider: str, url: str) -> str:
     return f"Ollama is not running at {url}: start it with `ollama serve`"
 
 
-def describe(role: str, b: dict | None = None) -> str:
-    c, note = choice(role, b)
+def describe(role: str, b: dict | None = None, job: str | None = None) -> str:
+    c, note = choice(role, b, job)
     s = f"{c['provider']}:{c.get('model') or 'default'}"
     if (c.get("effort") or "default") != "default":
         s += f" effort={c['effort']}"
     return s + (f" ({note})" if note else "")
 
 
-def shell(role: str) -> str:
+def shell(role: str, job: str | None = None) -> str:
     """Bash for the run scripts: exports, BRAIN_ARGS=(...), BRAIN_DESC, BRAIN_LOCAL."""
     try:
-        env, args, _ = resolve(role)
-        env = bridged(env, choice(role)[0]["provider"])
-        desc = describe(role)
+        env, args, _ = resolve(role, job=job)
+        env = bridged(env, choice(role, job=job)[0]["provider"])
+        desc = describe(role, job=job)
     except Exception as e:                 # a broken brain setting must never stop the Fox: use Claude
         env, args, desc = {}, list(ISOLATION_ARGS), f"claude:default (brain setting error: {e})"
     lines = [f"export {k}={shlex.quote(v)}" for k, v in {**ISOLATION_ENV, **env}.items()]
@@ -346,7 +348,7 @@ def test(role: str, b: dict | None = None, timeout=180) -> tuple[bool, str]:
 
 def main(argv):
     if len(argv) >= 2 and argv[0] == "shell" and argv[1] in ROLES:
-        print(shell(argv[1]))
+        print(shell(argv[1], argv[2] if len(argv) > 2 and argv[2] in BACKUP_JOBS else None))
     elif len(argv) >= 2 and argv[0] == "models":
         print("\n".join(list_models(argv[1])))
     elif len(argv) >= 2 and argv[0] == "test" and argv[1] in ALL_ROLES:
@@ -356,13 +358,15 @@ def main(argv):
     elif argv and argv[0] == "local-note":
         print(local_note())
     elif len(argv) >= 2 and argv[0] == "claude-failed" and argv[1] in ALL_ROLES:
-        text = ""                                     # files to read (a run's report, the tail of its log) or stdin
-        for f in argv[2:] or ["-"]:
+        job = argv[2] if len(argv) > 2 and argv[2] in BACKUP_JOBS else None   # claude-failed ROLE [JOB] FILE...
+        files = argv[3:] if job else argv[2:]
+        text = ""                                     # files to read (the session's own output) or stdin
+        for f in files or ["-"]:
             try:
                 text += sys.stdin.read() if f == "-" else open(f, errors="replace").read()[-4000:]
             except OSError:
                 pass
-        ok = claude_failed(argv[1], text)
+        ok = claude_failed(argv[1], text, job)
         print("claude unavailable: retrying on the local backup" if ok else "not a Claude outage (or no backup)")
         return 0 if ok else 1
     elif argv and argv[0] == "status":

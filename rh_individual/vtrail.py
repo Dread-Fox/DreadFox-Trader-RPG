@@ -38,6 +38,23 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+import contextlib
+import fcntl
+
+
+@contextlib.contextmanager
+def _locked():
+    """One writer at a time: the runner, the Fox's commands and the app (2026-11-29: a new order written while the
+    runner was mid-pass was overwritten by the runner's older copy and lost)."""
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    with open(STATE.with_suffix(".lock"), "w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lk, fcntl.LOCK_UN)
+
+
 def load() -> list:
     try:
         return json.loads(STATE.read_text())
@@ -82,23 +99,26 @@ def create(side: str, symbol: str, qty: int, trail_pct: float, reason: str = "",
         cost = b.avg_cost(symbol)
         if cost and v["level"] < cost and b.limits().get("iron_purse"):
             v["note"] = f"fires below cost {cost:.2f} now: the Oath holds the sale until a fill at or above cost"
-    items = load()
-    items.append(v)
-    save(items)
+    with _locked():
+        items = load()
+        items.append(v)
+        save(items)
     b.journal("VTRAIL_SET", **{k: v[k] for k in ("id", "symbol", "side", "qty", "trail_pct", "anchor", "level")},
               reason=reason, by=by)
     return v
 
 
 def cancel(vid: str, reason: str = "") -> dict:
-    items = load()
-    v = next((x for x in items if x["id"] == vid), None)
-    if not v or v["status"] not in ("active", "handed_over"):
-        raise b.GuardError(f"no active virtual trail {vid}")
-    if v["status"] == "handed_over" and v.get("rh_order"):
-        b.cancel(v["rh_order"], f"virtual trail {vid} cancelled: {reason}")
-    v.update(status="cancelled", ended=_now(), end_reason=reason)
-    save(items)
+    with _locked():
+        items = load()
+        v = next((x for x in items if x["id"] == vid), None)
+        if not v or v["status"] not in ("active", "handed_over"):
+            raise b.GuardError(f"no active virtual trail {vid}")
+        rh_order = v.get("rh_order") if v["status"] == "handed_over" else None
+        v.update(status="cancelled", ended=_now(), end_reason=reason)
+        save(items)
+    if rh_order:
+        b.cancel(rh_order, f"virtual trail {vid} cancelled: {reason}")
     b.journal("VTRAIL_CANCELLED", id=vid, symbol=v["symbol"], reason=reason)
     return v
 
@@ -274,8 +294,27 @@ def step(now_phase: str | None = None) -> list:
                     f"{v['level']:,.2f}); limit order sent for {v['qty']} shares ({ph} session).")
         except Exception as e:                              # one bad ticker never stops the others
             events.append(("error", v["id"], f"{type(e).__name__}: {e}"))
-    save(items)
+    _merge_save(items)
     return events
+
+
+def _merge_save(processed: list):
+    """Write the runner's pass back WITHOUT losing what others changed meanwhile: orders created during the pass are
+    kept, and an order cancelled meanwhile stays cancelled."""
+    with _locked():
+        fresh = {v["id"]: v for v in load()}
+        done = {v["id"] for v in processed}
+        out = []
+        for v in processed:
+            f = fresh.get(v["id"])
+            if f is not None and f.get("status") == "cancelled" and v.get("status") != "cancelled":
+                out.append(f)                                  # cancelled by the Fox/user during the pass
+            elif f is None and v.get("status") in ("active", "handed_over"):
+                continue                                       # removed meanwhile
+            else:
+                out.append(v)
+        out += [f for k, f in fresh.items() if k not in done]  # created during the pass
+        save(out)
 
 
 def run():

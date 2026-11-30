@@ -408,8 +408,11 @@ class ControlPanel:
             out = brain.cfg()
             for path, (v, _) in self.vars.items():
                 if path.startswith("brain."):
-                    _, sec, key = path.split(".")
-                    out[sec][key] = v.get()
+                    parts = path.split(".")[1:]
+                    d = out
+                    for k in parts[:-1]:
+                        d = d.setdefault(k, {})
+                    d[parts[-1]] = v.get()
             return out
 
         note("Claude Code stays the harness (tools, guards, timeouts); this picks the model behind it. "
@@ -417,12 +420,9 @@ class ControlPanel:
              "Code's own choice. Smaller models and lower effort use fewer tokens. Takes effect from the next "
              "run or chat reply after Save; the logs show which brain answered.")
         st = brain.claude_status()
-        note(("⚠ Claude is marked UNAVAILABLE since " + str(st.get("since", ""))[:16] + " (" + st.get("reason", "")[:90]
-              + "): jobs with a local backup use it; it is re-checked every 10 minutes when a job starts.")
-             if st.get("down") else
-             "Claude is available. If a job fails because Claude is unavailable (usage limit, outage), it is retried "
-             "at once on that job's local backup below, and later jobs use the backup until Claude answers again "
-             "(re-checked every 10 minutes); each switch is posted in the chat.", WARN if st.get("down") else MUTED)
+        if st.get("down"):
+            note("⚠ Claude is marked UNAVAILABLE since " + str(st.get("since", ""))[:16] + " (" + st.get("reason", "")[:90]
+                 + "): jobs with a backup model use it; re-checked every 10 minutes when a job starts.", WARN)
         lv = {}
         for role, title in brain.ALL_ROLES.items():
             c = b[role]
@@ -470,37 +470,8 @@ class ControlPanel:
             row = self._row(fr, "Fallback model when busy (Claude only, optional)", False)
             ttk.Combobox(row, textvariable=var(f"brain.{role}.fallback_model", c["fallback_model"]),
                          values=[""] + brain.CLAUDE_MODELS[1:], width=34, font=self.F(10)).pack(side="left")
-            bprov = var(f"brain.{role}.backup_provider", c.get("backup_provider", ""))
-            row = self._row(fr, "Local backup when Claude is unavailable (usage limit, outage)", False)
-            ttk.Combobox(row, textvariable=bprov, values=["", "lmstudio", "ollama"], state="readonly", width=12,
-                         font=self.F(10)).pack(side="left")
-            bmodel = var(f"brain.{role}.backup_model", c.get("backup_model", ""))
-            row = self._row(fr, "Backup model", False)
-            bmc = ttk.Combobox(row, textvariable=bmodel, values=[c.get("backup_model", "")], width=34, font=self.F(10))
-            bmc.pack(side="left")
-            bmsg = tk.Label(row, text="", bg=BG, fg=MUTED, font=self.F(9))
-
-            def bload(bprov=bprov, bmc=bmc, bmsg=bmsg):
-                p_ = bprov.get()
-                if not p_:
-                    bmsg.config(text="no backup: if Claude is unavailable this job waits", fg=MUTED)
-                    return
-                bmsg.config(text="asking the server…", fg=MUTED)
-                url = self.vars[f"brain.local.{p_}_url"][0].get()
-
-                def work():
-                    try:
-                        ms = brain.list_models(p_, url=url)
-                        r = (ms, f"{len(ms)} model(s) on {p_}", MUTED)
-                    except Exception:
-                        r = (None, brain.not_reachable_hint(p_, url), WARN)
-                    self.top.after(0, lambda: (bmc.config(values=r[0]) if r[0] is not None else None,
-                                               bmsg.config(text=r[1], fg=r[2])))
-                threading.Thread(target=work, daemon=True).start()
-            tk.Button(row, text="↻ Load models", command=bload, bg=PANEL, fg=TEXT, font=self.F(9)).pack(side="left", padx=6)
-            bmsg.pack(side="left")
-            if c.get("backup_provider"):
-                bload()
+            for job in {"run": ["run", "forge"]}.get(role, [role]):     # the forge runs on the run settings
+                self._backup_rows(fr, var, b, job)
             row = self._row(fr, "", False)
             res = tk.Label(row, text="", bg=BG, fg=MUTED, font=self.F(9), anchor="w", justify="left",
                            wraplength=tkfont.Font(font=self.F(9)).measure("0") * 60)
@@ -545,10 +516,51 @@ class ControlPanel:
                      insertbackground=TEXT, font=self.F(10)).pack(side="left")
         row = self._row(fr, "Allow a local model to run trading sessions (real orders)", False)
         toggle(row, var("brain.local.allow_trading_runs", b["local"]["allow_trading_runs"], "bool"), self.F).pack(side="left")
-        note("Off: trading runs always use Claude, whatever is chosen above.")
+        note("Off: trading runs use Claude, whatever is chosen above as their main model. (The backup below is "
+             "separate: it runs trading loops only while Claude is unavailable.)")
         for role, load in lv.items():
             if b[role]["provider"] != "claude":
                 load()
+
+    def _backup_rows(self, fr, var, b, job):
+        """Two rows under a job's Fallback: its local backup (provider + model) while Claude is unavailable."""
+        from dreadfox import brain
+        cur = b.get("backup", {}).get(job, {})
+        label = {"run": "Backup when Claude is unavailable: trading loops",
+                 "forge": "Backup when Claude is unavailable: forge loop"}.get(job, "Backup when Claude is unavailable")
+        bprov = var(f"brain.backup.{job}.provider", cur.get("provider", ""))
+        row = self._row(fr, label, False)
+        ttk.Combobox(row, textvariable=bprov, values=["", "lmstudio", "ollama"], state="readonly", width=12,
+                     font=self.F(10)).pack(side="left")
+        bmodel = var(f"brain.backup.{job}.model", cur.get("model", ""))
+        bmc = ttk.Combobox(row, textvariable=bmodel, values=[cur.get("model", "")], width=34, font=self.F(10))
+        bmc.pack(side="left", padx=(6, 0))
+        bmsg = tk.Label(row, text="", bg=BG, fg=MUTED, font=self.F(9))
+
+        def bload():
+            p_ = bprov.get()
+            if not p_:
+                bmsg.config(text="none: waits for Claude", fg=MUTED)
+                return
+            v = self.vars.get(f"brain.local.{p_}_url")       # the address field sits further down the page
+            url = v[0].get() if v else brain.local_url(p_)
+
+            def work():
+                try:
+                    ms = brain.list_models(p_, url=url)
+                    r = (ms, "", MUTED)
+                except Exception:
+                    r = (None, f"{p_} not reachable", WARN)
+                try:
+                    self.top.after(0, lambda: (bmc.config(values=r[0]) if r[0] is not None else None,
+                                               bmsg.config(text=r[1], fg=r[2])))
+                except RuntimeError:                          # the window closed meanwhile
+                    pass
+            threading.Thread(target=work, daemon=True).start()
+        tk.Button(row, text="↻", command=bload, bg=PANEL, fg=TEXT, font=self.F(9)).pack(side="left", padx=4)
+        bmsg.pack(side="left")
+        bprov.trace_add("write", lambda *_: (bmodel.set(""), bload()))
+        bload()
 
     # ---------- every other setting, generated from config.json ----------
     def _scroll(self, fr):

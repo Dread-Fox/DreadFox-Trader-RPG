@@ -265,3 +265,21 @@ def test_outside_regular_hours_only_virtual_trailing_orders(rh, monkeypatch):
     with pytest.raises(b.GuardError, match="use a virtual trailing order"):
         b.limit_sell("ABC", 1, 120, extended=True)
     assert b._pct_reason(["dip", "buy"]) == (1.0, "dip buy") and b._pct_reason(["2.5", "x"]) == (2.5, "x")
+
+
+def test_an_order_created_during_the_runners_pass_is_not_lost(vt, rh, monkeypatch):
+    vtrail, px = vt
+    first = vtrail.create("sell", "ABC", 2, 5.0)
+    made = {}
+    real_quote = b.quote
+
+    def quote_and_meanwhile(sym, max_age_s=300):        # the Fox acts while the runner is mid-pass
+        if not made:
+            made["new"] = vtrail.create("sell", "ABC", 3, 1.5, "replacement")
+            vtrail.cancel(first["id"], "replaced")
+        return real_quote(sym, max_age_s)
+    monkeypatch.setattr(b, "quote", quote_and_meanwhile)
+    vtrail.step("overnight")
+    by_id = {v["id"]: v for v in vtrail.load()}
+    assert made["new"]["id"] in by_id and by_id[made["new"]["id"]]["status"] == "active"   # not overwritten
+    assert by_id[first["id"]]["status"] == "cancelled"                                    # the cancel holds

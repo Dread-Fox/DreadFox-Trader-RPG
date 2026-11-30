@@ -79,9 +79,11 @@ def test_claude_outage_switches_to_the_local_backup_and_back(tmp_path, monkeypat
     monkeypatch.setattr(brain, "STATUS_F", tmp_path / "brain_status.json")
     notes = []
     monkeypatch.setattr(brain, "_note_chat", notes.append)
-    conf = {**brain.DEFAULT, "run": {**brain.DEFAULT["run"], "provider": "claude", "model": "opus",
-                                     "backup_provider": "lmstudio", "backup_model": "qwen-local"},
-            "chat": {**brain.DEFAULT["chat"]}}                     # chat: no backup
+    conf = {**brain.DEFAULT, "run": {**brain.DEFAULT["run"], "provider": "claude", "model": "opus"},
+            "chat": {**brain.DEFAULT["chat"]},
+            "backup": {"run": {"provider": "lmstudio", "model": "qwen-local"},
+                       "forge": {"provider": "lmstudio", "model": "forge-local"},
+                       "chat": {"provider": "", "model": ""}}}         # chat: no backup
     monkeypatch.setattr(brain, "cfg", lambda: conf)
     probes = {"ok": False}
     monkeypatch.setattr(brain, "_probe_claude", lambda timeout=90: (probes["ok"], ""))
@@ -91,6 +93,7 @@ def test_claude_outage_switches_to_the_local_backup_and_back(tmp_path, monkeypat
     assert brain.claude_failed("run", "You've hit your monthly spend limit · raise it at ...")
     c, note = brain.choice("run")
     assert c["provider"] == "lmstudio" and c["model"] == "qwen-local" and "backup" in note
+    assert brain.choice("run", job="forge")[0]["model"] == "forge-local"     # the forge has its own backup
     assert notes and "unavailable" in notes[0]
     st = brain.claude_status()
     st["last_probe"] = time.time() - 700                              # re-check due, Claude still down

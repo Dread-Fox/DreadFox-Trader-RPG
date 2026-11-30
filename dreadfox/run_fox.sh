@@ -42,7 +42,8 @@ $(cat "$TRIGGER")
 ${FENCE}"
 fi
 BRAIN_ARGS=(); BRAIN_DESC="claude:default"; BRAIN_LOCAL=0
-eval "$($PY -m dreadfox.brain shell run 2>>"$LOG")"          # model / effort / provider (Control → Brain)
+JOB=run; [ "$SESSION" = forge ] && JOB=forge                 # the forge has its own backup model
+eval "$($PY -m dreadfox.brain shell run $JOB 2>>"$LOG")"     # model / effort / provider (Control → Brain)
 [ "$BRAIN_LOCAL" = 1 ] && PROMPT="$PROMPT$($PY -m dreadfox.brain local-note)"
 echo "=== $(date '+%F %T') session=$SESSION trigger=${TRIGGER:-none} brain=$BRAIN_DESC ===" >> "$LOG"
 if [ -e rh_individual/KILL ] || [ -e dreadfox/KILL ]; then
@@ -78,8 +79,8 @@ ${FENCE}"
   }
   forge_once > dreadfox/state/forge_report.md 2>> "$LOG"
   STATUS=$?
-  if [ $STATUS -ne 0 ] && $PY -m dreadfox.brain claude-failed run dreadfox/state/forge_report.md >> "$LOG" 2>&1; then
-    eval "$($PY -m dreadfox.brain shell run 2>>"$LOG")"           # Claude unavailable: once more on the local backup
+  if [ $STATUS -ne 0 ] && $PY -m dreadfox.brain claude-failed run forge dreadfox/state/forge_report.md >> "$LOG" 2>&1; then
+    eval "$($PY -m dreadfox.brain shell run forge 2>>"$LOG")"     # Claude unavailable: once more on the local backup
     [ "$BRAIN_LOCAL" = 1 ] && PROMPT="$PROMPT$($PY -m dreadfox.brain local-note)"
     echo "=== retry on the local backup: brain=$BRAIN_DESC ===" >> "$LOG"
     forge_once > dreadfox/state/forge_report.md 2>> "$LOG"
@@ -126,8 +127,8 @@ timeout --kill-after=60 40m claude -p "$PROMPT" "${BRAIN_ARGS[@]}" \
 }
 run_once > dreadfox/state/run_report.md 2>> "$LOG"
 STATUS=$?
-if [ $STATUS -ne 0 ] && $PY -m dreadfox.brain claude-failed run dreadfox/state/run_report.md >> "$LOG" 2>&1; then
-  eval "$($PY -m dreadfox.brain shell run 2>>"$LOG")"           # Claude unavailable: once more on the local backup
+if [ $STATUS -ne 0 ] && $PY -m dreadfox.brain claude-failed run run dreadfox/state/run_report.md >> "$LOG" 2>&1; then
+  eval "$($PY -m dreadfox.brain shell run run 2>>"$LOG")"     # Claude unavailable: once more on the local backup
   [ "$BRAIN_LOCAL" = 1 ] && PROMPT="$PROMPT$($PY -m dreadfox.brain local-note)"
   echo "=== retry on the local backup: brain=$BRAIN_DESC ===" >> "$LOG"
   run_once > dreadfox/state/run_report.md 2>> "$LOG"
