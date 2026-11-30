@@ -1,0 +1,12 @@
+[Unit]
+Description=Dread Fox: the mobile web app (127.0.0.1:6090/m/, published by the tunnel behind Cloudflare Access)
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/Zenko_Agent
+ExecStart=%h/Zenko_Agent/.venv/bin/python -m dreadfox.mobile --port 6090
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

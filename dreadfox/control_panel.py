@@ -121,6 +121,8 @@ FIELDS = [
     ("Warden", "warden.xp_wrong_veto", "Warden XP for a veto that proved wrong", "int", None),
 
     ("Risk", "brink_ward.enabled", "🛡 Brink Ward: guard against margin calls", "bool", None),
+    ("Risk", "slots.weapon.max_item_pct_of_ceiling", "Weapons weight: one stock at most (% of the exposure ceiling)", "num", None),
+    ("Risk", "slots.weapon.max_total_pct_of_ceiling", "Weapons weight: all stocks together at most (% of the exposure ceiling)", "num", None),
     ("Risk", "app.live_refresh_s", "Overview: read the account from Robinhood every (seconds, min 5)", "int", None),
     ("Risk", "brink_ward.block_pct", "Brink Ward: block buys + alert when cushion below (% of equity)", "num", None),
     ("Risk", "brink_ward.sell_pct", "Brink Ward: sell gains when cushion below (% of equity)", "num", None),
@@ -270,6 +272,56 @@ def toggle(parent, var, F):
     return b
 
 
+def apply_settings(old: dict, values: dict, assets: dict | None = None, slots: dict | None = None,
+                   reviewed_all: bool = False) -> dict:
+    """The Control page's rules for saving (shared by the desktop app and the phone app). values: {path: (raw, kind)};
+    assets: {TICKER: {enabled, leveraged, trades_24h ('yes'|'no'|'?'), dividend, item_type}}; slots: {slot: [caps]}.
+    Returns the new config; raises ValueError with a readable reason."""
+    new = json.loads(json.dumps(old))
+    try:
+        for path, (raw, kind) in values.items():
+            if kind == "num":
+                val = float(raw)
+            elif kind == "int":
+                val = int(float(raw))
+            elif kind == "bool":
+                val = raw if isinstance(raw, bool) else str(raw).lower() in ("1", "true", "on", "yes")
+            elif kind == "json":
+                val = json.loads(raw) if isinstance(raw, str) else raw
+            elif kind == "time":
+                datetime.strptime(raw, "%H:%M")
+                val = raw
+            else:
+                val = raw
+            set_path(new, path, val)
+        for t, vs in (assets or {}).items():
+            a = new["assets"][t]
+            a["enabled"] = bool(vs["enabled"])
+            a["item_type"] = vs["item_type"]
+            a["leveraged"] = bool(vs["leveraged"]) and a["item_type"] not in ("stock", "dividend_stock")
+            a["trades_24h"] = {"yes": True, "no": False, "?": None}[vs["trades_24h"]]
+            a["dividend"] = bool(vs["dividend"])
+            a["inverse"] = a["item_type"] == "hedge"
+        for slot, vs in (slots or {}).items():
+            new["slots"][slot]["capacity_by_level"] = [max(0, int(float(v))) for v in vs]
+    except (ValueError, KeyError, TypeError, json.JSONDecodeError) as e:
+        raise ValueError(f"Invalid value: {e}")
+    if new["strategy"]["initial_stop_pct"] <= 0 or not 0 < new["exposure"]["max_total_invested_pct"] <= 1000:
+        raise ValueError("Stop must be > 0 and the exposure ceiling 1–1000%")
+    if new["iron_purse"]["activate_pct"] <= new["iron_purse"]["min_lock_pct"]:
+        raise ValueError("The ratchet must wake above the smallest lock")
+    for role in ("run", "chat", "warden"):
+        b = new.get("brain", {}).get(role, {})
+        if b.get("provider", "claude") != "claude" and str(b.get("model", "default")).strip() in ("", "default"):
+            raise ValueError(f"Brain: pick a {b['provider']} model for "
+                             f"{ {'run': 'trading runs', 'chat': 'chat', 'warden': 'the Warden'}[role]} (Load models)")
+    if reviewed_all:
+        new["_unconfirmed"] = []                       # saving the whole page = the user has reviewed every setting
+    else:
+        new["_unconfirmed"] = [x for x in new.get("_unconfirmed", []) if x not in values]
+    return new
+
+
 class VTabs(tk.Frame):
     """Vertical tab list (used inside the app, where 13 tabs don't fit across). Notebook-like API:
     add(frame, text=...), select(frame) / select() -> current id, tab(id, "text")."""
@@ -277,8 +329,10 @@ class VTabs(tk.Frame):
     def __init__(self, master, F):
         super().__init__(master, bg=BG)
         self.F = F
+        from dreadfox.theme import REMOTE
+        self.remote = REMOTE
         self.side = tk.Frame(self, bg=PANEL)
-        self.side.pack(side="left", fill="y")
+        self.side.pack(side="left", fill="y")                # the tab list on the left (also in the web copy)
         self.btns, self.texts, self.cur = {}, {}, None
 
     def add(self, fr, text=""):
@@ -286,9 +340,14 @@ class VTabs(tk.Frame):
         S = getattr(self.F, "scale", 1.0) or 1.0
         b = NavItem(self.side, text, lambda f=fr: self.select(f), self.F(10), min(S, 2.5), ipady=4)
         b.pack(fill="x", pady=(1, 0))
+
         self.btns[str(fr)], self.texts[str(fr)] = b, text
         if self.cur is None:
             self.select(fr)
+
+    def _flow_tabs(self):
+        from dreadfox.theme import flow
+        flow(self.side, gap=1)
 
     def select(self, fr=None):
         if fr is None:
@@ -355,10 +414,16 @@ class ControlPanel:
 
     # ---------- generic fields ----------
     def _row(self, parent, label, unconfirmed):
+        from dreadfox.theme import REMOTE
         row = tk.Frame(parent, bg=BG)
         row.pack(fill="x", padx=10, pady=2)
-        tk.Label(row, text=("⚠ " if unconfirmed else "") + label, bg=BG, fg=WARN if unconfirmed else TEXT,
-                 font=self.F(10), anchor="w", width=62).pack(side="left")
+        lbl = tk.Label(row, text=("⚠ " if unconfirmed else "") + label, bg=BG, fg=WARN if unconfirmed else TEXT,
+                       font=self.F(10), anchor="w", justify="left", width=0 if REMOTE else 62)
+        if REMOTE:                                           # web copy (phone): the label above its control
+            lbl.pack(side="top", anchor="w", fill="x")
+            row.bind("<Configure>", lambda e, l=lbl: l.config(wraplength=max(120, e.width - 10)), add="+")
+        else:
+            lbl.pack(side="left")
         return row
 
     def _field(self, parent, path, label, kind, opts):
@@ -740,6 +805,8 @@ class ControlPanel:
             threading.Thread(target=work, daemon=True).start()
         tk.Button(add, text="Add", command=do_add, bg=GOLD, fg=BG, font=self.F(10, "bold")).pack(side="left")
         add_msg.pack(side="left", padx=8)
+        from dreadfox.theme import flow
+        flow(add)                                            # web copy: the Add button wraps instead of vanishing
         tk.Label(fr, text="Universe · tick what the Fox may trade; the item type decides the equipment slot",
                  bg=BG, fg=GOLD, font=self.F(10, "bold")).pack(anchor="w", padx=10, pady=(10, 2))
         box = tk.Frame(fr, bg=BG)
@@ -814,50 +881,16 @@ class ControlPanel:
     # ---------- save ----------
     def _save(self):
         old = load()
-        new = json.loads(json.dumps(old))
+        values = {path: (v.get(), kind) for path, (v, kind) in self.vars.items()}
+        assets = {t: {"enabled": vs["enabled"].get(), "leveraged": vs["leveraged"].get(),
+                      "trades_24h": vs["trades_24h"].get(), "dividend": vs["dividend"].get(),
+                      "item_type": vs["item_type"].get()} for t, vs in self.asset_vars.items()}
+        slots = {slot: [v.get() for v in vs] for slot, vs in self.slot_vars.items()}
         try:
-            for path, (v, kind) in self.vars.items():
-                raw = v.get()
-                if kind == "num":
-                    val = float(raw)
-                elif kind == "int":
-                    val = int(float(raw))
-                elif kind == "bool":
-                    val = bool(raw)
-                elif kind == "json":
-                    val = json.loads(raw)
-                elif kind == "time":
-                    datetime.strptime(raw, "%H:%M")
-                    val = raw
-                else:
-                    val = raw
-                set_path(new, path, val)
-            for t, vs in self.asset_vars.items():
-                a = new["assets"][t]
-                a["enabled"] = vs["enabled"].get()
-                a["leveraged"] = vs["leveraged"].get() and vs["item_type"].get() not in ("stock", "dividend_stock")
-                a["trades_24h"] = {"yes": True, "no": False, "?": None}[vs["trades_24h"].get()]
-                a["dividend"] = vs["dividend"].get()
-                a["item_type"] = vs["item_type"].get()
-                a["inverse"] = a["item_type"] == "hedge"
-            for slot, vs in self.slot_vars.items():
-                new["slots"][slot]["capacity_by_level"] = [max(0, int(float(v.get()))) for v in vs]
-        except (ValueError, KeyError, json.JSONDecodeError) as e:
-            messagebox.showerror("Not saved", f"Invalid value: {e}", parent=self.top)
+            new = apply_settings(old, values, assets, slots, reviewed_all=True)
+        except ValueError as e:
+            messagebox.showerror("Not saved", str(e), parent=self.top)
             return
-        if new["strategy"]["initial_stop_pct"] <= 0 or not 0 < new["exposure"]["max_total_invested_pct"] <= 1000:
-            messagebox.showerror("Not saved", "Stop must be > 0 and the exposure ceiling 1–1000%", parent=self.top)
-            return
-        if new["iron_purse"]["activate_pct"] <= new["iron_purse"]["min_lock_pct"]:
-            messagebox.showerror("Not saved", "The ratchet must wake above the smallest lock", parent=self.top)
-            return
-        for role in ("run", "chat", "warden"):
-            b = new.get("brain", {}).get(role, {})
-            if b.get("provider", "claude") != "claude" and b.get("model", "default").strip() in ("", "default"):
-                messagebox.showerror("Not saved", f"Brain: pick a {b['provider']} model for "
-                                     f"{ {'run': 'trading runs', 'chat': 'chat', 'warden': 'the Warden'}[role]} (Load models)", parent=self.top)
-                return
-        new["_unconfirmed"] = []                       # saving = the user has reviewed every setting
         save(new, old)
         self.cfg = new
         self._say(f"Saved {datetime.now():%H:%M:%S}. The Fox uses these from his next run.")
@@ -931,7 +964,8 @@ class Inventory:
             self.portrait = self.portrait_loader(max(40, round(self.H * 0.45)))
 
     def _on_resize(self, e):
-        k = max(0.3, min(e.width / 760, e.height / 660))
+        from dreadfox.theme import REMOTE
+        k = max(0.3, e.width / 760 if REMOTE else min(e.width / 760, e.height / 660))   # web copy: fill the width
         if abs(k - self.k) / self.k < 0.04:
             return
         if getattr(self, "_rs", None):

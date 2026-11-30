@@ -258,6 +258,10 @@ def main():
                     wards.status_from_account(max_age_min=14)
                 except Exception as e:
                     print(f"watcher: off-hours ward check failed: {e}", flush=True)
+                try:                                   # level-ups are the watcher's job, not the Fox's
+                    game.level_up_if_ready(log=lambda m: print(f"watcher: {m}", flush=True))
+                except Exception as e:
+                    print(f"watcher: level-up check failed: {e}", flush=True)
             time.sleep(60)
             continue
         if not logged_in:
@@ -315,6 +319,7 @@ def main():
                                                    "price": quotes[s_]["price"]}
                                                   for s_, p_ in positions.items() if s_ in quotes]})
                 game.sync()
+                game.level_up_if_ready(log=lambda m: print(f"watcher: {m}", flush=True))
                 try:
                     from dreadfox import wards
                     pending += wards.run(broker, float(prof["portfolio_cash"]), positions, quotes,

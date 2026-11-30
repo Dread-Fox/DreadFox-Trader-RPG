@@ -23,9 +23,10 @@ def sandbox(tmp_path, monkeypatch):
 
 
 def test_propose_waits_for_apply(sandbox):
+    before = json.loads(sandbox.read_text())["exposure"]["max_total_invested_pct"]       # the user's current value
     r = settings.propose("exposure.max_total_invested_pct", "200", "user asked")
-    assert r["status"] == "pending_user_apply" and r["old"] == 250.0 and r["new"] == 200.0 and r["locked"]
-    assert json.loads(sandbox.read_text())["exposure"]["max_total_invested_pct"] == 250.0   # unchanged
+    assert r["status"] == "pending_user_apply" and r["old"] == before and r["new"] == 200.0 and r["locked"]
+    assert json.loads(sandbox.read_text())["exposure"]["max_total_invested_pct"] == before   # unchanged
     settings.apply(r["id"])
     assert json.loads(sandbox.read_text())["exposure"]["max_total_invested_pct"] == 200.0
     assert settings._read(settings.PENDING, []) == []

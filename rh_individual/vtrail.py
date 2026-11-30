@@ -1,4 +1,6 @@
-"""Virtual trailing orders: trailing stops (sells) and trailing buys that THIS app manages outside regular hours.
+"""Virtual trailing orders that THIS app manages: trailing BUYS at every hour (Robinhood's API has no working
+trailing buy), and trailing stops (sells) outside regular hours (in regular hours a sell becomes a real Robinhood
+trailing stop).
 
 Robinhood's own stop and trailing-stop orders only work in the regular session (9:30-16:00 ET). Outside it
 (pre-market, after-hours, the overnight 24 Hour Market) a virtual trail is kept here instead:
@@ -112,9 +114,11 @@ def cancel(vid: str, reason: str = "") -> dict:
     with _locked():
         items = load()
         v = next((x for x in items if x["id"] == vid), None)
-        if not v or v["status"] not in ("active", "handed_over"):
+        fired = v is not None and v["status"] == "triggered" and not v.get("filled")
+        if not v or (v["status"] not in ("active", "handed_over") and not fired):
             raise b.GuardError(f"no active virtual trail {vid}")
-        rh_order = v.get("rh_order") if v["status"] == "handed_over" else None
+        rh_order = (v.get("rh_order") if v["status"] == "handed_over"
+                    else (v.get("result") or {}).get("order_id") if fired else None)
         v.update(status="cancelled", ended=_now(), end_reason=reason)
         save(items)
     if rh_order:
@@ -217,13 +221,50 @@ def take_back(v: dict) -> dict:
     return v
 
 
+def reconcile_holdings(items: list, held: dict) -> list:
+    """Pure: trailing SELLS must match shares still held. All gone: cancelled; fewer: cut to the whole shares left
+    (several trails on one ticker share them, oldest first). Returns [(kind, id, text)]; changes items in place."""
+    events, left = [], {}
+    for v in sorted(items, key=lambda x: x.get("created", "")):
+        if v.get("side") != "sell" or v.get("status") not in ("active", "handed_over"):
+            continue
+        sym = v["symbol"]
+        avail = left.setdefault(sym, int(float(held.get(sym, 0) or 0)))
+        if avail <= 0:
+            v.update(status="cancelled", ended=_now(),
+                     end_reason="auto-cancelled: the shares are no longer held (sold elsewhere)")
+            events.append(("auto_cancelled", v["id"], f"{sym}: no shares left to sell"))
+        elif v["qty"] > avail:
+            events.append(("reduced", v["id"], f"{sym}: {v['qty']} -> {avail} (only {avail} whole shares left)"))
+            v["qty"] = avail
+            left[sym] = 0
+        else:
+            left[sym] = avail - v["qty"]
+    return events
+
+
 def step(now_phase: str | None = None) -> list:
     """One pass over the active trails; returns what happened (for logs/tests)."""
     ph = now_phase or b.phase()
     items, events = load(), []
+    if any(v.get("side") == "sell" and v.get("status") in ("active", "handed_over") for v in items):
+        try:                                            # are the shares behind each trailing sell still there?
+            for kind, vid, text in reconcile_holdings(items, b.positions()):
+                v = next(x for x in items if x["id"] == vid)
+                if kind == "auto_cancelled" and v.get("rh_order"):
+                    try:
+                        b.cancel(v["rh_order"], f"virtual trail {vid} auto-cancelled: shares no longer held")
+                    except Exception:
+                        pass
+                b.journal("VTRAIL_" + kind.upper(), id=vid, symbol=v["symbol"], detail=text)
+                _notify(f"🛡 {text}: the virtual trailing sell {vid} was "
+                        + ("cancelled automatically." if kind == "auto_cancelled" else "cut to the shares still held."))
+                events.append((kind, vid, text))
+        except Exception as e:                          # a failed holdings read never cancels anything
+            events.append(("error", "holdings", f"{type(e).__name__}: {e}"))
     for v in items:
-        if v["status"] not in ("active", "handed_over"):
-            continue
+        if v["status"] not in ("active", "handed_over", "triggered") or v.get("filled"):
+            continue                                    # (a fired order is followed until it fills or ends)
         try:
             if v["status"] == "triggered":                  # fired: follow its limit order until it fills
                 oid = (v.get("result") or {}).get("order_id")
@@ -275,6 +316,7 @@ def step(now_phase: str | None = None) -> list:
             hist.append([int(time.time()), round(px, 4), v["level"], round(v["anchor"], 4)])
             del hist[:-HIST_MAX]
             if not hit:
+                v.pop("waiting", None)                      # not triggered now: no stale "held" reason
                 continue
             try:
                 res = _fire(v, ph, q)
@@ -293,6 +335,7 @@ def step(now_phase: str | None = None) -> list:
             _notify(f"🛡 {v['symbol']}: virtual trailing {v['side']} {v['id']} fired at {px:,.2f} (level "
                     f"{v['level']:,.2f}); limit order sent for {v['qty']} shares ({ph} session).")
         except Exception as e:                              # one bad ticker never stops the others
+            v["waiting"] = str(e)                           # the current reason it can't act (shown in the app)
             events.append(("error", v["id"], f"{type(e).__name__}: {e}"))
     _merge_save(items)
     return events

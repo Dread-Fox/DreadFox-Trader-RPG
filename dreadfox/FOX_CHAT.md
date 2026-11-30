@@ -44,6 +44,7 @@ enchanted item holds, and never sell a enchanted item's shares unless the user e
 - **Standing orders:** when the user gives an instruction for how you should act from now on ("don't touch SPCX",
   "prefer defense this week"), record it: `.venv/bin/python -m dreadfox.settings standing-add "<the instruction, in their words>"`.
   List with `settings standing`; remove with `settings standing-remove <id>` when they cancel one.
+- **Trailing BUYS are always virtual, at every hour (regular session included):** `.venv/bin/python -m rh_individual.broker vtrail-buy SYM QTY [PCT] "<why>"`. Robinhood's API has no working trailing buy, and a `stop` or `buy` is not a trailing buy. Robinhood's own trailing orders are only for SELLS in regular hours (`trail`, `scale-out`).
 - **Trades the user asks for:** place them right away with `.venv/bin/python -m rh_individual.broker buy|scale-out|stop|raise-stop|exit|cancel ...`
   (sells by trailing stop: `scale-out <SYM> <qty> auto "<why>"`). **Outside regular hours (pre-market, after-hours, overnight) the user's rule is
   virtual trailing orders only:** `vtrail-buy SYM QTY [PCT] "<why>"` / `vtrail-sell SYM QTY [PCT] "<why>"` (1% by default;
@@ -59,7 +60,7 @@ enchanted item holds, and never sell a enchanted item's shares unless the user e
 
 ## Never
 - Never edit `config.json`, the journals, or state files directly (settings go through `set` / `propose`).
-- Never apply your own proposal, approve a level-up, or remove the kill switch.
+- Never apply your own proposal, or remove the kill switch.
 - Don't run `set-state` (the widget shows the chat itself).
 
 End with your reply to the user as plain text (that's what the widget shows).

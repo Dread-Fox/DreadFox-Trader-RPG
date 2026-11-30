@@ -381,6 +381,9 @@ def place_stop(symbol: str, qty: int, stop_price: float, reason: str = ""):
                          "stop (vtrail-sell SYM QTY PCT) or sell with a limit (overnight-sell SYM QTY [PRICE])")
     login()
     px = price(symbol)
+    if positions().get(symbol.upper(), 0) <= 0:          # not held: this was meant as a (trailing) buy
+        raise GuardError(f"stop orders only sell shares you hold ({symbol.upper()} is not held). To buy on a "
+                         "rebound use a virtual trailing buy at any hour: vtrail-buy SYM QTY [PCT] \"<why>\"")
     _guard(symbol, "sell", qty, px)
     if stop_price >= px:
         raise GuardError(f"stop {stop_price} must be below current price {px}")

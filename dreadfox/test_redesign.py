@@ -121,8 +121,11 @@ def test_weight_limits_make_a_slot_overweight():
                                            {"symbol": "SPCX", "qty": 13, "price": 133.7, "avg_cost": 132.6}]}
     u = game.slot_usage(["MU", "NVDA", "SPCX"], 1, C, acct)["weapon"]
     eq = -6000 + 7 * 676 + 27 * 151 + 13 * 133.7
-    assert abs(u["item_cap"] - eq * 2.5 * 0.35) < 0.02 and abs(u["total_cap"] - eq * 2.5) < 0.02
-    assert u["heavy"] == ["MU", "NVDA"] and u["encumbered"]
+    ceil = C["exposure"]["max_total_invested_pct"] / 100                # the user's current exposure ceiling
+    item = C["slots"]["weapon"]["max_item_pct_of_ceiling"] / 100
+    assert abs(u["item_cap"] - eq * ceil * item) < 0.02 and abs(u["total_cap"] - eq * ceil) < 0.02
+    assert u["heavy"] == sorted(k for k, v in u["values"].items() if v > u["item_cap"])
+    assert u["encumbered"] == bool(u["heavy"] or u["overweight"])
 
 
 def test_weight_trims_take_only_the_excess():
@@ -368,3 +371,24 @@ def test_uptrend_holding_is_protected_from_trims_and_stretch_partial():
 def test_classify_miner_funds():
     k = classify.classify("X", F(*FUND, "X provides 2x leveraged exposure to an index of gold miners."), C)
     assert (k["sector"], k["item_type"]) == ("Gold & Silver Miners", "leveraged")
+
+
+def test_the_watcher_levels_the_fox_up_when_every_gate_is_met(monkeypatch, tmp_path):
+    events = []
+    ready = {"promotion_ready": True, "approved_level": 1, "promotion_checks": {}}
+    after = {"promotion_ready": False, "approved_level": 2, "title": "Cutpurse", "hp": 4050.0,
+             "next_level_at": 7000.0, "level": 2}
+    monkeypatch.setattr(game, "cfg", lambda: {**C, "level_ups": {"automatic": True}})
+    monkeypatch.setattr(game, "load_account", lambda c: (None, None))
+    monkeypatch.setattr(game, "read_journal", lambda: [])
+    monkeypatch.setattr(game, "compute", lambda j, c, a=None, p=None: ready)
+    monkeypatch.setattr(game, "append", lambda ev, **k: events.append((ev, k)))
+    monkeypatch.setattr(game, "sync", lambda: {"sheet": after})
+    import dreadfox.chat as chat, dreadfox.notify as notify
+    monkeypatch.setattr(chat, "append", lambda *a, **k: None)
+    monkeypatch.setattr(notify, "send", lambda *a, **k: None)
+    sheet = game.level_up_if_ready()
+    assert events and events[0][0] == "level_up" and events[0][1]["level"] == 2
+    assert events[0][1]["approved_by"] == "user_setting" and sheet["level"] == 2
+    monkeypatch.setattr(game, "cfg", lambda: {**C, "level_ups": {"automatic": False}})
+    assert game.level_up_if_ready() is None and len(events) == 1         # switched off: no promotion

@@ -26,7 +26,8 @@ from dreadfox.widget import (AGENT_STATE, ANIM, BAR, BG, GOLD_T, MUTED, PANEL, P
                              _text_factor, load_frames)
 
 HERE = Path(__file__).resolve().parent
-PREFS = game.STATE / "app_window.json"
+PREFS = game.STATE / ("app_window_remote.json" if os.environ.get("DREADFOX_REMOTE") == "1"   # the web copy keeps
+                      else "app_window.json")                                            # its own zoom/text size
 KILL = HERE / "KILL"
 ICON = HERE / "assets" / "icon.png"
 PAGES = [("overview", "🦊", "Overview"), ("chat", "💬", "Chat"), ("scanner", "📡", "Scanner"),
@@ -88,38 +89,20 @@ def text_scale() -> float:
     return clamp_text_scale(_prefs().get("text_scale", 1.0))
 
 
-MANUAL_BRIEF = ("The user pressed Run trading loop in the app: do a full trading loop now. Check everything you "
-                "normally do: the account, margin and wards; news for your holdings, open raids and deployed items; "
-                "which enchanted items are deployed and whether their item watcher and the virtual-trail service are "
-                "still running (raid services, items status, broker vtrails, broker open-orders); the plan; then "
-                "make the trades the plan and your rules call for, with the order types this session allows.")
-
 
 def run_trading_loop(app):
     """The Overview's ▶ Run trading loop: start a full Fox trading loop (session 'manual') now."""
     from tkinter import messagebox
-    import subprocess
-    if app.running_session():
-        r = app.running_session()
-        messagebox.showinfo("Fox run", f"The Fox is already running ({r[0]} since {r[1]}). Try again when it ends.",
-                            parent=app.root)
-        return
+    from dreadfox import actions
     if not messagebox.askyesno("Run trading loop", "Start a full trading loop now?\n\nThe Fox checks the account, "
                                "margin, news, his enchanted items and virtual trailing orders, then makes the trades "
                                "his rules call for — with real money (outside regular hours: virtual trailing orders "
                                "only). It runs on his model and reports in chat.", parent=app.root):
         return
-    trig = game.STATE / f"trigger-manual-{datetime.now():%Y%m%d-%H%M%S}.json"
-    trig.write_text(json.dumps([{"type": "manual", "by": "user", "note": MANUAL_BRIEF}]))
-    subprocess.Popen(["systemd-run", "--user", "--collect", f"--unit=dreadfox-manual-{datetime.now():%Y%m%d%H%M%S}",
-                      f"--working-directory={HERE.parent}", "--property=TimeoutStartSec=45min",
-                      str(HERE / "run_fox.sh"), "manual", str(trig)],
-                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        from dreadfox import chat
-        chat.append("system", "▶ You started a trading loop; the Fox reports here when it's done.", note=True)
-    except Exception:
-        pass
+        actions.start_manual_loop(where="the app")
+    except RuntimeError as e:
+        messagebox.showinfo("Fox run", str(e), parent=app.root)
 
 
 class ChatView:
@@ -138,7 +121,8 @@ class ChatView:
         self.status = tk.Label(head, text="", fg=MUTED, bg=BG, font=F(9))
         self.status.pack(side="right", padx=(0, px(6)))
         self.log = tk.Text(self.box, width=1, height=lines, wrap="word", bg=PANEL, fg=TEXT, relief="flat",
-                           font=F(10), padx=px(6), pady=px(4), highlightthickness=0, cursor="arrow")
+                           font=F(10), padx=px(6), pady=px(4), highlightthickness=0,
+                           cursor="none" if REMOTE else "arrow")
         self.log.pack(fill="both", expand=True, pady=(px(2), px(4)))
         for tag, col in (("user", "#9fd0f0"), ("fox", TEXT), ("system", MUTED), ("warden", WARDEN_C)):
             self.log.tag_configure(tag, foreground=col)
@@ -146,8 +130,9 @@ class ChatView:
             self.log.tag_configure(tag, foreground=col, font=F(10, "bold"))
         self.log.tag_configure("showall", foreground="#9fd0f0", underline=True)
         self.log.tag_bind("showall", "<Button-1>", lambda e: self._show_all())
-        self.log.tag_bind("showall", "<Enter>", lambda e: self.log.config(cursor="hand2"))
-        self.log.tag_bind("showall", "<Leave>", lambda e: self.log.config(cursor="arrow"))
+        if not REMOTE:
+            self.log.tag_bind("showall", "<Enter>", lambda e: self.log.config(cursor="hand2"))
+            self.log.tag_bind("showall", "<Leave>", lambda e: self.log.config(cursor="arrow"))
         self.log.config(state="disabled")
         self.pending = tk.Frame(self.box, bg=BG)
         self.pending.pack(fill="x")
@@ -289,12 +274,13 @@ class App:
                        ("<Control-backslash>", None)):
             self.root.bind(seq, lambda e, d=d: self.set_text_scale(1.0 if d is None else self.text_scale + d))
         self._style()
+        theme.touch(self.root, self.px)                # web copy (phone): drag to scroll, no cursor
 
         self.root.grid_columnconfigure(1, weight=1)
         self.root.grid_rowconfigure(0, weight=1)
         self.side = tk.Frame(self.root, bg=PANEL)
-        self.side.grid(row=0, column=0, sticky="ns")
         self.body = tk.Frame(self.root, bg=BG)
+        self.side.grid(row=0, column=0, sticky="ns")      # the page menu on the left (also in the web copy)
         self.body.grid(row=0, column=1, sticky="nsew")
         self.body.grid_rowconfigure(0, weight=1)
         self.body.grid_columnconfigure(0, weight=1)
@@ -313,6 +299,7 @@ class App:
         self.pause_btn.pack(side="bottom", fill="x", pady=(0, self.px(2)), ipady=self.px(6))
         tk.Frame(self.side, bg=theme.EDGE, height=1).pack(side="bottom", fill="x", padx=self.px(10),
                                                          pady=(0, self.px(6)))
+
         self.compact = None
 
         self.chats = []
@@ -392,11 +379,11 @@ class App:
     def _on_root_resize(self, e):
         if e.widget is not self.root:
             return
-        compact = e.width < self.px(760)
+        compact = REMOTE or e.width < self.px(760)          # the web copy (phone view): always one column
         if compact != self.compact:
             self.compact = compact
             for k, (b, icon, label) in self.nav.items():
-                b.btn.config(text=icon if compact else f"{icon}  {label}")
+                b.btn.config(text=label if REMOTE else icon if compact else f"{icon}  {label}")   # no emoji font there
             self._sync_pause()
             self._rh_show(self.rh)
             self._layout_overview()
@@ -522,13 +509,17 @@ class App:
             self._vt_title.pack(fill="x")
         for v in items:
             if v["id"] not in self.vt_rows:
-                lbl = tk.Label(self.vt_box, text="", fg=TEXT, bg=PANEL, font=self.F(9), justify="left", anchor="w")
+                row = tk.Frame(self.vt_box, bg=PANEL)
+                row.pack(fill="x", pady=(self.px(3), 0))
+                tk.Button(row, text="Cancel", bg=BG, fg="#e0904a", font=self.F(9), padx=self.px(6),
+                          command=lambda vid=v["id"]: self._cancel_vtrail(vid)).pack(side="right", anchor="n")
+                lbl = tk.Label(row, text="", fg=TEXT, bg=PANEL, font=self.F(9), justify="left", anchor="w")
+                lbl.pack(side="left", fill="x", expand=True)
                 cv = tk.Canvas(self.vt_box, height=self.px(70), bg=BG, highlightthickness=0)
-                lbl.pack(fill="x", pady=(self.px(3), 0))
                 cv.pack(fill="x", pady=(self.px(1), self.px(2)))
                 cv.bind("<Configure>", lambda e, vid=v["id"]: self._draw_vtrail_chart(vid))
-                self.vt_rows[v["id"]] = (lbl, cv)
-            lbl, cv = self.vt_rows[v["id"]]
+                self.vt_rows[v["id"]] = (row, cv, lbl)
+            _, cv, lbl = self.vt_rows[v["id"]]
             lbl.config(text=self.vtrail_line(v))
             cv._vt = v
             self._draw_vtrail_chart(v["id"])
@@ -537,8 +528,28 @@ class App:
         self._wrap_vtrails(self.ov_left.winfo_width())
 
     def _wrap_vtrails(self, width):
-        for lbl, _ in self.vt_rows.values():
-            lbl.config(wraplength=max(120, width - self.px(30)))
+        for _, _, lbl in self.vt_rows.values():
+            lbl.config(wraplength=max(120, width - self.px(110)))       # room for the Cancel button
+
+    def _cancel_vtrail(self, vid):
+        """The Overview's Cancel on a pending virtual trailing order (and its working limit order, if it fired)."""
+        from tkinter import messagebox
+        v = next((x for x in self.pending_vtrails() if x["id"] == vid), None)
+        if not v:
+            return
+        what = f"{'sell' if v['side'] == 'sell' else 'buy'} {v['qty']} {v['symbol']} ({v['trail_pct']:g}% trail)"
+        extra = ("\n\nIt has already fired: its limit order at Robinhood is cancelled too (shares that already "
+                 "filled stay)." if v.get("status") == "triggered" else "")
+        if not messagebox.askyesno("Cancel virtual trailing order", f"Cancel the virtual trailing {what}?{extra}",
+                                   parent=self.root):
+            return
+        try:
+            from rh_individual import vtrail
+            vtrail.cancel(vid, "cancelled by the user on the Overview")
+            chat_mod.append("system", f"🛡 You cancelled the virtual trailing {what} ({vid}).", note=True)
+        except Exception as ex:
+            messagebox.showerror("Cancel", f"Could not cancel {vid}: {ex}", parent=self.root)
+        self._vt_seen = None                                            # redraw at the next refresh
 
     def _draw_vtrail_chart(self, vid):
         """Mini chart: the last ~12 trading hours (5-min closes, all sessions) then the 30-s checks since the
@@ -928,6 +939,7 @@ class App:
         self.scan_btn = tk.Button(head, text="Rescan now", bg=PANEL, fg=TEXT, relief="flat", font=F(10),
                                   command=self._scanner_rescan)
         self.scan_btn.pack(side="right")
+        theme.flow(head)
         pw = tk.PanedWindow(pg, orient="vertical", bg=BG, sashwidth=px(5), bd=0)
         pw.pack(fill="both", expand=True, padx=px(10), pady=(0, px(10)))
 
@@ -1028,6 +1040,7 @@ class App:
         self.bt_verdict.pack(side="left", padx=px(10))
         self.bt_ts = tk.Label(head, text="", bg=PANEL, fg=MUTED, font=F(9))
         self.bt_ts.pack(side="right", padx=px(8))
+        theme.flow(head)
         self.bt_cv = tk.Canvas(pg, bg=BG, highlightthickness=0)
         self.bt_cv.pack(fill="both", expand=True)
         tk.Label(pg, text="Each regiment is a price level; real levels hold ≥ the anti-spoofing share of the largest "
@@ -1245,6 +1258,8 @@ class App:
         for tag, col in (("deployed", "#7ed957"), ("live", "#b8e07a"), ("candidate", TEXT),
                          ("retired", MUTED), ("ready", "#9fd0f0"), ("champion", GOLD_T)):
             self.wd_tv.tag_configure(tag, foreground=col)
+        for fr_ in (head, bar, bbar):                    # web copy: toolbars wrap instead of losing buttons
+            theme.flow(fr_)
         self._wd_seen, self._wd_open = None, set()
         self.wd_notes.bind("<<TreeviewSelect>>", lambda e: self._warden_bp_detail())
         self.wd_tv.bind("<<TreeviewSelect>>", lambda e: self._warden_detail())
@@ -1582,7 +1597,7 @@ class App:
                "connecting": "#d9a441"}.get(st["status"], MUTED)
         label = {"connected": "Robinhood", "needs_login": "Reconnect", "offline": "Offline",
                  "connecting": "Connecting…"}.get(st["status"], "Robinhood")
-        self.rh_btn.config(text="●" if self.compact else f"●  {label}", fg=col)
+        self.rh_btn.config(text=f"● {label}" if REMOTE else "●" if self.compact else f"●  {label}", fg=col)
 
     def reconnect(self):
         """Log the broker in again (saved session first, then your credentials file). If Robinhood asks
@@ -1663,7 +1678,8 @@ class App:
     def _sync_pause(self):
         paused = KILL.exists()
         icon, label = ("▶", "Resume") if paused else ("⏸", "Pause")
-        self.pause_btn.config(text=icon if self.compact else f"{icon}  {label}", fg="#e0904a" if paused else TEXT)
+        self.pause_btn.config(text=label if REMOTE else icon if self.compact else f"{icon}  {label}",
+                              fg="#e0904a" if paused else TEXT)
 
     # ---------- loop ----------
     def refresh(self):

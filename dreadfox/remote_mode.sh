@@ -14,7 +14,7 @@ case "${1:-status}" in
     systemctl --user enable --now $UNITS 2>/dev/null      # on now, and at every boot
     sleep 4
     systemctl --user is-active $UNITS
-    echo "Remote mode ON: open https://zenkoagent.dreadfoxtrader.com/vnc.html (VNC password: ~/.config/dreadfox/vnc_password.txt)"
+    echo "Remote mode ON: open https://zenkoagent.dreadfoxtrader.com/vnc.html?autoconnect=1&resize=scale&reconnect=1&reconnect_delay=2000 (VNC password: ~/.config/dreadfox/vnc_password.txt)"
     ;;
   off)
     systemctl --user disable --now dreadfox-remote-app.service dreadfox-remote-web.service dreadfox-remote-vnc.service 2>/dev/null

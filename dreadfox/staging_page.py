@@ -129,6 +129,9 @@ class StagingPage:                                           # kept name: the ap
             tv.tag_configure("item", foreground=GOLD)
             tv.tag_configure("muted", foreground=MUTED)
             cell_tooltips(tv, F)
+        from dreadfox.theme import flow
+        for fr_ in (head, tbar, bbar):                       # web copy: toolbars wrap instead of losing buttons
+            flow(fr_)
         self.champ_rows, self.ch_rows, self.filter, self._seen = {}, {}, None, None
         self.tick()
 

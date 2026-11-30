@@ -2,7 +2,7 @@
 Description=Dread Fox remote mode: virtual screen :7 (localhost only, VNC password)
 
 [Service]
-ExecStart=/usr/bin/Xvnc :7 -localhost -rfbauth %h/.config/dreadfox/vncpasswd -geometry 1600x1000 -depth 24 -alwaysshared
+ExecStart=/usr/bin/Xvnc :7 -localhost -rfbauth %h/.config/dreadfox/vncpasswd -geometry 900x1700 -depth 24 -alwaysshared
 Restart=always
 
 [Install]

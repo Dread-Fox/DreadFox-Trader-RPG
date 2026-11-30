@@ -3,6 +3,7 @@
 apply(root, F) sets the defaults for every Tk/ttk widget created afterwards; nav_item() builds a
 sidebar entry with the gold selection bar on its left.
 """
+import os
 import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import ttk
@@ -146,3 +147,109 @@ def cell_tooltips(tv, F, size: int = 10, wrap_chars: int = 90):
     tv.bind("<MouseWheel>", hide, add="+")
     tv.bind("<Button-4>", hide, add="+")
     tv.bind("<Button-5>", hide, add="+")
+
+
+# ---------------- the web copy (phone view through the tunnel) ----------------
+REMOTE = os.environ.get("DREADFOX_REMOTE") == "1"
+
+
+def flow(frame, gap: int = 3, force: bool = False):
+    """Web copy only (or force): the frame's packed children flow onto more lines when they don't fit across,
+    instead of the right-hand ones being pushed off the screen. Left-packed widgets first, then the right-packed
+    ones in the order they appear on screen."""
+    if not (REMOTE or force):
+        return
+    kids = frame.pack_slaves()
+    if not kids:
+        return
+    side = {k: k.pack_info().get("side", "top") for k in kids}
+    order = [k for k in kids if side[k] != "right"] + [k for k in kids if side[k] == "right"][::-1]
+    for k in kids:
+        k.pack_forget()
+    frame.pack_propagate(False)
+    t = tk.Text(frame, wrap="char", bd=0, highlightthickness=0, height=1, bg=frame.cget("bg"),
+                cursor="none" if REMOTE else "arrow",
+                padx=0, pady=0, takefocus=0)
+    t.pack(fill="both", expand=True)
+    for k in order:
+        t.window_create("end", window=k, padx=gap, pady=2)
+        k.lift(t)                                        # created before the text widget: bring it to the front
+    t.config(state="disabled")
+    seen = {"w": None}
+
+    def fit(e=None):
+        w = frame.winfo_width()
+        if e is not None and w == seen["w"]:
+            return
+        seen["w"] = w
+        frame.config(height=2000)
+        t.update_idletasks()
+        vis = [k for k in order if k.winfo_ismapped()]
+        frame.config(height=(max((k.winfo_y() + k.winfo_height() for k in vis), default=24) + 4))
+    frame.bind("<Configure>", lambda e: frame.after_idle(lambda: fit(e)), add="+")
+    frame.after(150, fit)
+
+
+def touch(root, px=lambda v: v):
+    """Web copy (phone): one-finger drag scrolls whatever list, text or page is under the finger (a tap still
+    clicks); no mouse cursor is drawn; scrollbars are thicker."""
+    if not REMOTE:
+        return
+    st = ttk.Style(root)
+    st.configure("Vertical.TScrollbar", arrowsize=px(18))
+    st.configure("Horizontal.TScrollbar", arrowsize=px(18))
+    state = {"w": None, "y": 0, "acc": 0.0, "moved": False}
+
+    def scrollable(w):
+        while w is not None:
+            if isinstance(w, (tk.Entry, ttk.Entry, ttk.Combobox, ttk.Scrollbar, tk.Scrollbar, tk.Scale)):
+                return None                              # typing / choosing / dragging a bar: not a scroll
+            if isinstance(w, (tk.Text, tk.Listbox, ttk.Treeview)):
+                return w
+            if isinstance(w, tk.Canvas) and str(w.cget("scrollregion")).strip():
+                y0, y1 = w.yview()
+                if y1 - y0 < 0.999:                      # only when there is more to see
+                    return w
+            w = getattr(w, "master", None)
+        return None
+
+    def unit_px(w):
+        if isinstance(w, ttk.Treeview):
+            return int(float(ttk.Style(w).lookup("Treeview", "rowheight") or 20))
+        try:
+            return tkfont.Font(font=w.cget("font")).metrics("linespace")
+        except tk.TclError:
+            return 20
+
+    def press(e):
+        state.update(w=scrollable(e.widget), y=e.y_root, acc=0.0, moved=False)
+
+    def drag(e):
+        w = state["w"]
+        if w is None:
+            return
+        dy = e.y_root - state["y"]
+        state["y"] = e.y_root
+        if not state["moved"] and abs(dy) < 4:
+            return
+        state["moved"] = True
+        try:
+            if isinstance(w, tk.Canvas):
+                x0, y0, x1, y1 = (float(v) for v in str(w.cget("scrollregion")).split())
+                w.yview_moveto(max(0.0, w.yview()[0] - dy / max(1.0, y1 - y0)))
+            else:
+                state["acc"] += dy
+                u = unit_px(w)
+                n = int(state["acc"] / u)
+                if n:
+                    w.yview_scroll(-n, "units")
+                    state["acc"] -= n * u
+        except tk.TclError:
+            pass
+        return "break" if isinstance(w, tk.Text) else None   # no text selection while scrolling
+
+    root.option_add("*Cursor", "none")
+    root.config(cursor="none")
+    root.bind_all("<ButtonPress-1>", press, add="+")
+    root.bind_all("<B1-Motion>", drag, add="+")
+

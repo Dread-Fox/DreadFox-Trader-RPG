@@ -693,10 +693,25 @@ journalctl --user -u dreadfox-watcher -f                      # watcher log
 
 ## Remote access (browser, through a Cloudflare tunnel)
 
-The app can be used from any browser at `https://zenkoagent.dreadfoxtrader.com/vnc.html?autoconnect=1&resize=scale`:
+The app can be used from any browser at `https://zenkoagent.dreadfoxtrader.com/vnc.html?autoconnect=1&resize=scale&reconnect=1&reconnect_delay=2000`:
 a **web copy** of the app runs on its own virtual screen (TigerVNC `:7`, localhost only) next to your desktop window,
 shown by noVNC (`127.0.0.1:6080`) and published by the tunnel (`dreadfox-tunnel.service`). Both copies use the same
 files, so actions in one show in the other within seconds; while the desktop window is open only it polls Robinhood.
 Protection: **Cloudflare Access** (one-time code to the emails in the Access policy) and the **VNC password**
 (`~/.config/dreadfox/vnc_password.txt`, readable only by you). `dreadfox/remote_mode.sh on|off|status` starts or
-stops the web copy (and whether it starts at boot). Works only while this PC is on and online.
+stops the web copy (and whether it starts at boot).
+On a phone the web copy uses a portrait one-column layout with its own zoom and text size: tap = click,
+one-finger drag scrolls lists, chat and pages, the menu is a bar across the top; noVNC's side panel (the tab on
+the left edge) has a keyboard button for typing. Works only while this PC is on and online.
+
+## The mobile web app (phone)
+
+`https://zenkoagent.dreadfoxtrader.com/m/` is a real phone web page (native scrolling, the phone keyboard), behind
+the same Cloudflare Access login, served by `dreadfox.mobile` (`dreadfox-mobile.service`, 127.0.0.1:6090; the
+tunnel routes `/m/` there and everything else to the VNC view). Tabs: **Overview** (HP, cash, margin and the Brink
+Ward, the Fox's status, pending virtual trailing orders with charts and Cancel, holdings), **Chat** (talk to the Fox,
+Run trading loop, Clear), **Champions** and **Inventory** (tap a strategy to see how it trades), **Controls** (Pause /
+Resume, Run trading loop, Forge now, Hunt now). It reads the same files and calls the same functions as the
+desktop app. It refuses any request that did not come through Cloudflare Access, and actions need a header other
+websites cannot send. Open a tab directly with `/m/#chat`, `/m/#champions`, etc.
+

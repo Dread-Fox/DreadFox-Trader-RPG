@@ -182,6 +182,19 @@ def plan(session: str = "preclose") -> dict:
     bp = float(acct.get("buying_power", acct["cash"]))
 
     manage, raids = [], open_raids()
+    # trend data first: managing open raids below needs it (it was loaded after them: UnboundLocalError)
+    prices = {sym: m["last"] for sym, m in mk.items()}
+    prices.update({p["symbol"]: float(p["price"]) for p in acct["positions"]})
+    dc = c.get("dividend_capture", {})
+    divcal = dividends.calendar(c, prices) if dc.get("enabled") else {}
+    pat = c.get("patience", {})
+    health = {}
+    if pat.get("enabled"):
+        try:
+            from dreadfox import indicators
+            health = indicators.health_for(sorted(held), live=prices)
+        except Exception as e:                    # offline: no trend data; nothing is protected or added
+            health = {}
     for r in raids:
         sym = r["symbol"]
         if held.get(sym, 0) < float(r["qty"]):
@@ -222,18 +235,6 @@ def plan(session: str = "preclose") -> dict:
             atrs[p_["symbol"]] = signals.intraday_atr(broker.rh, p_["symbol"], c.get("atr", {}))
     except Exception as e:                       # offline: rows show "no ATR"; the broker recomputes at order time
         atrs = {"_error": f"{type(e).__name__}: {e}"}
-    prices = {sym: m["last"] for sym, m in mk.items()}
-    prices.update({p["symbol"]: float(p["price"]) for p in acct["positions"]})
-    dc = c.get("dividend_capture", {})
-    divcal = dividends.calendar(c, prices) if dc.get("enabled") else {}
-    pat = c.get("patience", {})
-    health = {}
-    if pat.get("enabled"):
-        try:
-            from dreadfox import indicators
-            health = indicators.health_for(sorted(held), live=prices)
-        except Exception as e:                    # offline: no trend data; nothing is protected or added
-            health = {}
     entries = []
     raid_syms = {r["symbol"] for r in raids}
     invested = sum(float(p["qty"]) * float(p["price"]) for p in acct["positions"])

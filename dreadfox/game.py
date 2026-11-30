@@ -132,7 +132,7 @@ def compute(events: list, c: dict, account: dict | None = None, stored_peak: flo
         elif ev == "violation":
             xp += xc["rule_break"]
             lvl_breaks += 1
-        elif ev == "level_up" and e.get("approved_by") == "user":
+        elif ev == "level_up" and e.get("approved_by") in ("user", "user_setting"):
             level = int(e["level"])
             for sct, t in (e.get("add_grounds") or {}).items():
                 grounds.setdefault(sct, [])
@@ -422,6 +422,33 @@ def load_account(c: dict):
         pm_f.write_text(json.dumps({"peak": pm, "ts": acct.get("buying_power_ts", acct["ts"])}))
     acct["peak_mana"] = pm or None
     return acct, peak
+
+
+def level_up_if_ready(log=lambda m: None) -> dict | None:
+    """The watcher's job (never the Fox's): when every promotion gate is met and level_ups.automatic is on,
+    promote now, announce it in chat and by phone alert. Returns the new sheet, or None."""
+    c = cfg()
+    if not c.get("level_ups", {}).get("automatic"):
+        return None
+    acct, peak = load_account(c)
+    sheet = compute(read_journal(), c, acct, peak)
+    if not sheet["promotion_ready"]:
+        return None
+    nxt = sheet["approved_level"] + 1
+    append("level_up", level=nxt, add_grounds={}, approved_by="user_setting",
+           reason="automatic level-up by the watcher (level_ups.automatic, the user's setting): every gate met",
+           checks=sheet["promotion_checks"])
+    sheet = sync()["sheet"]
+    msg = (f"⭐ The Fox reached Level {nxt}: {sheet['title']} (HP ${sheet['hp']:,.0f}). More slots and larger "
+           f"position limits from now on. Next level at ${sheet['next_level_at']:,.0f}.")
+    log(msg)
+    try:
+        from dreadfox import chat, notify
+        chat.append("system", msg, note=True)
+        notify.send("Level up", msg, "default", "star")
+    except Exception:
+        pass
+    return sheet
 
 
 def sync() -> dict:

@@ -1,0 +1,490 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0d0a12">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Dread Fox</title>
+<style>
+  :root { --bg:#0d0a12; --panel:#17121f; --select:#2a2033; --edge:#2e2540; --text:#e8d9b0; --muted:#a08f9f;
+          --gold:#d9a441; --good:#7ed957; --warn:#e0904a; --bad:#e0524a; --blue:#6aa8e8; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { margin:0; background:var(--bg); color:var(--text); font:15px/1.45 "DejaVu Sans Mono", ui-monospace, monospace; }
+  header { position:sticky; top:0; z-index:5; background:var(--bg); padding:10px 14px 6px; border-bottom:1px solid var(--edge); }
+  header h1 { margin:0; font-size:18px; color:var(--gold); }
+  header .sub { color:var(--muted); font-size:12px; }
+  main { padding:10px 10px 30px; }
+  .card { background:var(--panel); border-radius:10px; padding:12px; margin:0 0 10px; }
+  .row { display:flex; justify-content:space-between; gap:8px; align-items:baseline; }
+  .big { font-size:22px; font-weight:bold; }
+  .muted { color:var(--muted); } .good { color:var(--good); } .bad { color:var(--bad); } .warn { color:var(--warn); }
+  .gold { color:var(--gold); } .small { font-size:12px; }
+  .banner { background:#8a1c1c; color:#fff0e0; border-radius:10px; padding:10px 12px; margin:0 0 10px; font-weight:bold; }
+  .run { background:#3a2a10; color:var(--gold); border-radius:10px; padding:8px 12px; margin:0 0 10px; }
+  button { font:inherit; color:var(--text); background:var(--select); border:1px solid var(--edge); border-radius:8px;
+           padding:10px 14px; min-height:44px; }
+  button.primary { background:var(--gold); color:var(--bg); border-color:var(--gold); font-weight:bold; }
+  button.danger { color:var(--warn); }
+  button:disabled { opacity:.5; }
+  .btns { display:flex; flex-wrap:wrap; gap:8px; }
+  :root { --nav:84px; }
+  nav { position:fixed; top:0; bottom:0; left:0; width:var(--nav); display:flex; flex-direction:column; gap:2px;
+        background:var(--panel); border-right:1px solid var(--edge); padding:10px 0 env(safe-area-inset-bottom); z-index:10; }
+  nav button { border:0; border-radius:0; background:none; color:var(--text); padding:12px 6px 12px 10px; font-size:12px;
+               text-align:left; min-height:48px; }
+  nav button.on { color:var(--gold); background:var(--select); box-shadow:inset 3px 0 0 var(--gold); }
+  header, main, #sprite { margin-left:var(--nav); }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  td,th { padding:7px 4px; border-bottom:1px solid var(--edge); text-align:left; vertical-align:top; }
+  th { color:var(--muted); font-weight:normal; }
+  td.num, th.num { text-align:right; white-space:nowrap; }
+  .vt h3 { margin:0 0 4px; font-size:15px; }
+  svg { display:block; width:100%; height:84px; }
+  .chat { display:flex; flex-direction:column; gap:8px; }
+  .msg { padding:8px 10px; border-radius:10px; background:var(--panel); white-space:pre-wrap; word-wrap:break-word; }
+  .msg.user { background:#16283a; align-self:flex-end; max-width:88%; }
+  .msg.system { background:none; color:var(--muted); font-size:13px; padding:2px 4px; }
+  .msg .who { font-weight:bold; color:var(--gold); }
+  .msg.warden .who { color:#b9a7d6; }
+  .compose { position:fixed; left:var(--nav); right:0; bottom:env(safe-area-inset-bottom); display:flex; gap:6px;
+             padding:8px; background:var(--bg); border-top:1px solid var(--edge); z-index:9; }
+  .compose textarea { flex:1; font:inherit; color:var(--text); background:var(--panel); border:1px solid var(--edge);
+                      border-radius:8px; padding:9px; min-height:44px; max-height:140px; resize:none; }
+  .sheet { position:fixed; inset:0; background:rgba(0,0,0,.6); display:none; z-index:20; }
+  .sheet .inner { position:absolute; left:0; right:0; bottom:0; max-height:80vh; overflow:auto; background:var(--panel);
+                  border-radius:14px 14px 0 0; padding:16px; white-space:pre-wrap; }
+  .tap { color:var(--blue); text-decoration:underline; cursor:pointer; }
+  .pill { display:inline-block; padding:1px 7px; border-radius:10px; background:var(--select); font-size:12px; }
+  .err { color:var(--bad); }
+  #sprite { position:relative; height:200px; display:flex; justify-content:center; margin-top:8px; }
+  #sprite img.fox { height:200px; image-rendering:pixelated; }
+  #sprite img.owl { position:absolute; right:4%; bottom:0; height:42%; image-rendering:pixelated; display:none; }
+  .chips { display:flex; gap:6px; overflow-x:auto; padding:2px 0 8px; margin-bottom:6px; -webkit-overflow-scrolling:touch; }
+  .chips button { flex:0 0 auto; min-height:36px; padding:6px 12px; font-size:13px; }
+  .chips button.on { background:var(--gold); color:var(--bg); border-color:var(--gold); }
+  .field { padding:10px 0; border-bottom:1px solid var(--edge); }
+  .field label { display:block; font-size:13px; margin-bottom:6px; }
+  .field.unconf label { color:var(--warn); }
+  .field.dirty { box-shadow:inset 3px 0 0 var(--gold); padding-left:8px; }
+  .field input, .field select, .field textarea, .sect input, .sect select, .card input, .card select {
+     font:inherit; color:var(--text); background:var(--bg); border:1px solid var(--edge); border-radius:8px;
+     padding:9px; min-height:44px; width:100%; }
+  .field textarea { min-height:70px; }
+  .tog { min-width:72px; }
+  .tog.on { background:var(--gold); color:var(--bg); border-color:var(--gold); font-weight:bold; }
+  .badge { font-size:11px; color:var(--muted); margin-left:6px; }
+  .savebar { position:fixed; left:var(--nav); right:0; bottom:env(safe-area-inset-bottom); z-index:11; display:none;
+             gap:8px; padding:8px 12px; background:#2a2033; border-top:1px solid var(--gold); align-items:center; }
+  .savebar span { flex:1; }
+  .sect { background:var(--panel); border-radius:10px; padding:10px; margin-bottom:8px; }
+  .sect .grid { display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-top:6px; }
+  .caps { display:grid; grid-template-columns:repeat(5, 1fr); gap:6px; }
+  h2.sec { font-size:14px; color:var(--gold); margin:14px 0 4px; }
+</style>
+</head>
+<body>
+<header><h1 id="h-title">🦊 Dread Fox</h1><div class="sub" id="h-sub">loading…</div></header>
+<div id="sprite"><img class="fox" id="fox" alt="The Fox" onclick="togglePortrait()"><img class="owl" id="owl" alt="The Warden"></div>
+<main id="main"></main>
+<div class="compose" id="compose" style="display:none">
+  <textarea id="msg" rows="1" placeholder="Talk to the Fox…"></textarea>
+  <button class="primary" id="send">Send</button>
+</div>
+<nav id="nav">
+  <button data-tab="overview" class="on">Overview</button>
+  <button data-tab="chat">Chat</button>
+  <button data-tab="champions">Champions</button>
+  <button data-tab="inventory">Inventory</button>
+  <button data-tab="controls">Controls</button>
+  <button data-tab="settings">Settings</button>
+</nav>
+<div class="savebar" id="savebar"><span id="savecount"></span><button onclick="discard()">Discard</button>
+  <button class="primary" onclick="saveSettings()">Save</button></div>
+<div class="sheet" id="sheet"><div class="inner" id="sheet-inner"></div></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const usd = (v, d=0) => v == null ? "–" : (v < 0 ? "-$" : "$") + Math.abs(v).toLocaleString(undefined, {minimumFractionDigits:d, maximumFractionDigits:d});
+const pct = v => v == null ? "–" : (v > 0 ? "+" : "") + v.toFixed(2) + "%";
+let tab = "overview", S = null, timer = null;
+
+async function get(p) { const r = await fetch("/m/api/" + p, {cache:"no-store"}); const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status); return j; }
+async function post(p, body={}) {
+  const r = await fetch("/m/api/" + p, {method:"POST", headers:{"content-type":"application/json", "X-Fox":"1"}, body:JSON.stringify(body)});
+  const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status); return j;
+}
+function sheet(html) { $("#sheet-inner").innerHTML = html; $("#sheet").style.display = "block"; }
+$("#sheet").onclick = e => { if (e.target.id === "sheet") $("#sheet").style.display = "none"; };
+
+function header(s) {
+  $("#h-title").textContent = `🦊 Dread Fox · Lv${s.level}`;
+  $("#h-sub").textContent = `${s.title} · ${s.health} · XP ${s.xp}` + (s.paused ? " · PAUSED" : "");
+}
+
+// ---------- the price chart for a virtual trailing order (price line, stop dashed, high/low dotted) ----------
+function spark(v) {
+  const pts = v.series || []; if (pts.length < 2) return `<div class="muted small">collecting prices…</div>`;
+  const vals = pts.map(p => p[1]).concat([v.level, v.anchor].filter(x => x != null));
+  let lo = Math.min(...vals), hi = Math.max(...vals); const pad = (hi - lo) * 0.1 || hi * 0.002; lo -= pad; hi += pad;
+  const W = 340, H = 84, R = 70, n = pts.length;
+  const X = i => 4 + (W - R - 8) * i / (n - 1), Y = p => H - 6 - (H - 14) * (p - lo) / (hi - lo);
+  const line = pts.map((p, i) => `${X(i).toFixed(1)},${Y(p[1]).toFixed(1)}`).join(" ");
+  const k = v.set_index, last = pts[n - 1][1];
+  let s = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(v.symbol)} price and stop">`;
+  if (v.anchor != null) s += `<line x1="4" x2="${W - R}" y1="${Y(v.anchor)}" y2="${Y(v.anchor)}" stroke="#d9a441" stroke-width="1" stroke-dasharray="1 3"/>`;
+  if (v.level != null) s += `<line x1="4" x2="${W - R}" y1="${Y(v.level)}" y2="${Y(v.level)}" stroke="#e0524a" stroke-width="2" stroke-dasharray="5 4"/>`;
+  if (k > 0 && k < n) s += `<line x1="${X(k)}" x2="${X(k)}" y1="2" y2="${H}" stroke="#a08f9f" stroke-dasharray="1 2"/>`;
+  s += `<polyline points="${line}" fill="none" stroke="#cfd8e3" stroke-width="2"/>`;
+  s += `<circle cx="${X(n - 1)}" cy="${Y(last)}" r="4" fill="#cfd8e3" stroke="#0d0a12" stroke-width="2"/>`;
+  let yp = Math.max(10, Math.min(H - 4, Y(last) + 4));                  // price and stop labels never overlap
+  let ys = v.level != null ? Math.max(10, Math.min(H - 4, Y(v.level) + 4)) : null;
+  if (ys != null && Math.abs(yp - ys) < 13) { if (ys >= yp) { ys = Math.min(H - 2, yp + 13); if (ys - yp < 13) yp = ys - 13; }
+                                             else { ys = Math.max(10, yp - 13); if (yp - ys < 13) yp = ys + 13; } }
+  s += `<text x="${W - R + 6}" y="${yp}" fill="#e8d9b0" font-size="11">${last.toFixed(2)}</text>`;
+  if (ys != null) s += `<text x="${W - R + 6}" y="${ys}" fill="#e8d9b0" font-size="10">stop ${(+v.level).toFixed(2)}</text>`;
+  return s + `</svg>`;
+}
+
+function vtLine(v) {
+  const side = v.side === "sell" ? "SELL" : "BUY", cmp = v.side === "sell" ? "≤" : "≥";
+  if (v.status === "handed_over") return `now a Robinhood trailing stop (${v.handed_pct}%) for regular hours`;
+  if (v.status === "triggered") return `<span class="warn">FIRED at ${(+v.fired_price).toFixed(2)}: limit order working, not filled yet</span>`;
+  let t = `${v.side === "sell" ? "high" : "low"} ${(+v.anchor).toFixed(2)} → fires ${cmp} ${(+v.level).toFixed(2)}`;
+  if (v.last_price) {
+    const past = v.side === "sell" ? v.last_price <= v.level : v.last_price >= v.level;
+    t += ` · now ${(+v.last_price).toFixed(2)} ` + (past ? `<span class="warn">(past the trigger)</span>` : `(${Math.abs(v.last_price / v.level * 100 - 100).toFixed(2)}% away)`);
+  }
+  if (v.waiting) t += `<br><span class="warn small">held: ${esc(v.waiting)}</span>`;
+  return t;
+}
+
+// ---------- pages ----------
+// the Fox and the owl: their own element (not redrawn every 5 s), the image only changes with the mood
+let portrait = false;
+function setSprites(sp) {
+  if (!sp) return;
+  const fox = portrait ? sp.portrait : sp.fox, f = $("#fox"), o = $("#owl");
+  const fs = `/m/anim/${fox}.webp`; if (f.getAttribute("src") !== fs) f.setAttribute("src", fs);
+  if (sp.owl && !portrait) { const os = `/m/anim/${sp.owl}.webp`; if (o.getAttribute("src") !== os) o.setAttribute("src", os); o.style.display = "block"; }
+  else o.style.display = "none";
+}
+function togglePortrait() { portrait = !portrait; if (S) setSprites(S.sprites); }
+
+async function overview() {
+  const s = S = await get("state"); header(s); setSprites(s.sprites);
+  let h = "";
+  if (s.brink === "danger" || s.brink === "warning")
+    h += `<div class="banner">⚠ Brink Ward ${s.brink.toUpperCase()}: margin cushion ${usd(s.cushion?.cushion)} (${s.cushion?.cushion_pct}% of equity) · borrowed ${usd(s.cushion?.borrowed)}${s.brink === "danger" ? " · new buys blocked; gains are sold when possible" : " · new buys blocked"}</div>`;
+  if (s.running) h += `<div class="run">🦊 RUNNING: ${esc(s.running.session)} session since ${esc(s.running.since)}</div>`;
+  if (s.claude_down) h += `<div class="run">🧠 Claude is unavailable: the Fox uses his local backup model</div>`;
+  h += `<div class="card"><div class="row"><span class="big">HP ${usd(s.hp)}</span><span class="muted">peak ${usd(s.peak_hp)}</span></div>
+        <div class="row"><span>cash <b class="${s.cash < 0 ? "warn" : ""}">${usd(s.cash)}</b></span><span>invested ${usd(s.invested)}</span></div>
+        <div class="row small"><span class="muted">mana ${usd(s.buying_power)}</span><span class="muted">next level ${usd(s.next_level_at)}</span></div>
+        <div class="small ${s.brink === "ok" ? "good" : "warn"}">🛡 Brink Ward ${esc(s.brink || "?")}: cushion ${s.cushion ? s.cushion.cushion_pct + "%" : "?"}</div></div>`;
+  h += `<div class="card small"><span class="muted">[${esc(s.agent.state || "idle")}]</span> ${esc(s.agent.message || "")}</div>`;
+  if (s.vtrails.length) {
+    h += `<div class="card"><div class="muted small">Pending virtual trailing orders (checked every 10 s)</div>`;
+    for (const v of s.vtrails)
+      h += `<div class="vt" style="margin-top:10px"><div class="row"><h3>🛡 ${esc(v.symbol)} ${v.side === "sell" ? "SELL" : "BUY"} ${v.qty} · trail ${v.trail_pct}%</h3>
+            <button class="danger" onclick="cancelVt('${esc(v.id)}','${esc(v.side)} ${v.qty} ${esc(v.symbol)}',${v.status === "triggered"})">Cancel</button></div>
+            <div class="small">${vtLine(v)}</div>${spark(v)}</div>`;
+    h += `</div>`;
+  }
+  h += `<div class="card"><div class="muted small">Holdings</div><table><tr><th>Ticker</th><th class="num">Value</th><th class="num">P/L</th></tr>`;
+  for (const p of s.positions)
+    h += `<tr><td>${esc(p.symbol)} <span class="muted small">×${p.qty}</span></td><td class="num">${usd(p.value)}</td>
+          <td class="num ${p.pnl >= 0 ? "good" : "bad"}">${usd(p.pnl)}<br><span class="small">${pct(p.pnl_pct)}</span></td></tr>`;
+  h += `</table></div>`;
+  $("#main").innerHTML = h;
+}
+
+async function cancelVt(id, what, fired) {
+  if (!confirm(`Cancel the virtual trailing ${what}?` + (fired ? "\n\nIt has fired: its limit order at Robinhood is cancelled too." : ""))) return;
+  try { await post("vtrail/cancel", {id}); } catch (e) { alert("Could not cancel: " + e.message); }
+  render();
+}
+
+let chatSig = "";
+async function chat(scroll = false) {
+  const c = await get("chat");
+  const sig = JSON.stringify([c.messages.length, c.messages.at(-1)?.ts, c.busy, c.hidden]);
+  if (sig === chatSig && !scroll) return; chatSig = sig;
+  let h = `<div class="btns" style="margin-bottom:10px"><button onclick="runLoop()">▶ Run trading loop</button>
+           <button onclick="post('chat/clear').then(()=>chat(true))">Clear</button></div>`;
+  if (c.hidden) h += `<div class="muted small">${c.hidden} earlier messages hidden (the Fox still remembers them) — <span class="tap" onclick="post('chat/showall').then(()=>chat(true))">show them</span></div>`;
+  h += `<div class="chat">`;
+  for (const m of c.messages) {
+    const who = m.role === "user" ? "" : m.role === "fox" ? (m.note ? "📜 Fox (from his run)" : "Fox") : m.role === "warden" ? "🦉 Warden" : "";
+    h += `<div class="msg ${esc(m.role)}">${who ? `<span class="who">${who}: </span>` : ""}${esc(m.text)}</div>`;
+  }
+  if (c.busy) h += `<div class="msg system">the Fox is thinking…</div>`;
+  h += `</div>`;
+  const atEnd = window.innerHeight + window.scrollY >= document.body.scrollHeight - 80;
+  $("#main").innerHTML = h;
+  if (scroll || atEnd) window.scrollTo(0, document.body.scrollHeight);
+}
+$("#send").onclick = async () => {
+  const t = $("#msg").value.trim(); if (!t) return;
+  $("#send").disabled = true;
+  try { await post("chat", {text: t}); $("#msg").value = ""; await chat(true); } catch (e) { alert(e.message); }
+  $("#send").disabled = false;
+};
+
+async function runLoop() {
+  if (!confirm("Start a full trading loop now?\n\nThe Fox checks the account, margin, news, his enchanted items and virtual trailing orders, then makes the trades his rules call for — with real money. He reports in chat.")) return;
+  try { const r = await post("run-loop"); alert(r.message); } catch (e) { alert(e.message); }
+}
+
+async function champions() {
+  const rows = await get("champions");
+  let h = `<div class="card"><table><tr><th>Ticker</th><th>Champion</th><th class="num">Status</th></tr>`;
+  for (const r of rows)
+    h += `<tr><td>${esc(r.symbol)}<br><span class="muted small">${esc(r.kind)}</span></td>
+          <td><span class="tap" onclick="explain('${esc(r.gid)}','${esc(r.symbol)}')">${esc(r.name)}</span></td>
+          <td class="num small">${r.gid === "classic" ? '<span class="muted">default</span>' : r.deployed ? '<span class="good">deployed</span>' : '<span class="warn">recalled</span>'}</td></tr>`;
+  $("#main").innerHTML = h + `</table></div><div class="muted small">Tap a name to see how it trades.</div>`;
+}
+
+async function inventory() {
+  const rows = await get("inventory");
+  let h = "";
+  for (const r of rows)
+    h += `<div class="card"><div class="row"><b>${esc(r.symbol)}</b><span>×${r.qty} · ${usd(r.value)}</span></div>
+          <div class="small muted">↳ ${esc(r.acquired)}</div>
+          <div class="small">⚙ <span class="tap" onclick="explain('${esc(r.key)}','${esc(r.symbol)}')">${esc(r.governing)}</span></div></div>`;
+  if (S && S.slots) {
+    h += `<div class="card small"><div class="muted">Slots</div>`;
+    for (const [k, v] of Object.entries(S.slots))
+      h += `<div>${esc(k)} ${v.used}/${v.cap}` + (v.total_cap ? ` · weight ${usd(v.weight)}/${usd(v.total_cap)}` + (v.overweight ? ' <span class="warn">OVERWEIGHT</span>' : "") : "") + `</div>`;
+    h += `</div>`;
+  }
+  $("#main").innerHTML = h || `<div class="muted">No holdings.</div>`;
+}
+
+async function explain(key, sym) {
+  sheet(`<div class="muted">loading…</div>`);
+  try { const r = await get(`explain?key=${encodeURIComponent(key)}&sym=${encodeURIComponent(sym)}`); sheet(esc(r.text)); }
+  catch (e) { sheet(`<span class="err">${esc(e.message)}</span>`); }
+}
+
+async function controls() {
+  const s = S || await get("state");
+  $("#main").innerHTML = `
+    <div class="card"><div class="row"><b>Trading</b><span class="${s.paused ? "warn" : "good"}">${s.paused ? "PAUSED" : "active"}</span></div>
+      <div class="btns" style="margin-top:8px"><button class="${s.paused ? "primary" : "danger"}" onclick="pause(${!s.paused})">${s.paused ? "▶ Resume trading" : "⏸ Pause all trading"}</button></div></div>
+    <div class="card"><b>The Fox</b><div class="btns" style="margin-top:8px">
+      <button onclick="runLoop()">▶ Run trading loop</button>
+      <button onclick="doAct('forge','Start the Fox\\'s forge now? He crowns the most effective strategy per ticker.')">⚒ Forge now</button></div>
+      <div class="row" style="margin-top:10px;gap:8px"><select id="sess" style="flex:1"><option>premarket</option><option>open</option>
+        <option>preclose</option><option>close</option><option selected>event</option></select>
+        <button onclick="runSession()">Run session now</button></div></div>
+    <div class="card"><b>The Warden (owl)</b><div class="btns" style="margin-top:8px">
+      <button onclick="doAct('hunt','Start an owl hunt for the tickers still missing a strategy?')">🦉 Hunt now</button></div></div>
+    <div class="muted small">All settings, Sectors and Brain are in the Settings tab.</div>`;
+}
+async function pause(on) {
+  if (!confirm(on ? "Pause ALL trading (the kill switch)?" : "Resume trading?")) return;
+  try { await post("pause", {on}); S = await get("state"); header(S); controls(); } catch (e) { alert(e.message); }
+}
+async function doAct(what, q) {
+  if (!confirm(q)) return;
+  try { const r = await post(what); alert(r.message || "started"); } catch (e) { alert(e.message); }
+}
+
+async function runSession() {
+  const s = $("#sess").value;
+  if (!confirm(`Start a '${s}' run now? It can place real orders.`)) return;
+  try { const r = await post("run-session", {session: s}); alert(r.message); } catch (e) { alert(e.message); }
+}
+
+// ---------- settings: everything on the desktop's Control page ----------
+let M = null, sub = "Strategy", changes = {values:{}, assets:{}, slots:{}}, filter = "";
+const nChanges = () => Object.keys(changes.values).length + Object.keys(changes.assets).length + Object.keys(changes.slots).length;
+function bar() {
+  const n = nChanges(); $("#savebar").style.display = n && tab === "settings" ? "flex" : "none";
+  $("#savecount").textContent = `${n} unsaved change${n === 1 ? "" : "s"}`;
+}
+function setVal(path, val, kind) { changes.values[path] = [val, kind]; bar(); const el = document.querySelector(`[data-path="${CSS.escape(path)}"]`); if (el) el.classList.add("dirty"); }
+function cur(f) { return f.path in changes.values ? changes.values[f.path][0] : f.value; }
+function input(f) {
+  const v = cur(f), p = esc(f.path);
+  if (f.kind === "bool") return `<button class="tog ${v ? "on" : ""}" onclick="this.classList.toggle('on');this.textContent=this.classList.contains('on')?'ON':'OFF';setVal('${p}',this.classList.contains('on'),'bool')">${v ? "ON" : "OFF"}</button>`;
+  if (f.kind === "choice") return `<select onchange="setVal('${p}',this.value,'choice')">${(f.opts || []).map(o => `<option ${String(o) === String(v) ? "selected" : ""}>${esc(o)}</option>`).join("")}</select>`;
+  if (f.kind === "json") return `<textarea onchange="setVal('${p}',this.value,'json')">${esc(JSON.stringify(v))}</textarea>`;
+  if (f.kind === "int" || f.kind === "num") return `<input type="number" step="any" inputmode="decimal" value="${esc(v ?? "")}" onchange="setVal('${p}',this.value,'${f.kind}')">`;
+  return `<input type="text" value="${esc(v ?? "")}" onchange="setVal('${p}',this.value,'${f.kind}')">`;
+}
+function fieldHtml(f) {
+  const badges = (f.locked ? `<span class="badge">🔒 yours only</span>` : "") + (f.not_enforced ? `<span class="badge">not enforced yet</span>` : "");
+  return `<div class="field ${f.unconfirmed ? "unconf" : ""} ${f.path in changes.values ? "dirty" : ""}" data-path="${esc(f.path)}">
+            <label>${f.unconfirmed ? "⚠ " : ""}${esc(f.label)}${badges}</label>${input(f)}</div>`;
+}
+let lastSub = null;
+async function settings(reload = false) {
+  if (!M || reload) M = await get("settings");
+  const keepY = sub === lastSub ? window.scrollY : 0; lastSub = sub;
+  let h = `<div class="chips">${M.tabs.map(t => `<button class="${t === sub ? "on" : ""}" onclick="sub='${esc(t)}';settings()">${esc(t)}</button>`).join("")}</div>`;
+  if (M.unconfirmed) h += `<div class="small warn" style="margin-bottom:6px">⚠ ${M.unconfirmed} settings still need your decision (orange).</div>`;
+  if (sub === "Sectors") h += sectorsHtml();
+  if (sub === "Levels") h += levelsHtml();
+  if (sub === "Brain") h += brainHtml();
+  else {
+    let fs = M.fields[sub] || [];
+    if (sub === "All settings") {
+      h += `<input type="search" placeholder="Search settings…" value="${esc(filter)}" oninput="filter=this.value;settingsList()" style="font:inherit;color:var(--text);background:var(--panel);border:1px solid var(--edge);border-radius:8px;padding:9px;width:100%;margin-bottom:6px">`;
+    }
+    h += `<div class="card" id="flist">${listHtml(fs)}</div>`;
+  }
+  $("#main").innerHTML = h; bar(); window.scrollTo(0, keepY);
+}
+function listHtml(fs) {
+  if (sub !== "All settings") return fs.map(fieldHtml).join("") || `<div class="muted">No settings here.</div>`;
+  const q = filter.toLowerCase(); let out = "", sec = null, n = 0;
+  for (const f of fs) {
+    if (q && !f.path.toLowerCase().includes(q)) continue;
+    if (++n > 400) break;
+    const top = f.path.split(".")[0];
+    if (top !== sec) { sec = top; out += `<h2 class="sec">${esc(top)}</h2>`; }
+    out += fieldHtml(f);
+  }
+  return out || `<div class="muted">Nothing matches.</div>`;
+}
+function settingsList() { $("#flist").innerHTML = listHtml(M.fields["All settings"] || []); }
+
+function sectorsHtml() {
+  let h = `<div class="card"><b class="gold">Add tickers</b>
+     <input id="addsyms" placeholder="e.g. TSLA, XLE, GLD" autocapitalize="characters" style="margin-top:8px">
+     <input id="addwhy" placeholder="why (optional)" style="margin-top:6px">
+     <div class="btns" style="margin-top:8px"><button class="primary" onclick="addTickers()">Add</button></div>
+     <div class="small muted" id="addmsg">looked up and classified on Robinhood</div></div>`;
+  h += `<div class="muted small" style="margin:6px 0">Universe: tick what the Fox may trade; the item type decides the equipment slot.</div>`;
+  for (const a0 of M.assets) {
+    const a = {...a0, ...(changes.assets[a0.symbol] || {})}, s = esc(a.symbol);
+    const stock = a.item_type === "stock" || a.item_type === "dividend_stock";
+    h += `<div class="sect"><div class="row"><b>${s}${a.added_by === "fox" ? " 🦊" : ""}</b><span class="small muted">${esc(a.sector)} · ${esc(a.element)}</span></div>
+      <div class="grid">
+        <button class="tog ${a.enabled ? "on" : ""}" onclick="setAsset('${s}','enabled',!this.classList.contains('on'));settings()">${a.enabled ? "ON: trades" : "OFF"}</button>
+        <select onchange="setAsset('${s}','item_type',this.value);settings()">${M.item_types.map(t => `<option ${t === a.item_type ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>
+        ${stock ? `<span class="small muted" style="align-self:center">not leveraged (a stock)</span>` :
+          `<button class="tog ${a.leveraged ? "on" : ""}" onclick="setAsset('${s}','leveraged',!this.classList.contains('on'));settings()">leveraged ${a.leveraged ? "ON" : "OFF"}</button>`}
+        <select onchange="setAsset('${s}','trades_24h',this.value)">${["yes", "no", "?"].map(o => `<option value="${o}" ${o === a.trades_24h ? "selected" : ""}>24h: ${o}</option>`).join("")}</select>
+        <button class="tog ${a.dividend ? "on" : ""}" onclick="setAsset('${s}','dividend',!this.classList.contains('on'));settings()">dividend ${a.dividend ? "ON" : "OFF"}</button>
+      </div></div>`;
+  }
+  return h;
+}
+function setAsset(sym, k, v) {
+  const base = M.assets.find(a => a.symbol === sym);
+  const cur0 = changes.assets[sym] || {enabled: base.enabled, leveraged: base.leveraged, trades_24h: base.trades_24h, dividend: base.dividend, item_type: base.item_type};
+  changes.assets[sym] = {...cur0, [k]: v}; bar();
+}
+async function addTickers() {
+  const syms = $("#addsyms").value.trim(); if (!syms) { $("#addmsg").textContent = "type one or more tickers"; return; }
+  $("#addmsg").textContent = "looking them up…";
+  try {
+    const r = await post("universe/add", {symbols: syms, why: $("#addwhy").value});
+    $("#addmsg").textContent = [...r.added.map(x => `added ${x.symbol} (${x.sector}, ${x.item_type}${x.review ? ", NEEDS REVIEW" : ", tradable"})`),
+      ...r.already.map(x => `${x}: already in the universe`), ...r.problems].join(" · ");
+    M = await get("settings");
+  } catch (e) { $("#addmsg").textContent = e.message; }
+}
+
+function levelsHtml() {
+  let h = `<div class="card"><b class="gold">Equipment slots open per level</b><div class="muted small">more items than slots = Encumbered</div>`;
+  h += `<div class="caps small muted" style="margin-top:8px">${M.levels.map(l => `<span>L${l.level}</span>`).join("")}</div>`;
+  for (const sl of M.slots) {
+    const caps = changes.slots[sl.slot] || sl.caps;
+    h += `<div style="margin-top:8px"><div class="small">${esc(sl.label)} <span class="muted">(${esc(sl.role)})</span></div><div class="caps">` +
+      M.levels.map((l, j) => `<input type="number" inputmode="numeric" value="${caps[j] ?? caps.at(-1) ?? 0}" onchange="setCap('${esc(sl.slot)}',${j},this.value)">`).join("") + `</div></div>`;
+  }
+  return h + `</div>`;
+}
+function setCap(slot, j, v) {
+  const sl = M.slots.find(x => x.slot === slot);
+  const caps = [...(changes.slots[slot] || M.levels.map((l, i) => sl.caps[i] ?? sl.caps.at(-1) ?? 0))];
+  caps[j] = v; changes.slots[slot] = caps; bar();
+}
+
+function brainHtml() {
+  const B = M.brain; let h = "";
+  if (B.status && B.status.down) h += `<div class="banner">⚠ Claude is marked UNAVAILABLE since ${esc((B.status.since || "").slice(0, 16))}: jobs with a backup use it.</div>`;
+  h += `<div class="small muted" style="margin-bottom:8px">Claude Code stays the harness; this picks the model behind it. Takes effect from the next run or chat reply after Save.</div>`;
+  const bf = (path, label, val, opts, listId) => {
+    const v = path in changes.values ? changes.values[path][0] : val;
+    const inp = opts ? `<select onchange="setVal('${path}',this.value,'text')">${opts.map(o => `<option value="${esc(o)}" ${String(o) === String(v) ? "selected" : ""}>${esc(o || "(none)")}</option>`).join("")}</select>`
+                     : `<input type="text" value="${esc(v)}" ${listId ? `list="${listId}"` : ""} onchange="setVal('${path}',this.value,'text')">`;
+    return `<div class="field" data-path="${path}"><label>${label}</label>${inp}</div>`;
+  };
+  for (const [role, title] of Object.entries(B.role_titles)) {
+    const c = B.roles[role];
+    h += `<div class="card"><b class="gold">${esc(title)}</b>` +
+      bf(`brain.${role}.provider`, "Provider", c.provider, B.providers) +
+      bf(`brain.${role}.model`, `Model <span class="tap small" onclick="loadModels('m-${role}','brain.${role}.provider')">↻ load models</span>`, c.model, null, `m-${role}`) +
+      `<datalist id="m-${role}">${B.claude_models.map(m => `<option value="${esc(m)}">`).join("")}</datalist>` +
+      bf(`brain.${role}.effort`, "Effort (thinking; lower = fewer tokens)", c.effort, B.efforts) +
+      bf(`brain.${role}.fallback_model`, "Fallback model when busy (Claude only, optional)", c.fallback_model || "", ["", ...B.claude_models.slice(1)]);
+    for (const job of (role === "run" ? ["run", "forge"] : [role])) {
+      const bk = B.backup[job] || {}, lbl = {run: ": trading loops", forge: ": forge loop"}[job] || "";
+      h += bf(`brain.backup.${job}.provider`, `Backup when Claude is unavailable${lbl}`, bk.provider || "", ["", "lmstudio", "ollama"]) +
+           bf(`brain.backup.${job}.model`, `Backup model${lbl} <span class="tap small" onclick="loadModels('b-${job}','brain.backup.${job}.provider')">↻ load models</span>`, bk.model || "", null, `b-${job}`) +
+           `<datalist id="b-${job}"></datalist>`;
+    }
+    h += `<div class="btns" style="margin-top:8px"><button onclick="testBrain('${role}', this)">Test this brain (saved settings)</button></div><div class="small muted" id="t-${role}"></div></div>`;
+  }
+  h += `<div class="card"><b class="gold">Local models (optional)</b>` +
+    bf("brain.local.lmstudio_url", "LM Studio server", B.local.lmstudio_url) + bf("brain.local.ollama_url", "Ollama server", B.local.ollama_url) +
+    `<div class="field"><label>Allow a local model to run trading sessions (real orders) as the MAIN model</label>
+      <button class="tog ${(changes.values["brain.local.allow_trading_runs"]?.[0] ?? B.local.allow_trading_runs) ? "on" : ""}" onclick="this.classList.toggle('on');this.textContent=this.classList.contains('on')?'ON':'OFF';setVal('brain.local.allow_trading_runs',this.classList.contains('on'),'bool')">${B.local.allow_trading_runs ? "ON" : "OFF"}</button></div></div>`;
+  return h;
+}
+async function loadModels(listId, providerPath) {
+  const el = document.querySelector(`[data-path="${providerPath}"] select`);
+  const provider = el ? el.value : "";
+  if (!provider) { alert("choose a provider first"); return; }
+  try { const r = await get(`models?provider=${encodeURIComponent(provider)}`);
+        document.getElementById(listId).innerHTML = r.models.map(m => `<option value="${esc(m)}">`).join("");
+        alert(r.error ? r.error : `${r.models.length} model(s) on ${provider}: tap the model box to pick`); }
+  catch (e) { alert(e.message); }
+}
+async function testBrain(role, btn) {
+  btn.disabled = true; $(`#t-${role}`).textContent = "asking… (a few tokens)";
+  try { const r = await post("brain/test", {role}); $(`#t-${role}`).textContent = (r.ok ? "✓ " : "✗ ") + r.message; }
+  catch (e) { $(`#t-${role}`).textContent = "✗ " + e.message; }
+  btn.disabled = false;
+}
+async function saveSettings() {
+  try { const r = await post("settings/save", changes);
+        changes = {values:{}, assets:{}, slots:{}}; M = await get("settings"); settings(); alert(`Saved ${r.saved} change(s). The Fox uses them from his next run.`); }
+  catch (e) { alert("Not saved: " + e.message); }
+}
+function discard() { if (confirm("Discard your unsaved changes?")) { changes = {values:{}, assets:{}, slots:{}}; settings(); } }
+window.addEventListener("beforeunload", e => { if (nChanges()) { e.preventDefault(); e.returnValue = ""; } });
+
+// ---------- tabs + refresh ----------
+const pages = {overview, chat, champions, inventory, controls, settings};
+async function render() {
+  try { await pages[tab](); } catch (e) { $("#main").innerHTML = `<div class="card err">${esc(e.message)}</div>`; }
+}
+for (const b of document.querySelectorAll("nav button"))
+  b.onclick = () => {
+    tab = b.dataset.tab;
+    document.querySelectorAll("nav button").forEach(x => x.classList.toggle("on", x === b));
+    $("#compose").style.display = tab === "chat" ? "flex" : "none"; bar();
+    $("#sprite").style.display = tab === "overview" ? "flex" : "none";
+    $("#main").style.paddingBottom = tab === "chat" ? "90px" : "70px";
+    chatSig = ""; window.scrollTo(0, 0); render().then(() => { if (tab === "chat") window.scrollTo(0, document.body.scrollHeight); });
+  };
+function loop() {
+  clearInterval(timer);
+  timer = setInterval(() => { if (document.hidden) return; if (tab === "overview" || tab === "chat") render(); }, tab === "chat" ? 3000 : 5000);
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) render(); });
+{ const [want, sub0] = location.hash.slice(1).split("/"); if (sub0) sub = decodeURIComponent(sub0);
+  const b = document.querySelector(`nav button[data-tab="${want}"]`); if (b) b.click(); else render(); }
+loop(); setInterval(loop, 60000);
+get("state").then(s => { S = s; header(s); }).catch(() => {});
+</script>
+</body>
+</html>

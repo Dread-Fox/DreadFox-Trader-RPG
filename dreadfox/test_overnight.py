@@ -283,3 +283,75 @@ def test_an_order_created_during_the_runners_pass_is_not_lost(vt, rh, monkeypatc
     by_id = {v["id"]: v for v in vtrail.load()}
     assert made["new"]["id"] in by_id and by_id[made["new"]["id"]]["status"] == "active"   # not overwritten
     assert by_id[first["id"]]["status"] == "cancelled"                                    # the cancel holds
+
+
+def test_cancelling_a_fired_order_also_cancels_its_working_limit(vt, rh):
+    vtrail, px = vt
+    v = vtrail.create("buy", "ABC", 1, 1.0)
+    px["v"] = 102.0                                                   # rebounds past the trigger: fires
+    vtrail.step("overnight")                                          # never fills (the mock leaves it queued)
+    w = vtrail.load()[0]
+    assert w["status"] == "triggered" and not w.get("filled")
+    oid = w["result"]["order_id"]
+    vtrail.cancel(v["id"], "user")
+    assert vtrail.load()[0]["status"] == "cancelled" and oid in rh["cancelled"]
+
+
+def test_trailing_sells_follow_the_shares_still_held():
+    from rh_individual.vtrail import reconcile_holdings
+    items = [{"id": "A", "symbol": "MU", "side": "sell", "qty": 3, "status": "active", "created": "1"},
+             {"id": "B", "symbol": "MU", "side": "sell", "qty": 4, "status": "active", "created": "2"},
+             {"id": "C", "symbol": "SPCX", "side": "sell", "qty": 6, "status": "handed_over", "created": "1"},
+             {"id": "D", "symbol": "NXE", "side": "buy", "qty": 10, "status": "active", "created": "1"}]
+    ev = reconcile_holdings(items, {"MU": 5.0})                        # sold 2 MU by hand; all SPCX gone
+    by = {v["id"]: v for v in items}
+    assert by["A"]["qty"] == 3 and by["A"]["status"] == "active"     # the oldest keeps its shares
+    assert by["B"]["qty"] == 2                                       # cut to what is left
+    assert by["C"]["status"] == "cancelled"                          # nothing left to sell
+    assert by["D"]["status"] == "active" and by["D"]["qty"] == 10    # buys are not touched
+    assert {e[0] for e in ev} == {"reduced", "auto_cancelled"}
+
+
+def test_the_runner_cancels_a_sell_whose_shares_were_sold(vt, rh):
+    vtrail, px = vt
+    v = vtrail.create("sell", "ABC", 5, 5.0)
+    rh["state"]["held"] = {}                                          # the user sold them in the Robinhood app
+    ev = vtrail.step("overnight")
+    assert ("auto_cancelled", v["id"]) == ev[0][:2] and vtrail.load()[0]["status"] == "cancelled"
+
+
+def test_a_fired_order_is_followed_until_it_fills(vt, rh, monkeypatch):
+    vtrail, px = vt
+    v = vtrail.create("buy", "ABC", 1, 1.0)
+    px["v"] = 102.0
+    vtrail.step("overnight")                                          # fires; the limit stays working
+    assert vtrail.load()[0]["status"] == "triggered"
+    monkeypatch.setattr(b, "order_status", lambda oid: {"state": "filled"})
+    ev = vtrail.step("overnight")                                     # the next pass sees the fill
+    assert ("filled", v["id"]) in ev and vtrail.load()[0].get("filled")
+    assert ("WAKE", v["id"]) in rh["journal"]
+
+
+def test_trailing_buys_stay_virtual_in_the_regular_session(vt, rh, monkeypatch):
+    vtrail, px = vt
+    handed = []
+    monkeypatch.setattr(b, "place_trailing_stop", lambda *a, **k: handed.append(a) or {"id": "T1"})
+    v = vtrail.create("buy", "ABC", 1, 1.0)
+    s_ = vtrail.create("sell", "ABC", 2, 5.0)
+    vtrail.step("regular")
+    by = {x["id"]: x for x in vtrail.load()}
+    assert by[v["id"]]["status"] == "active"                          # the buy is never handed to Robinhood
+    assert by[s_["id"]]["status"] == "handed_over" and len(handed) == 1  # the sell is (a real trailing stop)
+    px["v"] = 102.0
+    rh["state"]["fills_at_step"] = 0
+    vtrail.step("regular")
+    assert rh["sent"][-1]["side"] == "buy" and rh["sent"][-1]["market_hours"] == "regular_hours"
+
+
+def test_a_stop_on_shares_not_held_points_to_vtrail_buy(rh, monkeypatch):
+    monkeypatch.setattr(b, "regular_hours_now", lambda: True)
+    monkeypatch.setenv("DREADFOX_SESSION", "preclose")
+    monkeypatch.setattr(b, "price", lambda s: 7.4)
+    rh["state"]["held"] = {}
+    with pytest.raises(b.GuardError, match="vtrail-buy"):
+        b.place_stop("ABC", 10, 7.5, "dip buy")
