@@ -1,0 +1,267 @@
+"""The overnight session's broker commands, with Robinhood mocked (nothing is ever sent)."""
+import json
+import pytest
+
+import rh_individual.broker as b
+
+
+@pytest.fixture
+def rh(monkeypatch, tmp_path):
+    sent, cancelled, journal = [], [], []
+    state = {"live": False, "fills_at_step": None, "step": -1, "quote": {"bid_price": "99.0", "ask_price": "99.8"},
+             "cost": 90.0, "held": {"ABC": 10}}
+    monkeypatch.setenv("DREADFOX_SESSION", "overnight")
+    monkeypatch.setattr(b, "login", lambda: None)
+    monkeypatch.setattr(b, "limits", lambda: {"live": state["live"], "account_number": "X", "allowlist": ["ABC"],
+                                              "max_dollars_per_order": 400, "iron_purse": True, "sell_scope": "any"})
+    monkeypatch.setattr(b, "journal", lambda ev, **d: journal.append((ev, d)))
+    monkeypatch.setattr(b, "positions", lambda: state["held"])
+    monkeypatch.setattr(b, "avg_cost", lambda s: state["cost"])
+    cfg = {"size_pct": 50, "max_spread_pct": 1.0, "walk_steps": 2, "wait_s": 3, "vtrail_default_pct": 1.0,
+           "allow_direct_limits": True}                            # these tests check the order mechanics
+    state["cfg"] = cfg
+    monkeypatch.setattr(b, "overnight_cfg", lambda: cfg)
+    monkeypatch.setattr(b.time, "sleep", lambda s: None)
+    monkeypatch.setattr(b, "KILL_SWITCH", tmp_path / "KILL")
+    monkeypatch.setattr(b, "HERE", tmp_path / "rh")
+    monkeypatch.setattr(b, "_quote_24_5", lambda s: state["quote"])
+    monkeypatch.setattr(b.rh, "get_instruments_by_symbols", lambda s: [{"all_day_tradability": "tradable"}])
+
+    import inspect
+    from robin_stocks.robinhood import orders as real
+    sig = inspect.signature(real.order)
+
+    def order(sym, qty, side, **kw):
+        sig.bind(sym, qty, side, **kw)                             # the real signature must accept the call
+        state["step"] += 1
+        sent.append({"side": side, "sym": sym, "qty": qty, "px": kw["limitPrice"], **kw})
+        return {"id": f"o{state['step']}", "state": "queued"}
+    monkeypatch.setattr(b.rh, "order", order)
+    monkeypatch.setattr(b, "order_status", lambda oid: {"state": "filled" if state["fills_at_step"] is not None
+                                                         and oid == f"o{state['fills_at_step']}" else "queued"})
+    monkeypatch.setattr(b, "cancel", lambda oid, reason="": cancelled.append(oid))
+    from dreadfox import wards
+    monkeypatch.setattr(wards, "blocking", lambda: None)
+    return {"sent": sent, "cancelled": cancelled, "journal": journal, "state": state}
+
+
+def test_only_in_the_overnight_session(rh, monkeypatch):
+    monkeypatch.setenv("DREADFOX_SESSION", "preclose")
+    with pytest.raises(b.GuardError, match="only for the overnight session"):
+        b.overnight_buy("ABC", 1)
+
+
+def test_market_orders_are_refused_outside_regular_hours(rh, monkeypatch):
+    monkeypatch.setenv("DREADFOX_SESSION", "chat")                # e.g. a chat run, which sets no session
+    monkeypatch.setattr(b, "regular_hours_now", lambda: False)
+    with pytest.raises(b.GuardError, match="only for regular hours"):
+        b.buy_market("ABC", 1)
+    with pytest.raises(b.GuardError, match="only for regular hours"):
+        b.exit_market("ABC", 1)
+
+
+def test_half_size_cap_and_wide_spread(rh):
+    with pytest.raises(b.GuardError, match=r"overnight cap \$200.00"):
+        b.overnight_buy("ABC", 3)                     # 3 x 99.8 > 50% of $400
+    rh["state"]["quote"] = {"bid_price": "95", "ask_price": "99"}
+    with pytest.raises(b.GuardError, match="wider than 1.0%"):
+        b.overnight_buy("ABC", 1)
+
+
+def test_dry_run_places_a_limit_at_the_midpoint_overnight(rh):
+    out = b.overnight_buy("ABC", 2, reason="dip")
+    assert rh["sent"] == []                                       # dry run: nothing sent
+    ev, d = rh["journal"][-1]
+    assert ev == "DRY_RUN" and d["limit_price"] == 99.4 and d["action"] == "overnight_buy"
+    assert out["steps"][0]["price"] == 99.4
+
+
+def test_live_walk_reprices_toward_the_ask_until_filled(rh):
+    rh["state"].update(live=True, fills_at_step=1)
+    out = b.overnight_buy("ABC", 2, reason="dip")
+    assert [s["px"] for s in rh["sent"]] == [99.4, 99.6]           # mid, then halfway to the ask
+    assert all(s["market_hours"] == "all_day_hours" and s["extendedHours"] for s in rh["sent"])
+    assert rh["cancelled"] == ["o0"] and out["state"] == "filled"
+
+
+def test_sell_walk_never_goes_below_cost(rh):
+    rh["state"].update(live=True, cost=99.3)
+    out = b.overnight_sell("ABC", 5, reason="take profit")
+    assert [s["px"] for s in rh["sent"]] == [99.4, 99.3, 99.3]     # mid 99.4 -> 99.2 -> bid 99.0, floored at cost
+    assert out["state"] == "queued"                                # the last step stays working
+
+
+def test_oath_refuses_a_sell_below_cost(rh):
+    rh["state"]["cost"] = 120.0
+    with pytest.raises(b.GuardError, match="Oath of the Iron Purse"):
+        b.overnight_sell("ABC", 5)
+
+
+def test_a_stale_quote_is_refused(monkeypatch):
+    monkeypatch.setattr(b, "login", lambda: None)
+    monkeypatch.setattr(b, "_quote_24_5", lambda s: {"bid_price": "1", "ask_price": "1.01",
+                                                     "venue_bid_time": "2026-11-27T22:00:00.169830761Z"})
+    with pytest.raises(b.GuardError, match="min old"):
+        b.quote("ABC")
+
+
+def test_no_stop_or_trailing_orders_overnight(rh, monkeypatch):
+    monkeypatch.setattr(b, "regular_hours_now", lambda: True)          # (outside hours trail/scale-out go virtual)
+    for call in (lambda: b.place_stop("ABC", 1, 90), lambda: b.switch_to_trailing("ABC", 1, 5),
+                 lambda: b.scale_out("ABC", 1, 5), lambda: b.raise_stop("ABC", 95), lambda: b.limit_sell("ABC", 1, 120)):
+        with pytest.raises(b.GuardError, match="overnight"):
+            call()
+
+
+def test_price_uses_the_overnight_trade_outside_regular_hours(monkeypatch):
+    from datetime import datetime, timezone
+    monkeypatch.setattr(b, "login", lambda: None)
+    monkeypatch.setattr(b, "regular_hours_now", lambda: False)
+    now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    monkeypatch.setattr(b, "_quote_24_5", lambda s: {"last_non_reg_trade_price": "670.51",
+                                                     "venue_last_non_reg_trade_time": now})
+    monkeypatch.setattr(b.rh, "get_latest_price", lambda *a, **k: ["645.76"])
+    assert b.price("MU") == 670.51
+    monkeypatch.setattr(b, "regular_hours_now", lambda: True)
+    assert b.price("MU") == 645.76
+
+
+# ---------------- virtual trailing orders ----------------
+
+@pytest.fixture
+def vt(rh, monkeypatch, tmp_path):
+    from rh_individual import vtrail
+    monkeypatch.setattr(vtrail, "STATE", tmp_path / "vtrails.json")
+    monkeypatch.setattr(vtrail, "_notify", lambda t: rh["journal"].append(("NOTE", t)))
+    monkeypatch.setattr(vtrail, "_on_filled", lambda v: rh["journal"].append(("WAKE", v["id"])))   # never a real run
+    px = {"v": 100.0}
+    monkeypatch.setattr(b, "price", lambda s: px["v"])
+    monkeypatch.setattr(b, "quote", lambda s, max_age_s=300: {"bid": px["v"] - 0.05, "ask": px["v"] + 0.05,
+                                                              "mid": px["v"], "spread_pct": 0.1})
+    rh["state"]["live"] = True
+    rh["state"]["cost"] = 90.0
+    return vtrail, px
+
+
+def test_phase_by_the_clock():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    et = ZoneInfo("America/New_York")
+    assert b.phase(datetime(2026, 11, 29, 20, 30, tzinfo=et)) == "overnight"      # Sunday night
+    assert b.phase(datetime(2026, 11, 29, 19, 0, tzinfo=et)) == "closed"          # Sunday before 8 pm
+    assert b.phase(datetime(2026, 11, 30, 8, 0, tzinfo=et)) == "extended"
+    assert b.phase(datetime(2026, 11, 30, 10, 0, tzinfo=et)) == "regular"
+    assert b.phase(datetime(2026, 11, 30, 17, 0, tzinfo=et)) == "extended"
+    assert b.phase(datetime(2026, 12, 4, 21, 0, tzinfo=et)) == "closed"           # Friday night
+
+
+def test_virtual_sell_trails_the_high_and_fires_a_limit(vt, rh):
+    vtrail, px = vt
+    v = vtrail.create("sell", "ABC", 5, 5.0, "lock gains")
+    assert v["anchor"] == 100 and v["level"] == 95
+    px["v"] = 110.0
+    vtrail.step("overnight")
+    assert vtrail.load()[0]["anchor"] == 110 and vtrail.load()[0]["level"] == 104.5 and not rh["sent"]
+    px["v"] = 104.0                                                   # 5% under the high: fires
+    rh["state"]["fills_at_step"] = 0
+    ev = vtrail.step("overnight")
+    assert ("fired", v["id"]) in ev and vtrail.load()[0]["status"] == "triggered"
+    s0 = rh["sent"][0]
+    assert s0["side"] == "sell" and s0["px"] == 104.0 and s0["market_hours"] == "all_day_hours"
+    assert ("WAKE", v["id"]) in rh["journal"]                          # the fill wakes the Fox
+
+
+def test_virtual_sell_waits_below_cost(vt, rh):
+    vtrail, px = vt
+    vtrail.create("sell", "ABC", 5, 5.0)
+    rh["state"]["cost"] = 99.0
+    px["v"] = 94.0
+    ev = vtrail.step("extended")
+    assert ev[0][0] == "blocked" and "Oath" in ev[0][2] and vtrail.load()[0]["status"] == "active"
+
+
+def test_virtual_buy_fires_on_the_rebound_with_extended_hours(vt, rh):
+    vtrail, px = vt
+    v = vtrail.create("buy", "ABC", 1, 3.0, "buy the turn")
+    px["v"] = 90.0
+    vtrail.step("extended")
+    assert vtrail.load()[0]["anchor"] == 90
+    px["v"] = 93.0                                                    # +3.3% off the low
+    rh["state"]["fills_at_step"] = 0
+    assert ("fired", v["id"]) in vtrail.step("extended")
+    assert rh["sent"][0]["side"] == "buy" and rh["sent"][0]["market_hours"] == "extended_hours"
+
+
+def test_sell_trail_is_handed_over_at_the_open_and_taken_back_after(vt, rh, monkeypatch):
+    vtrail, px = vt
+    placed = []
+    monkeypatch.setattr(b, "place_trailing_stop", lambda s, q, p, r="": placed.append(p) or {"id": "T1"})
+    v = vtrail.create("sell", "ABC", 5, 5.0)
+    px["v"] = 120.0
+    vtrail.step("overnight")                                          # high 120 -> level 114
+    px["v"] = 118.0
+    vtrail.step("regular")
+    w = vtrail.load()[0]
+    assert w["status"] == "handed_over" and w["rh_order"] == "T1" and placed == [3.39]   # same 114 level from 118
+    vtrail.step("extended")
+    w = vtrail.load()[0]
+    assert w["status"] == "active" and w["anchor"] == 118 and rh["cancelled"] == ["T1"]
+
+
+def test_outside_regular_hours_trail_commands_become_virtual(vt, rh, monkeypatch):
+    vtrail, px = vt
+    monkeypatch.setattr(b, "regular_hours_now", lambda: False)
+    monkeypatch.setenv("DREADFOX_SESSION", "premarket")
+    v = b.switch_to_trailing("ABC", 3, 4.0, "goal reached")
+    assert v["id"].startswith("VT-") and v["side"] == "sell" and v["qty"] == 3
+    with pytest.raises(b.GuardError, match="already have a trailing sell"):
+        vtrail.create("sell", "ABC", 8, 4.0)                          # 3 + 8 > 10 held
+
+
+def test_rotation_sells_only_what_is_needed():
+    from dreadfox.raid import rotation_qty
+    c = {"sector_weights": {"rotation_max_pct": 50}, "brink_ward": {"block_pct": 10}}
+    r = rotation_qty(14, 670.0, 1000.0, 0.0, 0.3, c)               # 1000 USD of room: 2 shares
+    assert r["qty"] == 2 and "fund" in r["why"]
+    r = rotation_qty(14, 670.0, 0.0, 400.0, 0.3, c)                # margin: 400 / (0.3 x 670) = 2
+    assert r["qty"] == 2 and "margin" in r["why"]
+    r = rotation_qty(14, 670.0, 50000.0, 0.0, 0.3, c)              # never more than half
+    assert r["qty"] == 7 and "capped at 7 of 14" in r["why"]
+    assert rotation_qty(14, 670.0, 0.0, 0.0, 0.3, c)["qty"] == 0    # nothing needed: keep it all
+
+
+def test_a_fill_wakes_a_full_fox_run(monkeypatch, tmp_path):
+    from rh_individual import vtrail
+    calls, notes = [], []
+    monkeypatch.setattr(b, "HERE", tmp_path / "rh")
+    monkeypatch.setattr(b, "journal", lambda *a, **k: None)
+    monkeypatch.setattr(vtrail, "_notify", notes.append)
+    import subprocess
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **k: calls.append(cmd))
+    vtrail._on_filled({"id": "VT-abc123", "symbol": "MU", "side": "sell", "qty": 7, "reason": "rotate"})
+    assert calls and calls[0][0] == "systemd-run" and calls[0][-3:-1] == [str(tmp_path / "dreadfox" / "run_fox.sh"), "event"]
+    trig = json.loads(open(calls[0][-1]).read())
+    assert trig[0]["type"] == "vtrail_filled" and "FULL reassessment" in trig[0]["note"]
+    assert "FILLED" in notes[0]
+
+
+def test_a_handed_over_stop_that_fills_in_regular_hours_wakes_the_fox(vt, rh, monkeypatch):
+    vtrail, px = vt
+    monkeypatch.setattr(b, "place_trailing_stop", lambda s, q, p, r="": {"id": "T9"})
+    vtrail.create("sell", "ABC", 5, 5.0)
+    vtrail.step("regular")                                            # handed over
+    monkeypatch.setattr(b, "order_status", lambda oid: {"state": "filled"})
+    ev = vtrail.step("regular")
+    assert ev[0][0] == "filled" and ("WAKE", vtrail.load()[0]["id"]) in rh["journal"]
+
+
+def test_outside_regular_hours_only_virtual_trailing_orders(rh, monkeypatch):
+    rh["state"]["cfg"]["allow_direct_limits"] = False                 # the user's rule
+    monkeypatch.setattr(b, "regular_hours_now", lambda: False)
+    for call in (lambda: b.overnight_buy("ABC", 1), lambda: b.overnight_sell("ABC", 1)):
+        with pytest.raises(b.GuardError, match="use a virtual trailing order"):
+            call()
+    monkeypatch.setenv("DREADFOX_SESSION", "premarket")
+    with pytest.raises(b.GuardError, match="use a virtual trailing order"):
+        b.limit_sell("ABC", 1, 120, extended=True)
+    assert b._pct_reason(["dip", "buy"]) == (1.0, "dip buy") and b._pct_reason(["2.5", "x"]) == (2.5, "x")

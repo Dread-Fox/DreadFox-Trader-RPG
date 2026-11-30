@@ -8,26 +8,42 @@ LOG="dreadfox/logs/chat-$(date +%F).log"
 echo $$ > dreadfox/state/chat/busy
 trap 'rm -f dreadfox/state/chat/busy' EXIT
 R="mcp__claude_ai_Robinhood"
+export DREADFOX_WORKSHOP_SOURCE=fox
+BRAIN_ARGS=(); BRAIN_DESC="claude:default"; BRAIN_LOCAL=0
+eval "$($PY -m dreadfox.brain shell chat 2>>"$LOG")"         # model / effort / provider (Control → Brain)
 for _ in 1 2 3; do        # answer queued messages (up to 3 in a row)
   $PY -c 'import sys; from dreadfox import chat; sys.exit(0 if chat.awaiting_reply() else 1)' || break
   PROMPT="$($PY -c 'import json; l=json.load(open("local.json")); print(open("dreadfox/FOX_CHAT.md").read().replace("{TRADING_ACCOUNT}", l["trading_account"]))')
 
+## Right now (live, from the game and the item library; trust these over older chat messages)
+- Status: $($PY -m dreadfox.game status 2>/dev/null | head -3)
+- Crowned champions (enchanted items; every other ticker runs on Fox Classic): $($PY -c 'from dreadfox import gadgets as g; d=g.load(); print("; ".join(f"{s}: {c["title"]} ({c["gid"]}, {d["assign"].get(g.key(c["gid"], s), {}).get("stage", "?")})" for s, c in g.champions().items()) or "none yet")' 2>/dev/null)
+- Challengers waiting to be crowned: $($PY -c 'from dreadfox import gadgets as g; d=g.load(); print("; ".join(f"{a["symbol"]}: {g.title(a["gid"], d)} ({a["gid"]})" for a in g.challengers(d)) or "none")' 2>/dev/null)
+- In your arsenal: $($PY -c 'from dreadfox import gadgets as g; d=g.load(); print("; ".join(f"{a["symbol"]}: {g.title(a["gid"], d)} ({a["gid"]})" for a in d["assign"].values() if a["stage"] in ("live","deployed")) or "none")' 2>/dev/null)
+
+## Your enchanted items at work (automated: the item watcher places their orders)
+$($PY -m dreadfox.items status 2>/dev/null || echo "- (could not read the item watcher's state)")
+
 $($PY -m dreadfox.chat prompt)
 
 - local time: $(date '+%F %H:%M %Z')"
-  echo "=== $(date '+%F %T') chat ===" >> "$LOG"
-  REPLY=$(timeout --kill-after=30 10m claude -p "$PROMPT" --output-format text \
+  [ "$BRAIN_LOCAL" = 1 ] && PROMPT="$PROMPT$($PY -m dreadfox.brain local-note)"
+  echo "=== $(date '+%F %T') chat brain=$BRAIN_DESC ===" >> "$LOG"
+  REPLY=$(timeout --kill-after=30 10m claude -p "$PROMPT" "${BRAIN_ARGS[@]}" --output-format text \
     --allowedTools \
-      "Bash(.venv/bin/python -m dreadfox.raid plan:*)" "Bash(.venv/bin/python -m dreadfox.raid council)" \
-      "Bash(.venv/bin/python -m dreadfox.raid open-raids)" "Bash(.venv/bin/python -m dreadfox.raid record-open:*)" \
-      "Bash(.venv/bin/python -m dreadfox.raid record-close:*)" \
-      "Bash(.venv/bin/python -m dreadfox.memory:*)" "Bash(.venv/bin/python -m dreadfox.dividends)" \
-      "Bash(.venv/bin/python -m dreadfox.game status)" "Bash(.venv/bin/python -m dreadfox.scanner board)" \
-      "Bash(.venv/bin/python -m dreadfox.settings get:*)" "Bash(.venv/bin/python -m dreadfox.settings propose:*)" \
-      "Bash(.venv/bin/python -m dreadfox.settings pending)" "Bash(.venv/bin/python -m dreadfox.settings standing:*)" \
-      "Bash(.venv/bin/python -m dreadfox.settings standing-add:*)" "Bash(.venv/bin/python -m dreadfox.settings standing-remove:*)" \
-      "Bash(.venv/bin/python -m rh_individual.broker:*)" \
-      "Read" \
+      "Bash(.venv/bin/python -m dreadfox.raid plan:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.raid plan:*)" "Bash(.venv/bin/python -m dreadfox.raid council)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.raid council)" \
+      "Bash(.venv/bin/python -m dreadfox.raid open-raids)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.raid open-raids)" "Bash(.venv/bin/python -m dreadfox.raid record-open:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.raid record-open:*)" \
+      "Bash(.venv/bin/python -m dreadfox.raid record-close:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.raid record-close:*)" \
+      "Bash(.venv/bin/python -m dreadfox.memory:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.memory:*)" "Bash(.venv/bin/python -m dreadfox.dividends)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.dividends)" \
+      "Bash(.venv/bin/python -m dreadfox.game status)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.game status)" "Bash(.venv/bin/python -m dreadfox.scanner board)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.scanner board)" \
+      "Bash(.venv/bin/python -m dreadfox.settings get:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.settings get:*)" "Bash(.venv/bin/python -m dreadfox.settings propose:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.settings propose:*)" \
+      "Bash(.venv/bin/python -m dreadfox.settings set:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.settings set:*)" "Bash(.venv/bin/python -m dreadfox.settings changes)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.settings changes)" \
+      "Bash(.venv/bin/python -m dreadfox.universe add:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.universe add:*)" "Bash(.venv/bin/python -m dreadfox.items list:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.items list:*)" "Bash(.venv/bin/python -m dreadfox.items status)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.items status)" "Bash(.venv/bin/python -m dreadfox.items champions)" "Bash(.venv/bin/python -m dreadfox.items skills)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.items champions)" \
+      "Bash(.venv/bin/python -m dreadfox.workshop blueprints:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.workshop blueprints:*)" "Bash(.venv/bin/python -m dreadfox.workshop blueprint:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.workshop blueprint:*)" \
+      "Bash(.venv/bin/python -m dreadfox.settings pending)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.settings pending)" "Bash(.venv/bin/python -m dreadfox.settings standing:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.settings standing:*)" \
+      "Bash(.venv/bin/python -m dreadfox.settings standing-add:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.settings standing-add:*)" "Bash(.venv/bin/python -m dreadfox.settings standing-remove:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.settings standing-remove:*)" \
+      "Bash(.venv/bin/python -m rh_individual.broker:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m rh_individual.broker:*)" \
+      "Read(./**)" \
       "${R}__get_portfolio" "${R}__get_equity_positions" "${R}__get_equity_quotes" \
       "${R}__get_equity_historicals" "${R}__get_earnings_calendar" "${R}__get_equity_orders" \
       "${R}__get_equity_fundamentals" "${R}__get_equity_price_book" \

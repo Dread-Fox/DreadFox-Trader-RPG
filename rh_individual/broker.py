@@ -104,9 +104,91 @@ def login() -> None:
 
 # ---------- reads ----------
 
+HOURS = {"overnight": "all_day_hours", "extended": "extended_hours", "regular": "regular_hours"}
+
+
+def phase(t=None) -> str:
+    """Which session is trading now (ET clock): regular 9:30-16:00 Mon-Fri, extended 7:00-9:30 and 16:00-20:00
+    Mon-Fri, overnight 20:00-4:00 from Sunday night to Friday morning (the 24 Hour Market), else closed."""
+    from zoneinfo import ZoneInfo
+    t = t or datetime.now(ZoneInfo("America/New_York"))
+    hm, wd = (t.hour, t.minute), t.weekday()
+    if wd < 5 and (9, 30) <= hm < (16, 0):
+        return "regular"
+    if wd < 5 and ((7, 0) <= hm < (9, 30) or (16, 0) <= hm < (20, 0)):
+        return "extended"
+    if (hm >= (20, 0) and wd in (6, 0, 1, 2, 3)) or (hm < (4, 0) and wd in (0, 1, 2, 3, 4)):
+        return "overnight"
+    return "closed"
+
+
+def regular_hours_now() -> bool:
+    """Is the regular session (9:30-16:00 ET, Mon-Fri) open by the clock? (Holidays: the quote decides.)"""
+    from zoneinfo import ZoneInfo
+    t = datetime.now(ZoneInfo("America/New_York"))
+    return t.weekday() < 5 and (9, 30) <= (t.hour, t.minute) < (16, 0)
+
+
 def price(symbol: str) -> float:
+    """The live price: the regular session's last trade in regular hours; outside them (pre-market, after-hours,
+    the overnight 24 Hour Market) the latest extended/overnight trade, if it is recent."""
     login()
+    if not regular_hours_now():
+        try:
+            q = _quote_24_5(symbol)
+            t = q.get("venue_last_non_reg_trade_time") or ""
+            age = (datetime.now(timezone.utc) - datetime.fromisoformat(t[:26].rstrip("Z") + "+00:00")).total_seconds()
+            if q.get("last_non_reg_trade_price") and age < 30 * 60:
+                return float(q["last_non_reg_trade_price"])
+        except (ValueError, KeyError, TypeError):
+            pass
     return float(rh.get_latest_price(symbol, includeExtendedHours=False)[0])
+
+
+def live_account() -> dict:
+    """The account exactly as Robinhood reports it now: {account, cash, buying_power, total_value, positions:
+    [{symbol, qty, avg_cost, price}]}; prices are live (extended/overnight included outside regular hours)."""
+    login()
+    acct = limits()["account_number"]
+    prof = rh.load_account_profile(account_number=acct) or {}
+    cash = float(prof.get("portfolio_cash") or prof.get("cash") or 0)
+    pos = []
+    for p_ in rh.get_open_stock_positions(account_number=acct) or []:
+        qty = float(p_["quantity"])
+        if qty > 0:
+            sym = rh.get_symbol_by_url(p_["instrument"])
+            pos.append({"symbol": sym, "qty": qty, "avg_cost": float(p_.get("average_buy_price") or 0),
+                        "price": price(sym)})
+    return {"account": acct, "cash": round(cash, 2), "buying_power": float(prof.get("buying_power") or 0),
+            "total_value": round(cash + sum(x["qty"] * x["price"] for x in pos), 2), "positions": pos}
+
+
+def live_prices_md(symbols: list | None = None) -> str:
+    """A table of every holding at the live price (overnight/extended included) vs Friday's/yesterday's close and cost."""
+    login()
+    acct = limits()["account_number"]
+    rows, tot_now, tot_prev = [], 0.0, 0.0
+    for p_ in rh.get_open_stock_positions(account_number=acct) or []:
+        qty = float(p_["quantity"])
+        if qty <= 0:
+            continue
+        sym = rh.get_symbol_by_url(p_["instrument"])
+        if symbols and sym not in symbols:
+            continue
+        q = _quote_24_5(sym)
+        prev = float(q.get("previous_close") or q.get("last_trade_price") or 0)
+        bid, ask = float(q.get("bid_price") or 0), float(q.get("ask_price") or 0)
+        now = price(sym)
+        cost = float(p_.get("average_buy_price") or 0)
+        tot_now += qty * now
+        tot_prev += qty * prev
+        rows.append(f"| {sym} | {qty:g} | {cost:,.2f} | {prev:,.2f} | {now:,.2f} | {bid:,.2f} / {ask:,.2f} | "
+                    f"{(now / prev - 1) * 100 if prev else 0:+.2f}% | {(now / cost - 1) * 100 if cost else 0:+.2f}% | "
+                    f"{qty * (now - prev):+,.2f} USD |")
+    head = ("| ticker | shares | cost | prev close | live price | bid / ask | since close | vs cost | value change |\n"
+            "|---|---|---|---|---|---|---|---|---|")
+    return "\n".join([head] + rows + [f"\nHoldings now {tot_now:,.2f} USD vs {tot_prev:,.2f} USD at the close "
+                                       f"({tot_now - tot_prev:+,.2f} USD)."])
 
 
 def avg_cost(symbol: str) -> float | None:
@@ -275,6 +357,9 @@ def _send(fn, desc: dict, *args, **kwargs):
 # ---------- writes ----------
 
 def buy_market(symbol: str, qty: int, reason: str = ""):
+    if is_overnight() or not regular_hours_now():         # by the clock: chat runs set no session
+        raise GuardError("market orders are only for regular hours: outside them use a virtual trailing order "
+                         "(vtrail-buy SYM QTY [PCT])")
     login()
     px = price(symbol)
     _guard(symbol, "buy", qty, px)
@@ -283,6 +368,9 @@ def buy_market(symbol: str, qty: int, reason: str = ""):
 
 
 def place_stop(symbol: str, qty: int, stop_price: float, reason: str = ""):
+    if is_overnight():
+        raise GuardError("stop and trailing-stop orders do not work in the overnight session: use a virtual trailing "
+                         "stop (vtrail-sell SYM QTY PCT) or sell with a limit (overnight-sell SYM QTY [PRICE])")
     login()
     px = price(symbol)
     _guard(symbol, "sell", qty, px)
@@ -296,6 +384,9 @@ def place_stop(symbol: str, qty: int, stop_price: float, reason: str = ""):
 
 def raise_stop(symbol: str, new_stop: float, reason: str = ""):
     """Move an existing stop UP only: cancel the old one, place the new one."""
+    if is_overnight():
+        raise GuardError("stop and trailing-stop orders do not work in the overnight session: use a virtual trailing "
+                         "stop (vtrail-sell SYM QTY PCT) or sell with a limit (overnight-sell SYM QTY [PRICE])")
     login()
     symbol = symbol.upper()
     existing = open_stop_orders(symbol)
@@ -340,6 +431,9 @@ def _cancel_stops(symbol: str) -> list:
 
 def place_trailing_stop(symbol: str, qty: int, trail_pct: float, reason: str = ""):
     """Robinhood-native trailing stop (follows the price up continuously, never down)."""
+    if is_overnight():
+        raise GuardError("stop and trailing-stop orders do not work in the overnight session: use a virtual trailing "
+                         "stop (vtrail-sell SYM QTY PCT) or sell with a limit (overnight-sell SYM QTY [PRICE])")
     from robin_stocks.robinhood import orders as rh_orders
     login()
     px = price(symbol)
@@ -353,7 +447,13 @@ def place_trailing_stop(symbol: str, qty: int, trail_pct: float, reason: str = "
 
 
 def switch_to_trailing(symbol: str, qty: int, trail_pct: float, reason: str = ""):
-    """+goal reached: replace the fixed stop with a native trailing stop."""
+    """+goal reached: replace the fixed stop with a native trailing stop (outside regular hours: a virtual one)."""
+    if not regular_hours_now():
+        from rh_individual import vtrail
+        return vtrail.create("sell", symbol, qty, trail_pct, reason + " (virtual: outside regular hours)")
+    if is_overnight():
+        raise GuardError("stop and trailing-stop orders do not work in the overnight session: use a virtual trailing "
+                         "stop (vtrail-sell SYM QTY PCT) or sell with a limit (overnight-sell SYM QTY [PRICE])")
     login()
     if not limits().get("live", False):
         journal("DRY_RUN", action="switch_to_trailing", symbol=symbol.upper(), qty=qty, trail_pct=trail_pct)
@@ -380,7 +480,15 @@ def auto_trail(symbol: str) -> float:
 def scale_out(symbol: str, qty: int, trail_pct, reason: str = ""):
     """Sell `qty` shares through a native trailing stop (ATR width chosen by the plan) and keep the
     rest protected: the fixed stop is cancelled, the trailing stop placed on qty, and the fixed stop
-    re-placed at its old price on the remaining whole shares (shares can't sit in two sell orders)."""
+    re-placed at its old price on the remaining whole shares (shares can't sit in two sell orders).
+    Outside regular hours: the app's virtual trailing stop (rh_individual/vtrail.py) instead."""
+    if not regular_hours_now():
+        from rh_individual import vtrail
+        pct = auto_trail(symbol) if str(trail_pct).lower() == "auto" else float(trail_pct)
+        return vtrail.create("sell", symbol, qty, pct, reason + " (virtual: outside regular hours)")
+    if is_overnight():
+        raise GuardError("stop and trailing-stop orders do not work in the overnight session: use a virtual trailing "
+                         "stop (vtrail-sell SYM QTY PCT) or sell with a limit (overnight-sell SYM QTY [PRICE])")
     login()
     symbol = symbol.upper()
     trail_pct = auto_trail(symbol) if str(trail_pct).lower() == "auto" else float(trail_pct)
@@ -408,6 +516,10 @@ def limit_sell(symbol: str, qty: int, limit_price: float, reason: str = "", exte
                tif: str = "gtc"):
     """Limit sell (take-profit / Twilight Exit). The Oath allows it only at or above average cost.
     extended=True lets it fill in pre/after-hours (use tif='gfd')."""
+    if is_overnight():
+        raise GuardError("overnight, sell with overnight-sell (a 24 Hour Market limit), not limit-sell")
+    if extended:
+        _vtrail_only("an extended-hours limit-sell")
     login()
     px = price(symbol)
     _guard(symbol, "sell", qty, px)
@@ -466,6 +578,9 @@ def scalp(symbol: str, qty: int, tp_pct: float, reason: str = ""):
 
 def exit_market(symbol: str, qty: int, reason: str = ""):
     """Close a raid now (time stop): cancel its stop, then sell at market."""
+    if is_overnight() or not regular_hours_now():
+        raise GuardError("market orders are only for regular hours: outside them use a virtual trailing order "
+                         "(vtrail-sell SYM QTY [PCT])")
     login()
     px = price(symbol)
     if not limits().get("live", False):
@@ -495,7 +610,214 @@ def cancel(order_id: str, reason: str = ""):
     return res
 
 
+# ---------- the overnight session (Robinhood 24 Hour Market: Sunday-Thursday 18:00-02:00 MT) ----------
+# Only limit orders fill overnight, stops and trailing stops do not trigger, and spreads are wider. Settings:
+# dreadfox/config.json "overnight" (locked: the user's): size_pct of the normal per-order cap, max_spread_pct,
+# walk_steps (re-pricing steps from the midpoint toward the far side), wait_s per step.
+
+def overnight_cfg() -> dict:
+    try:
+        c = json.loads((HERE.parent / "dreadfox" / "config.json").read_text()).get("overnight", {})
+    except (OSError, ValueError):
+        c = {}
+    return {"size_pct": float(c.get("size_pct", 50)), "max_spread_pct": float(c.get("max_spread_pct", 1.0)),
+            "walk_steps": int(c.get("walk_steps", 3)), "wait_s": int(c.get("wait_s", 45)),
+            "vtrail_default_pct": float(c.get("vtrail_default_pct", 1.0)),
+            "allow_direct_limits": bool(c.get("allow_direct_limits", False))}
+
+
+def is_overnight() -> bool:
+    return os.environ.get("DREADFOX_SESSION") == "overnight"
+
+
+def _quote_24_5(symbol: str) -> dict:
+    """The live quote including the 24 Hour Market (robin_stocks' get_quotes only shows the regular session's)."""
+    from robin_stocks.robinhood.helper import request_get
+    d = request_get(f"https://api.robinhood.com/marketdata/quotes/?bounds=24_5&symbols={symbol.upper()}",
+                    "regular") or {}
+    return ((d.get("results") or [None])[0]) or {}
+
+
+def quote(symbol: str, max_age_s: int = 300) -> dict:
+    """{bid, ask, mid, spread_pct, at} from Robinhood's live quote (overnight venue included); refused if stale."""
+    login()
+    q = _quote_24_5(symbol)
+    bid, ask = float(q.get("bid_price") or 0), float(q.get("ask_price") or 0)
+    if bid <= 0 or ask <= 0 or ask < bid:
+        raise GuardError(f"{symbol.upper()}: no usable bid/ask right now (bid {bid}, ask {ask})")
+    at = q.get("venue_bid_time") or q.get("updated_at")
+    if at and max_age_s:
+        try:
+            age = (datetime.now(timezone.utc) - datetime.fromisoformat(at[:26].rstrip("Z") + "+00:00")).total_seconds()
+        except ValueError:
+            age = 0
+        if age > max_age_s:
+            raise GuardError(f"{symbol.upper()}: the quote is {age / 60:.0f} min old (is the overnight market open?)")
+    mid = (bid + ask) / 2
+    return {"bid": bid, "ask": ask, "mid": round(mid, 4), "spread_pct": round((ask - bid) / mid * 100, 3), "at": at}
+
+
+def _all_day_ok(symbol: str):
+    login()
+    x = (rh.get_instruments_by_symbols([symbol.upper()]) or [None])[0] or {}
+    if x.get("all_day_tradability") != "tradable":
+        raise GuardError(f"{symbol.upper()} does not trade in Robinhood's overnight session")
+
+
+def _limit(side: str, symbol: str, qty: int, px: float, desc: dict, hours: str = "all_day_hours"):
+    """A limit order for a session (robin_stocks' generic order(): the only call that takes market_hours)."""
+    return _send(rh.order, desc, symbol.upper(), qty, side, limitPrice=round(px, 2), timeInForce="gfd",
+                 extendedHours=hours != "regular_hours", market_hours=hours)
+
+
+def _walk(side: str, symbol: str, qty: int, q: dict, limit_price: float | None, reason: str, floor=None,
+          hours: str = "all_day_hours") -> dict:
+    """Place a limit at the midpoint (or the given price) and, if it does not fill, re-price in steps toward
+    the far side (ask for buys, bid for sells; sells never below `floor`)."""
+    oc = overnight_cfg()
+    far = q["ask"] if side == "buy" else q["bid"]
+    if limit_price is not None:
+        prices = [limit_price]                                   # the Fox's own price: placed once, no walk
+    else:
+        n = max(1, oc["walk_steps"])
+        prices = [q["mid"] + (far - q["mid"]) * i / n for i in range(n + 1)]
+    if floor is not None:
+        prices = [max(p, floor) for p in prices]
+    out = {"symbol": symbol.upper(), "side": side, "qty": qty, "steps": []}
+    for i, px in enumerate(prices):
+        desc = {"action": f"overnight_{side}", "symbol": symbol.upper(), "qty": qty, "limit_price": round(px, 2),
+                "bid": q["bid"], "ask": q["ask"], "step": i, "reason": reason}
+        res = _limit(side, symbol, qty, px, desc, hours)
+        oid = (res or {}).get("id")
+        out["steps"].append({"price": round(px, 2), "order_id": oid})
+        if not limits().get("live", False) or not oid:
+            out["result"] = res
+            return out
+        state = None
+        for _ in range(max(1, oc["wait_s"] // 3)):
+            time.sleep(3)
+            state = order_status(oid).get("state")
+            if state in ("filled", "cancelled", "rejected", "failed"):
+                break
+        out["state"], out["order_id"] = state, oid
+        if state == "filled" or i == len(prices) - 1 or state in ("rejected", "failed"):
+            return out                                           # the last step stays working if unfilled
+        cancel(oid, f"overnight re-price step {i + 1}")
+        time.sleep(2)
+        if order_status(oid).get("state") == "filled":           # filled while cancelling
+            out["state"] = "filled"
+            return out
+    return out
+
+
+def _vtrail_only(what: str):
+    """Outside regular hours the Fox trades only through virtual trailing orders (the user's rule, 2026-11-29)."""
+    if not regular_hours_now() and not overnight_cfg().get("allow_direct_limits"):
+        raise GuardError(f"outside regular hours {what} is not used: use a virtual trailing order instead "
+                         "(vtrail-buy SYM QTY [PCT] / vtrail-sell SYM QTY [PCT]; PCT defaults to "
+                         f"{overnight_cfg()['vtrail_default_pct']:g}%)")
+
+
+def overnight_buy(symbol: str, qty: int, limit_price: float | None = None, reason: str = ""):
+    """Overnight limit buy: at most size_pct % of the normal per-order cap; refused if the spread is too wide."""
+    if not is_overnight():
+        raise GuardError("overnight-buy is only for the overnight session (use `buy` in regular hours)")
+    _vtrail_only("overnight-buy")
+    _all_day_ok(symbol)
+    q = quote(symbol)
+    oc = overnight_cfg()
+    if q["spread_pct"] > oc["max_spread_pct"]:
+        raise GuardError(f"{symbol.upper()} spread {q['spread_pct']}% is wider than {oc['max_spread_pct']}%: no "
+                         "overnight buy")
+    worst = limit_price if limit_price is not None else q["ask"]
+    lim = _guard(symbol, "buy", qty, worst)
+    cap = lim["max_dollars_per_order"] * oc["size_pct"] / 100
+    if qty * worst > cap:
+        raise GuardError(f"overnight buy ${qty * worst:.2f} exceeds the overnight cap ${cap:.2f} "
+                         f"({oc['size_pct']:g}% of ${lim['max_dollars_per_order']})")
+    return _walk("buy", symbol, qty, q, limit_price, reason)
+
+
+def overnight_sell(symbol: str, qty: int, limit_price: float | None = None, reason: str = ""):
+    """Overnight limit sell (take profit / exit). The Oath applies: never below average cost."""
+    if not is_overnight():
+        raise GuardError("overnight-sell is only for the overnight session (use limit-sell in regular hours)")
+    _vtrail_only("overnight-sell")
+    _all_day_ok(symbol)
+    q = quote(symbol)
+    _guard(symbol, "sell", qty, q["bid"])
+    worst = limit_price if limit_price is not None else q["bid"]
+    floor = None
+    if limits().get("iron_purse") and not ALLOW_LOSS:
+        cost = avg_cost(symbol)
+        if cost and (limit_price if limit_price is not None else q["mid"]) < cost:
+            _oath(symbol, worst, "overnight sell")
+        floor = cost
+    return _walk("sell", symbol, qty, q, limit_price, reason, floor=floor)
+
+
+def replace_order(order_id: str, new_price: float, reason: str = ""):
+    """Change an open limit order's price: cancel it, then place the same order at the new price (every guard
+    and the Oath check the new one). Overnight orders stay overnight orders."""
+    login()
+    o = rh.get_stock_order_info(order_id) or {}
+    if o.get("state") not in OPEN_STATES:
+        raise GuardError(f"order {order_id} is not open ({o.get('state')})")
+    if o.get("type") != "limit" or o.get("trigger") != "immediate":
+        raise GuardError(f"only limit orders can be changed (this one is {o.get('type')}/{o.get('trigger')}); "
+                         "cancel it and place a new one")
+    sym, side = _symbol(o["instrument"]), o["side"]
+    qty = int(float(o["quantity"]) - float(o.get("cumulative_quantity") or 0))
+    overnight = o.get("market_hours") == "all_day_hours"
+    if side == "buy":
+        lim = _guard(sym, "buy", qty, new_price)
+        if overnight and qty * new_price > lim["max_dollars_per_order"] * overnight_cfg()["size_pct"] / 100:
+            raise GuardError("the new price takes it over the overnight cap")
+    else:
+        _guard(sym, "sell", qty, new_price)
+        _oath(sym, new_price, "changed limit sell")
+    cancel(order_id, f"changed to {new_price}: {reason}")
+    time.sleep(2)
+    if order_status(order_id).get("state") == "filled":
+        return {"filled_before_change": order_id}
+    desc = {"action": f"replace_{side}", "symbol": sym, "qty": qty, "limit_price": round(new_price, 2),
+            "replaces": order_id, "reason": reason}
+    if overnight:
+        return _limit(side, sym, qty, new_price, desc)
+    fn = rh.order_buy_limit if side == "buy" else rh.order_sell_limit
+    ext = bool(o.get("extended_hours"))
+    return _send(fn, desc, sym, qty, round(new_price, 2), timeInForce=o.get("time_in_force") or "gfd",
+                 extendedHours=ext)
+
+
+def open_orders_brief() -> list:
+    return [{"id": o["id"], "symbol": _symbol(o["instrument"]), "side": o["side"], "qty": o["quantity"],
+             "type": o.get("type"), "trigger": o.get("trigger"), "price": o.get("price"),
+             "stop_price": o.get("stop_price"), "state": o["state"], "market_hours": o.get("market_hours")}
+            for o in open_orders()]
+
+
 # ---------- CLI ----------
+
+def _vt():
+    from rh_individual import vtrail
+    return vtrail
+
+
+def _pct_reason(rest) -> tuple:
+    """[PCT] reason...: the trail in % (default overnight.vtrail_default_pct)."""
+    p_, r = _px_reason(rest)
+    return (p_ if p_ is not None else overnight_cfg()["vtrail_default_pct"]), r
+
+
+def _px_reason(rest) -> tuple:
+    """[price] reason...: an optional limit price first (else the midpoint walk)."""
+    rest = list(rest)
+    try:
+        return float(rest[0]), " ".join(rest[1:])
+    except (IndexError, ValueError):
+        return None, " ".join(rest)
+
 
 def main(argv):
     cmds = {
@@ -512,10 +834,22 @@ def main(argv):
         "exit": lambda s_, q, *r: print(exit_market(s_, int(q), " ".join(r))),
         "scale-out": lambda s_, q, p, *r: print(scale_out(s_, int(q), p, " ".join(r))),
         "scalp": lambda s_, q, tp, *r: print(json.dumps(scalp(s_, int(q), float(tp), " ".join(r)))),
-        "limit-sell": lambda s_, q, p, *r: print(limit_sell(s_, int(q), float(p), " ".join(r))),
+        "limit-sell": lambda s_, q, p, *r: print(limit_sell(s_, int(q), float(p), " ".join(r),
+                                                            extended=not regular_hours_now(),
+                                                            tif="gtc" if regular_hours_now() else "gfd")),
         "auto-trail": lambda s_: print(auto_trail(s_)),
         "trailing": lambda s: print(json.dumps(open_trailing_orders(s), indent=2)),
         "order": lambda i: print(json.dumps(order_status(i), indent=2)),
+        "quote": lambda s_: print(json.dumps(quote(s_))),
+        "live-prices": lambda *s_: print(live_prices_md([x.upper() for x in s_] or None)),
+        "vtrail-sell": lambda s_, q, *r: print(json.dumps(_vt().create("sell", s_, int(q), *_pct_reason(r)))),
+        "vtrail-buy": lambda s_, q, *r: print(json.dumps(_vt().create("buy", s_, int(q), *_pct_reason(r)))),
+        "vtrails": lambda: print(json.dumps(_vt().active(), indent=1)),
+        "vtrail-cancel": lambda i, *r: print(json.dumps(_vt().cancel(i, " ".join(r)))),
+        "open-orders": lambda: print(json.dumps(open_orders_brief(), indent=2)),
+        "overnight-buy": lambda s_, q, *r: print(json.dumps(overnight_buy(s_, int(q), *_px_reason(r)))),
+        "overnight-sell": lambda s_, q, *r: print(json.dumps(overnight_sell(s_, int(q), *_px_reason(r)))),
+        "replace": lambda i, p, *r: print(json.dumps(replace_order(i, float(p), " ".join(r)))),
     }
     global ALLOW_LOSS
     if "--user-approves-loss" in argv:

@@ -219,7 +219,7 @@ def add_to_universe(symbols: list, rh=None) -> list:
             "sectors": [k["sector"]], "leveraged": bool(k.get("leveraged")), "inverse": bool(k.get("inverse")),
             "item_type": k.get("item_type", "stock"), "trades_24h": None,
             "dividend": bool(k.get("dividend")), "enabled": bool(k.get("confident")), "auto": True})
-    cfg_path.write_text(json.dumps(c, indent=2) + "\n")
+    cfg_path.write_text(json.dumps(c, indent=2, ensure_ascii=False) + "\n")
     return added
 
 

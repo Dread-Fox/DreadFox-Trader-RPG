@@ -21,6 +21,7 @@ CHAT = game.STATE / "chat"
 HISTORY = CHAT / "history.jsonl"
 BUSY = CHAT / "busy"
 RUNNER = HERE / "chat_fox.sh"
+VIEW_FROM = CHAT / "view_from.json"                  # the app's Clear: only the panes start later; the log stays
 CONTEXT_TURNS = 12
 
 
@@ -42,6 +43,37 @@ def history(n: int | None = None) -> list:
         return []
     rows = [json.loads(l) for l in HISTORY.read_text().splitlines() if l.strip()]
     return rows[-n:] if n else rows
+
+
+def view_from() -> str:
+    """ISO time the app's chat panes start from ("" = everything). Never affects history() or the Fox."""
+    try:
+        return json.loads(VIEW_FROM.read_text()).get("ts", "")
+    except (OSError, ValueError):
+        return ""
+
+
+def clear_view() -> str:
+    """Clear the app's chat panes: earlier messages stay in history.jsonl and in the Fox's context."""
+    CHAT.mkdir(parents=True, exist_ok=True)
+    ts = _now()
+    VIEW_FROM.write_text(json.dumps({"ts": ts}))
+    return ts
+
+
+def show_all():
+    VIEW_FROM.unlink(missing_ok=True)
+
+
+def visible(n: int = 60) -> list:
+    """The messages the app shows: those after the last Clear (the newest n)."""
+    vf = view_from()
+    return [h for h in history() if h.get("ts", "") > vf][-n:]
+
+
+def hidden_count() -> int:
+    vf = view_from()
+    return sum(1 for h in history() if h.get("ts", "") <= vf) if vf else 0
 
 
 def awaiting_reply() -> bool:

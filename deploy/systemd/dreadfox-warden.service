@@ -1,0 +1,10 @@
+[Unit]
+Description=Dread Fox: the Warden's hunt (only works while the market is closed; stops when tonight's quota is met)
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Zenko_Agent
+ExecStart=%h/Zenko_Agent/.venv/bin/python -m dreadfox.warden_study
+TimeoutStartSec=55min
+Nice=10

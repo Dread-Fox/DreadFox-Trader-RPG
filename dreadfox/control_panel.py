@@ -6,6 +6,7 @@ user's decision are flagged with a warning badge until saved once.
 """
 import json
 import subprocess
+import threading
 import tkinter as tk
 import tkinter.font as tkfont
 from datetime import datetime, timezone
@@ -88,15 +89,34 @@ FIELDS = [
     ("Triggers", "triggers.poll_quotes_sec", "Price check interval (seconds)", "int", None),
     ("Triggers", "triggers.poll_news_sec", "News check interval (seconds)", "int", None),
 
-    ("Warden", "warden.enabled", "🦉 The Warden reviews the Fox's trades", "bool", None),
-    ("Warden", "warden.strictness", "Strictness", "choice", ["lenient", "standard", "strict"]),
-    ("Warden", "warden.earnings_blackout_trading_days", "Veto if earnings within (trading days)", "int", None),
-    ("Warden", "warden.veto_structural_news", "Veto on structural news (fraud, bankruptcy, guidance)", "bool", None),
-    ("Warden", "warden.veto_doctrine", "Veto on a doctrine rule [standard/strict]", "bool", None),
-    ("Warden", "warden.veto_memory_lessons", "Veto on an evidenced memory lesson [standard/strict]", "bool", None),
-    ("Warden", "warden.review_tide_harvest", "Also review Tide Harvest buys", "bool", None),
-    ("Warden", "warden.review_war_council_sells", "Also review War Council trims/rotations", "bool", None),
-    ("Warden", "warden.review_chat_orders", "Also review orders I give in chat", "bool", None),
+    ("Risk", "universe.fox_max_adds_per_day", "Tickers the Fox may add to the universe per day", "int", None),
+    ("Warden", "warden.enabled", "🦉 The Warden hunts while the market is closed and advises the Fox", "bool", None),
+    ("Warden", "warden.study.scope", "Hunt which tickers", "choice", ["universe", "both", "held"]),
+    ("Warden", "warden.study.tickers_per_session", "Tickers per owl session", "int", None),
+    ("Warden", "warden.study.max_sessions_per_night", "At most owl sessions per night (usage cap)", "int", None),
+    ("Warden", "warden.study.stop_before_open_min", "Stop hunting this many minutes before the open", "int", None),
+    ("Warden", "warden.study.min_trades", "Beat the champion: at least this many backtest trades", "int", None),
+    ("Warden", "warden.study.min_oos_trades", "Beat the champion: at least this many out-of-sample trades", "int", None),
+    ("Warden", "warden.study.beat_by", "Beat the champion: score higher by", "num", None),
+    ("Warden", "warden.study.cost_bps", "Backtest costs per side (basis points)", "num", None),
+    ("Warden", "warden.study.min_history_days.1m", "History needed before using 1m bars (trading days)", "int", None),
+    ("Warden", "warden.study.min_history_days.5m", "History needed before using 5m bars (trading days)", "int", None),
+    ("Warden", "warden.study.min_history_days.10m", "History needed before using 10m bars (trading days)", "int", None),
+    ("Warden", "warden.study.min_history_days.30m", "History needed before using 30m bars (trading days)", "int", None),
+    ("Warden", "warden.study.min_history_days.1h", "History needed before using 1h bars (trading days)", "int", None),
+    ("Warden", "warden.study.min_history_days.1d", "History needed before using 1d bars (trading days)", "int", None),
+    ("Warden", "gadgets.live.pct_of_hp", "Deployed enchanted item buy size (% of HP)", "num", None),
+    ("Warden", "gadgets.live.max_open", "Deployed enchanted-item trades open at once", "int", None),
+    ("Warden", "warden.xp_gadget_graduated", "Warden XP when an item from his blueprint is crowned", "int", None),
+    ("Warden", "warden.xp_gadget_retired_live", "Warden XP when a live enchanted item is retired", "int", None),
+    ("Warden", "warden.review_chat_orders", "Check orders I give in chat (Fox, with the old veto grounds)", "bool", None),
+    ("Warden", "warden.strictness", "Old in-run debate: strictness", "choice", ["lenient", "standard", "strict"]),
+    ("Warden", "warden.earnings_blackout_trading_days", "Earnings blackout for chat-order checks (trading days)", "int", None),
+    ("Warden", "warden.veto_structural_news", "Old debate: veto on structural news", "bool", None),
+    ("Warden", "warden.veto_doctrine", "Old debate: veto on a doctrine rule", "bool", None),
+    ("Warden", "warden.veto_memory_lessons", "Old debate: veto on an evidenced lesson", "bool", None),
+    ("Warden", "warden.review_tide_harvest", "Old debate: review Tide Harvest buys", "bool", None),
+    ("Warden", "warden.review_war_council_sells", "Old debate: review War Council sells", "bool", None),
     ("Warden", "warden.xp_correct_veto", "Warden XP for a veto that proved right", "int", None),
     ("Warden", "warden.xp_wrong_veto", "Warden XP for a veto that proved wrong", "int", None),
 
@@ -159,12 +179,14 @@ FIELDS = [
     ("Alerts", "notifications.telegram_chat", "Telegram chat id", "text", None),
 ]
 TABS = ["Controls", "Strategy", "Iron Purse", "Patience", "Warden", "Risk", "Skills", "After hours", "Levels", "Sectors",
-        "Triggers", "Alerts", "All settings"]
+        "Triggers", "Alerts", "Brain", "All settings"]
 
 # settings that exist in config.json but that no code acts on yet (shown with a warning in the panel)
 NOT_ENFORCED = ("daily_loss_limit.scope", "daily_loss_limit.on_hit", "leveraged_exit.price_band", "leveraged_exit.applies_to",
                 "orderbook.use_for_exits", "orderbook.use_for_entries", "orderbook.window_pct",
-                "orderbook.seller_heavy_entry", "rotation", "gadgets", "day_trading", "display", "web_game",
+                "orderbook.seller_heavy_entry", "rotation", "gadgets.build_rate", "gadgets.composition",
+                "gadgets.trial.max_rule_breaks", "warden.strictness", "warden.veto_", "warden.review_tide_harvest",
+                "warden.review_war_council_sells", "day_trading", "display", "web_game",
                 "loss_review", "skills", "skills_control", "dividends", "starting_grounds", "exposure.mode",
                 "sessions.premarket.time_mt", "sessions.open.time_mt", "sessions.preclose.time_mt", "sessions.close.time_mt",
                 "notifications.reply_method", "notifications.ntfy_reply_topic", "notifications.pushover_user",
@@ -204,7 +226,7 @@ def kind_of(v) -> str:
 
 def covered_elsewhere(path: str) -> bool:
     """Edited by a dedicated table instead of a field."""
-    return path.startswith("assets.") or (path.startswith("slots.") and path.endswith(".capacity_by_level"))
+    return path.startswith("assets.") or path.startswith("brain.") or (path.startswith("slots.") and path.endswith(".capacity_by_level"))
 
 
 def get_path(d, path):
@@ -259,9 +281,10 @@ class VTabs(tk.Frame):
         self.btns, self.texts, self.cur = {}, {}, None
 
     def add(self, fr, text=""):
-        b = tk.Button(self.side, text=text, anchor="w", bg=PANEL, fg=TEXT, relief="flat", font=self.F(10),
-                      activebackground="#2a2033", command=lambda f=fr: self.select(f))
-        b.pack(fill="x", ipady=2)
+        from dreadfox.theme import NavItem
+        S = getattr(self.F, "scale", 1.0) or 1.0
+        b = NavItem(self.side, text, lambda f=fr: self.select(f), self.F(10), min(S, 2.5), ipady=4)
+        b.pack(fill="x", pady=(1, 0))
         self.btns[str(fr)], self.texts[str(fr)] = b, text
         if self.cur is None:
             self.select(fr)
@@ -271,19 +294,21 @@ class VTabs(tk.Frame):
             return str(self.cur)
         if self.cur is not None:
             self.cur.pack_forget()
-            self.btns[str(self.cur)].config(bg=PANEL, fg=TEXT)
+            self.btns[str(self.cur)].select(False)
         self.cur = fr
-        fr.pack(side="left", fill="both", expand=True)
-        self.btns[str(fr)].config(bg="#2a2033", fg=GOLD)
+        fr.pack(side="left", fill="both", expand=True, padx=(8, 0))
+        self.btns[str(fr)].select(True)
 
     def tab(self, tab_id, option):
         return self.texts.get(str(tab_id), "")
 
 
 class ControlPanel:
-    def __init__(self, master, F, open_tab=None, embed=False):
-        """embed=True: build inside `master` (a page of the app) instead of a separate window."""
+    def __init__(self, master, F, open_tab=None, embed=False, app=None):
+        """embed=True: build inside `master` (a page of the app) instead of a separate window.
+        app: the desktop App, when there is one (enables the Interface settings)."""
         self.F = F
+        self.app = app
         self.embed = embed
         if embed:
             self.top = tk.Frame(master, bg=BG)
@@ -313,6 +338,7 @@ class ControlPanel:
         for tab, path, label, kind, opts in FIELDS:
             self._field(self.frames[tab], path, label, kind, opts)
         self._skills(self.frames["Skills"])
+        self._brain(self.frames["Brain"])
         self._all_settings(self.frames["All settings"])
         self._assets(self.frames["Sectors"])
         self._levels_table(self.frames["Levels"])
@@ -362,10 +388,133 @@ class ControlPanel:
         for key, sk in self.cfg.get("skills", {}).items():
             self._field(fr, f"skills.{key}.active", f"{sk.get('label', key)}: {sk.get('desc', '')[:60]}", "bool", None)
 
+    # ---------- brain: which model answers ----------
+    def _brain(self, fr):
+        from dreadfox import brain
+        b = brain.cfg()
+
+        def note(text, fg=MUTED):
+            tk.Label(fr, text=text, bg=BG, fg=fg, font=self.F(9), justify="left",
+                     wraplength=tkfont.Font(font=self.F(9)).measure("0") * 100).pack(anchor="w", padx=10, pady=(0, 4))
+
+        def var(path, val, kind="text"):
+            v = tk.BooleanVar(value=bool(val)) if kind == "bool" else tk.StringVar(value=str(val))
+            self.vars[path] = (v, kind)
+            return v
+
+        def current():
+            """The brain settings as shown (unsaved edits included)."""
+            out = brain.cfg()
+            for path, (v, _) in self.vars.items():
+                if path.startswith("brain."):
+                    _, sec, key = path.split(".")
+                    out[sec][key] = v.get()
+            return out
+
+        note("Claude Code stays the harness (tools, guards, timeouts); this picks the model behind it. "
+             "Aliases (fable, opus, sonnet, haiku) always mean the newest of that family; 'default' = Claude "
+             "Code's own choice. Smaller models and lower effort use fewer tokens. Takes effect from the next "
+             "run or chat reply after Save; the logs show which brain answered.")
+        lv = {}
+        for role, title in brain.ALL_ROLES.items():
+            c = b[role]
+            if role in brain.PETS and role == next(iter(brain.PETS)):
+                tk.Label(fr, text="Pets think on their own model (no tools, they never trade). "
+                                  "A light model (haiku, low effort) keeps their token use small.",
+                         bg=BG, fg=MUTED, font=self.F(9)).pack(anchor="w", padx=10, pady=(14, 0))
+            tk.Label(fr, text=f"— {title} —", bg=BG, fg=GOLD, font=self.F(10, "bold")).pack(anchor="w", padx=10, pady=(10, 2))
+            prov = var(f"brain.{role}.provider", c["provider"])
+            row = self._row(fr, "Provider", False)
+            ttk.Combobox(row, textvariable=prov, values=brain.PROVIDERS, state="readonly", width=12,
+                         font=self.F(10)).pack(side="left")
+            model = var(f"brain.{role}.model", c["model"])
+            row = self._row(fr, "Model", False)
+            mc = ttk.Combobox(row, textvariable=model, values=brain.list_models("claude"), width=34, font=self.F(10))
+            mc.pack(side="left")
+            msg = tk.Label(row, text="", bg=BG, fg=MUTED, font=self.F(9))
+
+            def load(prov=prov, mc=mc, msg=msg):
+                p = prov.get()
+                if p == "claude":
+                    mc.config(values=brain.list_models("claude"))
+                    msg.config(text="", fg=MUTED)
+                    return
+                msg.config(text="asking the server…", fg=MUTED)
+                url = self.vars[f"brain.local.{p}_url"][0].get()
+
+                def work():
+                    try:
+                        ms = brain.list_models(p, url=url)
+                        res = (ms, f"{len(ms)} model(s) on {p}" if ms else f"{p} is running but has no models", MUTED)
+                    except Exception:
+                        res = (None, brain.not_reachable_hint(p, url), WARN)
+                    self.top.after(0, lambda: (mc.config(values=res[0]) if res[0] is not None else None,
+                                               msg.config(text=res[1], fg=res[2])))
+                threading.Thread(target=work, daemon=True).start()
+            tk.Button(row, text="↻ Load models", command=load, bg=PANEL, fg=TEXT, font=self.F(9)).pack(side="left", padx=6)
+            msg.pack(side="left")
+            lv[role] = load
+            prov.trace_add("write", lambda *_, load=load, model=model, prov=prov: (
+                model.set("default" if prov.get() == "claude" else ""), load()))
+            row = self._row(fr, "Effort (thinking; lower = fewer tokens)", False)
+            ttk.Combobox(row, textvariable=var(f"brain.{role}.effort", c["effort"]), values=brain.EFFORTS,
+                         state="readonly", width=12, font=self.F(10)).pack(side="left")
+            row = self._row(fr, "Fallback model when busy (Claude only, optional)", False)
+            ttk.Combobox(row, textvariable=var(f"brain.{role}.fallback_model", c["fallback_model"]),
+                         values=[""] + brain.CLAUDE_MODELS[1:], width=34, font=self.F(10)).pack(side="left")
+            row = self._row(fr, "", False)
+            res = tk.Label(row, text="", bg=BG, fg=MUTED, font=self.F(9), anchor="w", justify="left",
+                           wraplength=tkfont.Font(font=self.F(9)).measure("0") * 60)
+
+            def run_test(role=role, res=res):
+                res.config(text="asking… (a few tokens)", fg=MUTED)
+                snap = current()
+
+                def work():
+                    from dreadfox import brain as br
+                    ok, out = br.test(role, snap)
+                    self.top.after(0, lambda: res.config(text=("✓ " if ok else "✗ ") + out, fg=GOLD if ok else WARN))
+                threading.Thread(target=work, daemon=True).start()
+            tk.Button(row, text="Test this brain", command=run_test, bg=PANEL, fg=TEXT, font=self.F(10)).pack(side="left")
+            res.pack(side="left", padx=8)
+
+        tk.Label(fr, text="— Local models (optional) —", bg=BG, fg=GOLD, font=self.F(10, "bold")).pack(anchor="w", padx=10, pady=(14, 2))
+        note("Start LM Studio's API server (a loaded model alone is not enough: Developer → Start server, the Start "
+             "server button, or `lms server start`) or Ollama, load a model with a large context (64k+), then choose it "
+             "above with Load models. The Fox's harness reaches it through a local bridge that reshapes requests for "
+             "strict chat templates; tool calls work as with Claude. In this mode your claude.ai "
+             "connectors are off, so the Fox has no Robinhood MCP tools (orders still go through the broker "
+             "with its guards). Local models are weaker at long tool chains: try chat first.", WARN)
+        row = self._row(fr, "LM Studio's API server", False)
+        lms_msg = tk.Label(row, text="", bg=BG, fg=MUTED, font=self.F(9))
+
+        def start_lms():
+            import os
+            import subprocess
+            exe = os.path.expanduser("~/.lmstudio/bin/lms")
+            try:
+                out = subprocess.run([exe, "server", "start"], capture_output=True, text=True, timeout=60)
+                txt = (out.stdout or out.stderr).strip().splitlines()
+                lms_msg.config(text=txt[-1][:80] if txt else "started", fg=GOLD)
+            except Exception as e:
+                lms_msg.config(text=f"could not start it: {e}", fg=WARN)
+        tk.Button(row, text="Start server", command=start_lms, bg=PANEL, fg=TEXT, font=self.F(9)).pack(side="left")
+        lms_msg.pack(side="left", padx=6)
+        for key, label in (("lmstudio_url", "LM Studio server"), ("ollama_url", "Ollama server")):
+            row = self._row(fr, label, False)
+            tk.Entry(row, textvariable=var(f"brain.local.{key}", b["local"][key]), width=30, bg=PANEL, fg=TEXT,
+                     insertbackground=TEXT, font=self.F(10)).pack(side="left")
+        row = self._row(fr, "Allow a local model to run trading sessions (real orders)", False)
+        toggle(row, var("brain.local.allow_trading_runs", b["local"]["allow_trading_runs"], "bool"), self.F).pack(side="left")
+        note("Off: trading runs always use Claude, whatever is chosen above.")
+        for role, load in lv.items():
+            if b[role]["provider"] != "claude":
+                load()
+
     # ---------- every other setting, generated from config.json ----------
     def _scroll(self, fr):
         cv = tk.Canvas(fr, bg=BG, highlightthickness=0)
-        sb = tk.Scrollbar(fr, orient="vertical", command=cv.yview)
+        sb = ttk.Scrollbar(fr, orient="vertical", command=cv.yview)
         inner = tk.Frame(cv, bg=BG)
         inner.bind("<Configure>", lambda e: cv.configure(scrollregion=cv.bbox("all")))
         cv.create_window((0, 0), window=inner, anchor="nw")
@@ -433,10 +582,51 @@ class ControlPanel:
                        fg=BG if sheet["promotion_ready"] else MUTED, font=self.F(11),
                        state="normal" if sheet["promotion_ready"] else "disabled")
         lv.pack(anchor="w", padx=10, pady=4)
+        if self.app is not None:
+            self._interface(fr)
         n = len(self.cfg.get("_unconfirmed", []))
         if n:
             tk.Label(fr, text=f"⚠ {n} settings still need your decision (orange). Review and Save to confirm.",
                      bg=BG, fg=WARN, font=self.F(10)).pack(anchor="w", padx=10, pady=8)
+
+    def _interface(self, fr):
+        """Interface: text size on its own (the window, sprites and bars keep their size)."""
+        from dreadfox.app import TEXT_MAX, TEXT_MIN, TEXT_STEP, clamp_text_scale
+        app = self.app
+        tk.Label(fr, text="— Interface —", bg=BG, fg=GOLD, font=self.F(10, "bold")).pack(anchor="w", padx=10, pady=(14, 2))
+        row = tk.Frame(fr, bg=BG)
+        row.pack(anchor="w", padx=10, pady=4)
+        tk.Label(row, text="Text size", bg=BG, fg=TEXT, font=self.F(10)).pack(side="left", padx=(0, 8))
+        want = tk.DoubleVar(value=app.text_scale)
+        shown = tk.Label(row, bg=BG, fg=GOLD, font=self.F(11, "bold"), width=5)
+
+        def show(*_):
+            v = clamp_text_scale(want.get())
+            changed = v != app.text_scale
+            shown.config(text=f"{round(v * 100)}%")
+            apply.config(state="normal" if changed else "disabled", bg=GOLD if changed else PANEL,
+                         fg=BG if changed else MUTED)
+
+        def step(d):
+            want.set(clamp_text_scale(want.get() + d))
+        tk.Button(row, text="A−", command=lambda: step(-TEXT_STEP), bg=PANEL, fg=TEXT, relief="flat",
+                  font=self.F(10, "bold"), width=3).pack(side="left")
+        shown.pack(side="left", padx=4)
+        tk.Button(row, text="A+", command=lambda: step(TEXT_STEP), bg=PANEL, fg=TEXT, relief="flat",
+                  font=self.F(12, "bold"), width=3).pack(side="left")
+        tk.Button(row, text="Reset", command=lambda: want.set(1.0), bg=PANEL, fg=TEXT, relief="flat",
+                  font=self.F(10)).pack(side="left", padx=(8, 0))
+        apply = tk.Button(row, text="Apply", relief="flat", font=self.F(10, "bold"),
+                          command=lambda: app.set_text_scale(want.get()))
+        apply.pack(side="left", padx=(8, 0))
+        want.trace_add("write", show)
+        show()
+        tk.Label(fr, text=f"Makes only the text bigger or smaller ({round(TEXT_MIN * 100)}–{round(TEXT_MAX * 100)}%); "
+                          "pictures and bars stay the same. Apply reopens the window on this page. "
+                          "Shortcuts: Ctrl ] bigger, Ctrl [ smaller, Ctrl \\ normal. "
+                          "(Ctrl + / Ctrl − still zoom everything.)",
+                 bg=BG, fg=MUTED, font=self.F(9), justify="left",
+                 wraplength=tkfont.Font(font=self.F(9)).measure("0") * 80).pack(anchor="w", padx=10)
 
     def _toggle_pause(self):
         if KILL.exists():
@@ -463,19 +653,55 @@ class ControlPanel:
 
     # ---------- sectors / assets ----------
     def _assets(self, fr):
+        add = tk.Frame(fr, bg=PANEL, padx=8, pady=6)
+        add.pack(fill="x", padx=10, pady=(10, 0))
+        tk.Label(add, text="Add tickers", bg=PANEL, fg=GOLD, font=self.F(10, "bold")).pack(side="left")
+        syms_v, why_v = tk.StringVar(), tk.StringVar()
+        tk.Entry(add, textvariable=syms_v, width=22, bg=BG, fg=TEXT, insertbackground=TEXT,
+                 font=self.F(10)).pack(side="left", padx=6)
+        tk.Label(add, text="why (optional)", bg=PANEL, fg=MUTED, font=self.F(9)).pack(side="left")
+        tk.Entry(add, textvariable=why_v, width=30, bg=BG, fg=TEXT, insertbackground=TEXT,
+                 font=self.F(10)).pack(side="left", padx=6)
+        add_msg = tk.Label(add, text="e.g. TSLA, XLE, GLD — looked up and classified on Robinhood", bg=PANEL,
+                           fg=MUTED, font=self.F(9))
+
+        def do_add():
+            import threading
+            syms = [x for x in syms_v.get().replace(",", " ").split() if x.strip()]
+            if not syms:
+                add_msg.config(text="type one or more tickers", fg=WARN)
+                return
+            add_msg.config(text="looking them up…", fg=MUTED)
+
+            def work():
+                from dreadfox import universe
+                try:
+                    res = universe.add(syms, why_v.get(), by="user")
+                    msg = "; ".join([f"added {x['symbol']} ({x['item_type']}"
+                                     + (", NEEDS REVIEW: trading off" if x["review"] else "") + ")"
+                                     for x in res["added"]] + [f"{s} already there" for s in res["already"]]
+                                    + res["problems"])
+                    ok = bool(res["added"])
+                except Exception as e:
+                    msg, ok = f"could not add: {e}", False
+                self.top.after(0, lambda: (add_msg.config(text=msg, fg=GOLD if ok else WARN),
+                                           self.reload() if ok and self.embed else None))
+            threading.Thread(target=work, daemon=True).start()
+        tk.Button(add, text="Add", command=do_add, bg=GOLD, fg=BG, font=self.F(10, "bold")).pack(side="left")
+        add_msg.pack(side="left", padx=8)
         tk.Label(fr, text="Universe · tick what the Fox may trade; the item type decides the equipment slot",
                  bg=BG, fg=GOLD, font=self.F(10, "bold")).pack(anchor="w", padx=10, pady=(10, 2))
         box = tk.Frame(fr, bg=BG)
         box.pack(fill="both", expand=True, padx=10)
         cv = tk.Canvas(box, bg=BG, highlightthickness=0, height=tkfont.Font(font=self.F(10)).metrics("linespace") * 22)
-        sb = tk.Scrollbar(box, orient="vertical", command=cv.yview)
+        sb = ttk.Scrollbar(box, orient="vertical", command=cv.yview)
         inner = tk.Frame(cv, bg=BG)
         inner.bind("<Configure>", lambda e: cv.configure(scrollregion=cv.bbox("all")))
         cv.create_window((0, 0), window=inner, anchor="nw")
         cv.configure(yscrollcommand=sb.set)
         cv.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
-        heads = ["on", "ticker", "sector · element", "lev", "24h", "div", "item type"]
+        heads = ["on", "ticker", "sector · element", "leveraged ETF", "24h", "div", "item type"]
         for j, h in enumerate(heads):
             tk.Label(inner, text=h, bg=BG, fg=MUTED, font=self.F(9)).grid(row=0, column=j, padx=3, sticky="w")
         item_types = list(self.cfg.get("item_types", {}))
@@ -488,12 +714,18 @@ class ControlPanel:
                   "item_type": tk.StringVar(value=a.get("item_type", "stock"))}
             toggle(inner, vs["enabled"], self.F).grid(row=i, column=0, pady=1)
             fg = WARN if a.get("special") else TEXT
-            tk.Label(inner, text=t, bg=BG, fg=fg, font=self.F(10, "bold")).grid(row=i, column=1, sticky="w")
+            lbl = tk.Label(inner, text=t + (" 🦊" if a.get("added_by") == "fox" else ""), bg=BG,
+                           fg=WARN if not a.get("enabled", True) and a.get("added_by") else fg, font=self.F(10, "bold"))
+            lbl.grid(row=i, column=1, sticky="w")
             info = game.asset_info(t, self.cfg)
             tk.Label(inner, text=f"{info['sector']} · {info['element_icon']} {info['element']}"
                      + ("  (auto)" if a.get("auto") else ""), bg=BG, fg=info.get("element_color") or MUTED,
                      font=self.F(9)).grid(row=i, column=2, sticky="w")
-            toggle(inner, vs["leveraged"], self.F).grid(row=i, column=3, padx=1)
+            if a.get("item_type", "stock") in ("stock", "dividend_stock"):   # a company's stock is never leveraged
+                vs["leveraged"].set(False)
+                tk.Label(inner, text="–", bg=BG, fg=MUTED, font=self.F(10)).grid(row=i, column=3, padx=1)
+            else:
+                toggle(inner, vs["leveraged"], self.F).grid(row=i, column=3, padx=1)
             ttk.Combobox(inner, textvariable=vs["trades_24h"], values=["yes", "no", "?"], width=3,
                          state="readonly", font=self.F(10)).grid(row=i, column=4, padx=1)
             toggle(inner, vs["dividend"], self.F).grid(row=i, column=5, padx=1)
@@ -552,7 +784,7 @@ class ControlPanel:
             for t, vs in self.asset_vars.items():
                 a = new["assets"][t]
                 a["enabled"] = vs["enabled"].get()
-                a["leveraged"] = vs["leveraged"].get()
+                a["leveraged"] = vs["leveraged"].get() and vs["item_type"].get() not in ("stock", "dividend_stock")
                 a["trades_24h"] = {"yes": True, "no": False, "?": None}[vs["trades_24h"].get()]
                 a["dividend"] = vs["dividend"].get()
                 a["item_type"] = vs["item_type"].get()
@@ -568,6 +800,12 @@ class ControlPanel:
         if new["iron_purse"]["activate_pct"] <= new["iron_purse"]["min_lock_pct"]:
             messagebox.showerror("Not saved", "The ratchet must wake above the smallest lock", parent=self.top)
             return
+        for role in ("run", "chat", "warden"):
+            b = new.get("brain", {}).get(role, {})
+            if b.get("provider", "claude") != "claude" and b.get("model", "default").strip() in ("", "default"):
+                messagebox.showerror("Not saved", f"Brain: pick a {b['provider']} model for "
+                                     f"{ {'run': 'trading runs', 'chat': 'chat', 'warden': 'the Warden'}[role]} (Load models)", parent=self.top)
+                return
         new["_unconfirmed"] = []                       # saving = the user has reviewed every setting
         save(new, old)
         self.cfg = new
@@ -585,7 +823,7 @@ class ControlPanel:
         except tk.TclError:
             pass
         self.top.destroy()
-        self.__init__(master, self.F, tab, embed=True)
+        self.__init__(master, self.F, tab, embed=True, app=self.app)
 
     def _say(self, msg):
         self.status.config(text=msg)
@@ -671,6 +909,16 @@ class Inventory:
                     trend_arrows[sym] = indicators.ARROW[th["trend"]]
         except Exception:
             pass
+        try:                                   # who bought each holding, and with which strategy
+            from dreadfox import acquired
+            lots = acquired.fox_lots()
+            how = {sym: acquired.acquisition(sym, p["qty"], lots) for sym, p in held.items()}
+            from dreadfox import gadgets as _g, gadget_exec as _x
+            _d, _ot = _g.load(), _x.open_trades()
+            gov = {sym: acquired.governing(sym, _d, _ot) for sym in held}
+            active = acquired.active_strategies()
+        except Exception:
+            how, gov, active = {}, {}, []
         by_slot = {}
         for sym, p in held.items():
             by_slot.setdefault(game.asset_info(sym, cfg)["slot"], []).append(p)
@@ -695,6 +943,11 @@ class Inventory:
                 arrow = trend_arrows.get(p["symbol"], "")
                 lines.append((f"{el['element_icon']} {p['symbol']}{arrow} ×{p['qty']:g}  ${p['qty'] * p['price']:,.0f}  {pnl:+,.0f}",
                               BAR["gold"] if pnl >= 0 else BAR["red"]))
+                acq = how.get(p["symbol"])
+                if acq and acq.get("label"):
+                    lines.append((f"   ↳ {acq['label']}", GOLD if acq.get("master") else MUTED))
+                if gov.get(p["symbol"]):
+                    lines.append((f"   ⚙ {gov[p['symbol']]}", TEXT))
             y = top0 + row * rowh
             if row == 3:                                   # armor sits just above the backpack
                 n_bp = 3 + len(by_slot.get("backpack", []))
@@ -705,6 +958,14 @@ class Inventory:
                       + ("  ⚠ ENCUMBERED" if enc else "  (full)" if cap is not None and len(items) == cap and cap else "")
                       + ("  🔒" if locked else ""),
                       lines, locked, meta.get("role", ""))
+        if active:                                       # which strategies are at work, and on which tickers
+            alines = []
+            fit = max(12, int((BW - 12 * k) / max(1, tkfont.Font(font=self.F(10, "bold")).measure("0"))))
+            cut = lambda t, n: t if len(t) <= n else t[:n - 1] + "…"
+            for name, tick in active[:9]:
+                alines.append((cut(f"• {name}", fit), GOLD))
+                alines.append((cut(f"   {tick}", fit), MUTED))
+            self._box(xs[0], top0 + 2 * rowh, BW, "Active strategies", alines, False, "")
         # backpack + potions along the bottom
         watch = [t for t in out["limits"]["allowlist"] if t not in held]
         mana = acct.get("buying_power")

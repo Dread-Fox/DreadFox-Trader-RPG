@@ -1,0 +1,9 @@
+[Unit]
+Description=Dread Fox: the overnight session (only if Monday is a trading day; limit orders, half size)
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Zenko_Agent
+ExecStart=%h/Zenko_Agent/.venv/bin/python -m dreadfox.schedule_today --overnight
+TimeoutStartSec=50min

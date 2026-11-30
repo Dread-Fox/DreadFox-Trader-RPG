@@ -25,14 +25,14 @@ The **Dread Fox** is an autonomous trading avatar. He is *you, acting through hi
 one set of holdings; his HP is the real account value. He runs as headless **Claude Code** sessions that read
 Robinhood data through the Robinhood connector and place orders through a guarded broker module
 (`robin_stocks`). Around him sits a 90s-RPG game layer: HP and mana bars, XP and levels, an equipment
-inventory, elements per sector, and a companion, **the Warden**, a stern old owl who argues against his raids.
+inventory, elements per sector, and a companion, **the Warden**, a stern old owl who researches new strategies each night and leaves him notes.
 
 Three kinds of things decide what happens:
 
 | Who | Does what | Can it be overruled? |
 |---|---|---|
 | **Code** (deterministic) | computes signals, plans, budgets, stops; the watcher; the wards; the broker guards | only by you, through settings |
-| **The Fox** (Claude) | runs the plan, holds the Attacker-vs-Warden debate, writes memory, talks to you | his trades must pass the broker guards |
+| **The Fox** (Claude) | runs the plan, weighs the Warden's notes, trades live enchanted items, writes memory, talks to you | his trades must pass the broker guards |
 | **You** | settings, Apply/Reject, level-ups, "sell at a loss?" clicks, chat orders, the kill switch | — |
 
 The persona is decoration; boldness lives in the writing, never in the trades.
@@ -67,17 +67,23 @@ ntfy app and subscribe to that topic. Test: `.venv/bin/python -m dreadfox.notify
 ## 3. The desktop app
 
 A normal window: resize it, minimize it, put it behind other windows. Text follows your desktop's scaling;
-**Ctrl + / Ctrl − / Ctrl 0** zoom the whole app. The layout adapts: two columns when wide; one column and an
+**Ctrl + / Ctrl − / Ctrl 0** zoom the whole app. To change **only the text size** (pictures and bars stay
+put), use Control → Controls → *Interface → Text size* (60–300%), or **Ctrl ] / Ctrl [ / Ctrl \\** for
+bigger / smaller / normal. The two stack: zoom scales everything, text size scales the text on top. The layout adapts: two columns when wide; one column and an
 icon-only sidebar when narrow.
 
 | Page | What you see / do |
 |---|---|
-| 🦊 **Overview** | The animated Fox (double-click: portrait), the Warden beside him during debates and verdicts, HP bar, mana bar, stats, the Fox's current status, the **Brink Ward** line, and a chat panel. A **red banner** appears whenever a ward warns. |
+| 🦊 **Overview** | The animated Fox (double-click: portrait), the Warden beside him while he studies or speaks, HP bar, mana bar, stats, the Fox's current status, the **Brink Ward** line, and a chat panel. A **red banner** appears whenever a ward warns. |
 | 💬 **Chat** | The full conversation with the Fox (§5). Setting proposals show **Apply / Reject**; Twilight loss questions show **Sell at a loss / Hold**. |
 | 📡 **Scanner** | Sectors ranked with state and War Council budget, the top setups, and Quick Strike candidates with hit rates. **Rescan now** refreshes. |
 | ⚔ **Battlefield** | The live Level 2 order book of any ticker as a battle: bulls (bids) vs bears (asks). See below. |
-| 🎒 **Inventory** | Equipment screen: holdings in slots by item type, element icon and trend arrow per item, encumbrance, the backpack (mana, cash, the Oath). |
-| ⚙ **Control** | Every setting (§10), with tabs down the left, **Save** and **Reload** at the bottom. The **Controls** tab has the kill switch, *Run session now* and *Approve level*. |
+| 🦉 **Warden** | The latest hunt's summary, every enchanted item with its name, kind, lore and stage (challenger / arsenal / deployed / retired; ♛ = champion), scores vs the champion, its **evidence** (✓ qualifies, or exactly what it is missing), **Hunt now**, and buttons to crown, deploy, recall or retire. Click a note to read all of it. |
+| 🦉 **Warden** (blueprints) | The owl's named strategies: name (⚔ item / ✨ spell), bars, score vs the champion, trades (out-of-sample; *thin* = under 5 or none out-of-sample), status (✓ qualifies / waiting / crowned) and his explanation. **Crown…** crowns a qualifying one yourself (it is deployed at once). |
+| 🏆 **Champions** | One row per ticker: its **champion** (🦊 Fox Classic, or the crowned enchanted item), whether it is deployed, when, by whom and why it was crowned, and its best challenger. Below, the **challengers** (the owl's latest strategies and waiting enchanted items) for the selected ticker or all, each with its evidence: *✓ qualifies* or exactly what it is missing. **Crown…** (qualifying only; deploys at once, real money), **Deploy** / **Recall** the champion item, **Results…**, **Forge now** and the forge's status. |
+| ⚗ **Workshop** | The Warden's hunt as it happens and his tool in your hands. **The tool**: pick a ticker, a style, the bars to trade on, a trend-filter timeframe and indicator families, then **Evolve** (your runs don't use the owl's quota) and **Hand in…** to name it like he does. **Hunt log**: every command the owl, the automatic fallback or you ran, live. **Evolutions**: every bred strategy; select one for its rules, lore, runners-up and three charts: fitness by generation, the price with its buys ▲ and sells ▼, and its return against buy & hold (hover for values). |
+| 🎒 **Inventory** | Equipment screen: holdings in slots by item type, element icon and trend arrow per item; under each, **how it was acquired** (the strategy that bought most of it: an enchanted item, Fox Classic and its setup, Quick Strike, Tide Harvest, Hunter's Patience add, or **(Master acquisition)** when you bought more than half yourself; `python -m dreadfox.acquired` shows the split), encumbrance, the backpack (mana, cash, the Oath). |
+| ⚙ **Control** | Every setting (§10), with tabs down the left, **Save** and **Reload** at the bottom. The **Controls** tab has the kill switch, *Run session now*, *Approve level* and *Interface → Text size*. |
 | Sidebar | **Pause** (kill switch) and the **Robinhood** connection light. |
 
 **The Robinhood light.** Green = the saved session works; red = *Reconnect*; orange = offline. Clicking it logs in
@@ -100,8 +106,10 @@ Times follow the market's open/close, so half days shift automatically:
 |---|---|---|---|
 | premarket | open − 45 min | no | news, filings, pre-market moves, game plan |
 | open | open + 10 min | no | gaps, fills, stops |
-| preclose | close − 30 min | **yes** | main entry window: candidates, debate, raids |
-| close | close + 10 min | no | reconcile, memory, handoff, judge the Warden's vetoes |
+| preclose | close − 30 min | **yes** | main entry window: candidates, deploy/recall enchanted items, raids |
+| close | close + 10 min | no | reconcile, memory, handoff |
+| forge | after the Warden's hunt | no | the Fox's evening workshop: crown the most effective strategy per ticker (backtest evidence, no paper trial), deploy/recall, settings |
+| warden | hourly while closed | no | the Warden's hunt: one blueprint per ticker before the next trading day |
 
 **The watcher** (no AI) runs weekdays 04:00–20:00 ET and checks prices every minute. It **wakes the Fox**
 (an *event* run, where buying is allowed) on:
@@ -142,7 +150,7 @@ sees your recent conversation, his status, memory, standing orders and pending p
   **Apply / Reject**. Nothing changes until you click Apply (locked settings get a 🔒). Applied changes are backed
   up (`state/config.backup.json`) and logged (`state/config_changes.jsonl`).
 - **Standing orders:** "don't touch SPCX this week" is saved and given to every later run until you cancel it.
-- **The Warden** speaks in the chat in his own words (🦉, parchment gold): his side of each debate and his verdicts.
+- **The Warden** speaks in the chat in his own words (🦉, parchment gold): a short summary after each hunt; the item watcher posts each enchanted item trade (⚙).
 
 ## 6. The game layer
 
@@ -182,11 +190,141 @@ more items than slots (e.g. after a demotion) is **Encumbered**.
 Silver Miners), 🌾 Verdant (Agriculture), 🔥 Fire (Oil), ☀ Sun (Gold), 🌙 Moon (Silver), 🌑 Void (Crypto),
 💧 Tide (Income), and more for sectors not yet in the universe.
 
-**The Warden** — a stern old owl in spectacles with a ring of keys, perched on the crimson rule-book. In each
-debate he argues against the raid and may veto it on the grounds his settings allow. Every veto is recorded at that
-day's price and judged later (10 trading days): if the vetoed trade would have reached +6% before −3%, the veto
-was **wrong** (−5 XP); if it would have hit −3% first, **right** (+5 XP); otherwise the closing price decides.
-His titles: Night Watch → Keeper of the Ledger → Grand Auditor → Owl of the Iron Gate → Elder Warden.
+**The Warden** — a stern old owl in spectacles with a ring of keys: the Fox's pet and strategy researcher. He thinks
+on his own model (Control → Brain → The Warden; haiku at low effort by default) and never trades. See §6a for his
+hunt and the enchanted item pipeline. The Fox reads his notes when a trigger wakes him and decides for himself;
+there is no debate during a run. He earns XP when the Fox crowns an enchanted item from his blueprint (+10) and loses some when a
+live one is retired (−5); old judged vetoes still count. His titles: Night Watch → Keeper of the Ledger → Grand Auditor → Owl of the Iron Gate → Elder Warden.
+
+## 6a. Who decides: the Fox, advised by the Warden
+
+**The Fox is the agent.** He trades, crowns enchanted items, deploys and recalls them, changes his unlocked
+settings and tunes his own rules. **The Warden is his research assistant**: each night he studies every ticker and
+hands the Fox *blueprints* and notes. They are supporting advice; the Fox weighs them against his own memories and
+results and may ignore them.
+
+**Champions.** Each ticker's benchmark is its **champion**, the best strategy found so far. It starts as
+**Fox Classic**, the Fox's own rules as the backtester replays them: his four daily setups as alternatives
+(dip-bounce, breakout, trend pullback, reversal) and Hunter's Patience exits (ATR trail scaled by the trend after a
+1× ATR gain, never below the Oath floor, no time stop in an uptrend). War Council budgets, slots, the exposure
+ceiling and wards are portfolio rules, and Quick Strikes, Tide Harvest, pyramid adds and stretch partials are
+separate skills, so they are not part of the per-ticker replay. An enchanted item takes the crown (♛) only when the Fox crowns it **and** its backtest evidence clears the bar
+against the current champion on the same stretch of history: at least `warden.study.min_trades` (10) trades,
+`min_oos_trades` (3) out-of-sample trades, a positive out-of-sample result and a score at least `beat_by` (5)
+higher (all locked: yours). There is **no paper trial**: a waiting period could hide a strong strategy, so the
+evidence is the backtest and the Fox's judgement. Crowning deploys it at once. Where nothing better is proven,
+Fox Classic stays in charge.
+
+**1. The Warden's hunt** (every hour while the market is closed; `dreadfox-warden.timer`; stops when every
+universe ticker has a blueprint for the next trading day):
+- saves today's bars into the archive (1-min, 5-min, 10-min, 30-min, hourly, daily; a timeframe is used once it has
+  enough history, `warden.study.min_history_days`);
+- in batches of 8 tickers, on his own model, with one tool (the workshop): reads the briefing and charts, picks
+  indicator families, timeframes and a style, lets the **evolution engine** breed the best strategy (generations of
+  mutation, crossover and selection, judged on held-out data), **names it as an enchanted item** (kind by asset type, name from the ticker and the strategy; see below) and
+  **explains it** to the Fox (what it does, why it might suit the ticker, any warning): a *blueprint*. Undone tickers
+  get an automatic evolution named by rule;
+- writes notes for the Fox; when **every ticker has a strategy** (the full line-up), it **starts the Fox's forge**
+  and says so in chat.
+
+**2. The Fox's forge** (an evening session, market closed, `dreadfox/FOX_FORGE.md`; no orders):
+- reads the notes, the blueprints and the challengers; recalls memory;
+- **trusts the backtest:** the forge starts with the rule (`workshop crown-qualifying`): on every ticker the best
+  challenger that clears the bar (the owl's line-up, waiting items and **former champions**, re-tested on fresh
+  history) is crowned and deployed. A replaced champion is kept as a former champion and wins its crown back when it
+  beats the new one. The Fox recalls a crowned item only for a concrete outside fact (halt, merger, corporate action);
+- can also crown his own edit (`workshop test`), breeding (`workshop evolve`) or **Fox Classic tuned for one ticker**
+  (`workshop tune`), named by him (`workshop crown L-... SYM "<Name>" "<why>"`), refused with what is missing unless
+  it clears the bar. A crowned item is deployed at once and the ticker's previous champion item is recalled (kept as a
+  former champion); the 🏆 Champions page shows the result;
+- deploys arsenal champions for tomorrow; changes unlocked settings with a
+  reason; records lessons; reports in chat.
+
+**3. Trading.** The **item watcher** trades deployed enchanted items by their rules (entries on bar close, exits by
+target / trailing / Hunter's Patience / time stop / exit signal / flat-by-the-close; at most 5% of HP per buy, 3
+enchanted item trades at once; every guard, ward and the Oath) and posts each trade in chat. The Fox's runs read the
+Warden's notes, deploy/recall, and trade his own rules; a ticker whose deployed champion is an enchanted item shows as
+`champion_item` in his plan.
+
+**Enchanted items.** A strategy that becomes the Fox's is an *enchanted item*. Its **kind** follows what the ticker
+is (`python -m dreadfox.kinds` lists every ticker's): ⚔ Item = a company's stock · 📿 Charm = a dividend stock ·
+✨ Spell = a leveraged ETF · 🌑 Hex = an inverse/bear ETF · 🌀 Chaos rune = a volatility ETF/ETN · 🗡 Enchanted weapon =
+a single-stock leveraged ETF · 🚩 Banner = a broad index ETF · 🔰 Sigil = a sector ETF · ⚱ Elixir = a commodity ETF ·
+🛡 Ward = a bond ETF · 🏆 Chalice = an income/covered-call ETF · 🔮 Arcane rune = a crypto ETF · 🏰 Deed = a REIT ·
+🗿 Foreign relic = an ADR; and, for markets the Fox doesn't trade yet, 📜 Scroll = an option, 🪨 Runestone = a crypto
+coin, 🔭 Prophecy = a future, 👁 Omen = an event contract. The owl **names** each item from what the ticker is and what
+the strategy does (e.g. SQQQ → *Hex of the Falling Nasdaq Storm*).
+
+**Isolation.** Every agent session (the Fox's runs, chat and forge, the owl's hunt, the Brain tests) starts with
+Claude Code's project memory and CLAUDE.md files switched off (`CLAUDE_CODE_DISABLE_AUTO_MEMORY`,
+`CLAUDE_CODE_DISABLE_CLAUDE_MDS`, `autoMemoryEnabled: false`) and no installed skills or slash commands
+(`--disable-slash-commands`). They can read only inside the project folder (`Read(./**)`, never a bare `Read`), and deny rules block the
+developer's notes, Claude Code's transcripts and config, keys and your other projects even if asked. They see only
+their own instructions and the Fox's own memory; set in one place,
+`dreadfox/brain.py` (`ISOLATION_ENV`, `ISOLATION_ARGS`).
+
+**Adding tickers.** Control → Sectors → **Add tickers**: type one or more (e.g. `TSLA, XLE`), optionally why, **Add**.
+Each is checked on Robinhood (must exist and be tradable), classified (sector, item type, leveraged/inverse,
+dividend), saved with its bars and name, and is **tradable right away** if the classification is sure; an uncertain
+one comes in with trading off (shown in orange) until you review it. The Fox can do the same:
+`python -m dreadfox.universe add SYM "<why>"` in his runs, forge or chat, with a reason, at most
+`universe.fox_max_adds_per_day` a day (3; locked to you); his additions show a 🦊 and are announced in chat.
+`python -m dreadfox.universe list-added` lists who added what and why. A new ticker joins the **owl's hunt** at the next hourly run while
+the market is closed (its 5 years of daily bars are saved when it is added), even if trading on it is still off for
+your review; tickers you switched off yourself are not hunted.
+
+**Skills across tickers.** Each night, after the hunt, the owl **cross-checks** every new strategy (and every
+saved skill) on all the other tickers in the universe that have enough history at its timeframe; where it beats
+that ticker's champion (same history, also out-of-sample, enough trades) it is listed as "also works on". An
+enchanted item the Fox crowned is a **skill**: `python -m dreadfox.items skills` lists them and the
+tickers each fits, and `items use GID SYM "why"` uses one on another ticker, allowed only where it fits there now
+(checked again at that moment), and then deploys it. The **Inventory** shows, under each holding, how it was acquired
+(↳) and what governs it now (⚙: an enchanted item with an open trade or deployed on it, else Fox Classic rules),
+plus an **Active strategies** panel: each strategy in use and its tickers.
+
+**The Fox's loops.** Every session tells him which loop he is in and what it is for: *scheduled*
+(premarket/open/preclose/close), *event* (a watcher trigger), *forge* (evening workshop, no orders) and *chat*
+(orders only when you ask). In scheduled and event loops he places his own trades whenever a rule or skill calls for
+it, and every prompt lists **his enchanted items at work** (deployed enchanted items, their open trades, today's enchanted item orders).
+`raid plan` splits each holding into `item_qty` and `own_qty` and caps suggested sells to his own shares, so he
+never sells or doubles what an enchanted item is trading; he reports his actions and his enchanted items' separately.
+
+**By hand.** **Hunt now…** (Warden and Workshop pages) starts an owl hunt any time, even while the market is open:
+only the tickers still missing a strategy, a re-hunt of every ticker, of your holdings, or of tickers you type (a
+re-hunt gives each a fresh blueprint; one the Fox already crowned or handed in is kept), optionally followed by the Fox's
+forge. **Forge now** (Warden and Champions pages) starts the Fox's forge at once (never two at a time; it waits for a
+running trading session). The Champions page shows the forge's status. From a terminal:
+`python -m dreadfox.warden_study --force [--redo] [--tickers MU,SQQQ] [--then-forge]` and
+`python -m dreadfox.warden_study --forge-now`.
+
+**Settings.** The Fox changes **unlocked** settings himself (`settings set`, logged, shown in chat, undoable with
+`settings revert <id>`); **locked** settings (`locked_settings`: exposure, loss limit, slots, Iron Purse, leveraged
+exit, the Brain, enchanted item sizing, the evidence bar, ...) he can only propose for your Apply.
+
+**Virtual trailing orders** (`rh_individual/vtrail.py`, service `dreadfox-vtrail`): outside regular hours
+Robinhood's stop and trailing orders don't work, so the app keeps trailing stops (sells) and trailing buys itself:
+every 10 s it reads the live 24-hour price, follows the high (sell) or low (buy), and when the trail fires sends a
+limit order for the current session (overnight / extended / regular), at the midpoint walked toward the bid or ask,
+with every guard and the Oath. At the regular open a trailing sell becomes a real Robinhood trailing stop at the
+same level; after 16:00 ET the app takes it back. Commands: `broker vtrail-sell|vtrail-buy SYM QTY PCT "why"`,
+`vtrails`, `vtrail-cancel ID`. They only work while this PC is on and online.
+
+**Sunday overnight session** (`dreadfox-overnight.timer`, Sundays 18:15 MT, only before a trading Monday): the Fox
+trades in Robinhood's 24 Hour Market with limit orders only (`overnight-buy`/`overnight-sell`, half size, midpoint
+walked toward the far side, no buy if the spread is over 1%), can change/cancel orders and deploy/recall items.
+Settings `overnight.*` are locked (yours).
+
+**No paper trial** (since 2026-11-29): `gadgets.gate` is "backtest evidence, the Fox confirms".
+
+**The backtest is honest about the Oath:** fills at the next bar's open, costs charged, nothing sold below cost
+(a bad entry is held under water and shows as drawdown). Score = total return − ½ × max drawdown + ½ × the loss of
+a still-open trade; "beats the champion" needs ≥5 more points on the same history, better out-of-sample, both
+positive, ≥5 trades.
+
+**Indicators:** SMA, EMA, WMA, VWAP, MACD, RSI, Stochastic, StochRSI, Williams %R, CCI, MFI, ROC, ADX/±DI, Aroon,
+Parabolic SAR, Bollinger (bands, %B, width), Keltner, Donchian, Ichimoku, OBV, Chaikin Money Flow, ATR / ATR %,
+Supertrend, volume, price action. Styles: `free`, or `uptrend_swing` (trade only while a long-term uptrend filter
+holds; buy oversold dips, sell overbought spikes).
 
 ## 7. How he buys
 
@@ -215,7 +353,7 @@ proportion to their positive scores; falling sectors get nothing; a sector **fin
 
 **A buy happens when** a ticker has a setup, its sector has budget room, its slot type isn't full, the exposure
 ceiling and buying power allow at least one share, no ward blocks buying, it's the preclose session or an event
-run, and the Warden doesn't veto. Size = the smallest of: 20% of HP per order (halved when wounded), the sector's
+run, and the Fox doesn't skip it (earnings, news, doctrine, lessons, the Warden's notes). Size = the smallest of: 20% of HP per order (halved when wounded), the sector's
 room, the ceiling's room and buying power.
 
 **Tide Harvest (dividend capture).** Income ETFs are bought **only** in the last 3 trading days before their
@@ -230,7 +368,7 @@ Oath). Targets not reached by 15:50 ET are cancelled and the shares become a nor
 Robinhood refuses a day trade, Quick Strikes stop for the day.
 
 **Pyramiding.** A holding in an uptrend that pulls back to its EMA20 and bounces may be added to, up to 2 times,
-each at most half the original size (budgets and the Warden apply).
+each at most half the original size (budgets apply; the Fox weighs it like an entry).
 
 ## 8. How he holds and sells
 
@@ -306,14 +444,15 @@ no code acts on them today.
 
 ### Controls tab
 Kill switch (Pause/Resume), **Run session now** (any session; it can place real orders), **Approve level N** (only
-when promotion is ready).
+when promotion is ready). **Interface → Text size**: A− / A+ in 10% steps, *Reset* to 100%, *Apply* reopens the
+window with the new size (saved in `dreadfox/state/app_window.json`, not in `config.json`). Desktop app only.
 
 ### Strategy (`strategy.*`)
 | Setting | Meaning |
 |---|---|
 | `dip_pct_below_20d_high` | How far (%) below the 20-day high counts as a dip for a *dip_bounce* setup. Default 5. |
 | `require_close_above_prior_high` | The dip must be trading above yesterday's high (the bounce). |
-| `initial_stop_pct` | Blood Price only: the stop below cost at entry (−3%). Also the "−stop" used to judge the Warden's vetoes. |
+| `initial_stop_pct` | Blood Price only: the stop below cost at entry (−3%). Also the "−stop" used to judge old Warden vetoes. |
 | `trail_trigger_pct` | Blood Price only: gain that switches a raid to a trailing stop (+6%). Also the "+goal" for veto judging. |
 | `trail_pct` | Blood Price only: the trailing distance after the goal (3%). |
 | `time_stop_days` | Trading days a raid may take to reach its goal before the time stop (10). |
@@ -347,12 +486,19 @@ when promotion is ready).
 ### Warden (`warden.*`)
 | Setting | Meaning |
 |---|---|
-| `enabled` | The Warden reviews trades. Off = no debate (broker guards still apply). |
-| `strictness` | *lenient*: veto only for earnings and structural news; *standard*: + doctrine and evidenced lessons; *strict*: + any concrete red flag he can cite with data. |
-| `earnings_blackout_trading_days` | Veto if earnings are within this many trading days (3). |
-| `veto_structural_news`, `veto_doctrine`, `veto_memory_lessons` | Which veto grounds count. |
-| `review_tide_harvest`, `review_war_council_sells`, `review_chat_orders` | What else he reviews besides new entries. Chat orders off by default (your orders go straight through). |
-| `xp_correct_veto`, `xp_wrong_veto`, `xp_neutral_veto` | His XP per judged veto (+5 / −5 / 0). |
+| `enabled` | The Warden studies each night and writes notes. Off = no studies (the Fox runs on his own). |
+| `study.scope` | Which tickers he hunts: `universe` (enabled tickers), `held` or `both`. |
+| `study.tickers_per_session`, `study.max_sessions_per_night` | 8 tickers per owl session; at most 10 sessions per night (usage cap; leftovers wait for the next night). |
+| `study.stop_before_open_min` | Stop hunting this long before the open (60). |
+| `study.min_trades`, `study.beat_by` | Beating a champion needs ≥5 trades and a score ≥5 points higher (and better out-of-sample, both positive). |
+| `study.cost_bps` | Backtest costs per side (5 bp). |
+| `study.min_history_days.*` | Trading days of archived bars before a timeframe is used (intraday 20, hourly 40, daily 250). |
+| `study.min_trades`, `study.min_oos_trades`, `study.beat_by` | The evidence bar to crown a strategy (locked: yours): ≥10 backtest trades, ≥3 out-of-sample, positive out-of-sample, score ≥5 above the champion. No paper trial. |
+| `gadgets.live.pct_of_hp`, `gadgets.live.max_open` | Deployed enchanted items: at most 5% of HP per buy, 3 enchanted item trades at once. |
+| `xp_gadget_graduated`, `xp_gadget_retired_live` | His XP when an enchanted item from his blueprint is crowned (+10) / when a live one is retired (−5). |
+| `review_chat_orders` | The Fox checks orders you give in chat first (earnings blackout, news, doctrine, lessons). Off by default. |
+| `strictness`, `earnings_blackout_trading_days`, `veto_*`, `review_tide_harvest`, `review_war_council_sells` | From the retired in-run debate *(not enforced; the blackout days are still used by the chat check)*. |
+| `xp_correct_veto`, `xp_wrong_veto`, `xp_neutral_veto` | XP per judged old veto (+5 / −5 / 0). |
 | `judge_after_trading_days` | Days before an undecided veto is judged by the close (10). |
 | `level_xp`, `titles` | His XP thresholds and titles per level. |
 
@@ -440,6 +586,38 @@ when promotion is ready).
 | `ntfy_topic` | Read from `local.json` (kept out of git). |
 | `pushover_user`, `telegram_chat`, `reply_method`, `ntfy_reply_topic` | *(not enforced yet)* |
 
+### Brain (`brain.*`, locked: only you can change it)
+Which model answers for each job. Claude Code stays the harness (tools, allowlists, guards, timeouts); only
+the model behind it changes. Takes effect from the next run or chat reply after **Save**; each run's log line
+shows `brain=…`.
+
+| Setting | Meaning |
+|---|---|
+| `run.*` / `chat.*` | Set separately for **trading runs** and **chat replies**. |
+| `provider` | `claude` (your Claude login, the default), or `lmstudio` / `ollama` (a local server). |
+| `model` | Claude: `default` (Claude Code's choice), an alias that always means the newest of its family (`fable`, `opus`, `sonnet`, `haiku`), or a full id. Local: pick from **↻ Load models**. Smaller models use fewer tokens. |
+| `effort` | How hard the model thinks: `default`, `low` … `max`. Lower = fewer tokens. |
+| `fallback_model` | Claude model to use when the main one is busy (optional). |
+| `local.lmstudio_url`, `local.ollama_url` | Where the local servers listen (defaults `http://localhost:1234`, `:11434`). |
+| `local.allow_trading_runs` | Off (default): trading runs always use Claude, whatever is chosen. |
+
+**Test this brain** sends one tiny prompt with the settings on screen (saved or not).
+
+**Local models (optional):** start LM Studio's server or Ollama, load a model with a large context (64k+),
+choose it with *Load models*. Claude Code then talks to `ANTHROPIC_BASE_URL` on your machine. In that mode
+**your claude.ai connectors are off**, so the Fox has no Robinhood MCP tools (he is told to read positions and
+prices with `rh_individual.broker`, and orders still go only through the broker and its guards). Local models
+are weaker at long tool chains; try chat first.
+
+**LM Studio checklist:** a loaded model is not enough. LM Studio's **API server** must be on (Developer → Start
+server, the **Start server** button in Control → Brain, or `lms server start`), on the address in
+`brain.local.lmstudio_url` (127.0.0.1:1234). The Fox's harness then reaches it through a local **bridge**
+(`dreadfox/lmproxy.py`, 127.0.0.1:1240 for LM Studio, :1242 for Ollama, started automatically): Claude Code sends
+system text mid-conversation, which strict chat templates (e.g. Qwen's) refuse; the bridge folds it into one system
+prompt. Tool calls work as with Claude (Bash, Read and the Fox's commands); the claude.ai Robinhood connector does
+not (the Fox uses the broker's commands instead). Load the model with a large context: a full Fox session needs far
+more than 20k tokens (64k recommended).
+
 ### All settings — the rest
 | Setting | Meaning |
 |---|---|
@@ -453,7 +631,7 @@ when promotion is ready).
 | `elements.*` | Element name, icon and colour per sector. |
 | `locked_settings.paths` | Settings only you can change (Apply). |
 | `skills.*`, `skills_control` | *(not enforced yet)* Skill labels; use each feature's own switch. |
-| `display.*`, `dividends.*`, `day_trading.*`, `gadgets.*`, `web_game.*`, `starting_grounds`, `exposure.mode`, `sizing.margin_borrow_limit` | *(not enforced yet)* Earlier designs and plans, kept for reference. |
+| `display.*`, `dividends.*`, `day_trading.*`, `web_game.*`, `starting_grounds`, `exposure.mode`, `sizing.margin_borrow_limit` | *(not enforced yet)* Earlier designs and plans, kept for reference. |
 
 ---
 
@@ -469,6 +647,11 @@ when promotion is ready).
 | `dreadfox/scanner.py`, `scalps.py`, `dividends.py` | Sector scanner; Quick Strikes; Tide Harvest calendar |
 | `dreadfox/raid.py` | The daily plan, War Council, holdings review, records |
 | `dreadfox/watcher.py`, `ratchet.py`, `wards.py`, `twilight.py` | The watcher and what it runs |
+| `dreadfox/brain.py` | Which model answers (Control → Brain); used by `run_fox.sh`, `chat_fox.sh` and the Warden |
+| `dreadfox/warden_study.py`, `workshop.py`, `evolve.py` | The Warden's hunt; his tool; the evolution engine |
+| `dreadfox/bars.py`, `ta.py`, `recipes.py`, `backtest.py` | The bar archive; the indicators; strategy recipes (multi-timeframe); the backtester |
+| `dreadfox/gadgets.py` (CLI `dreadfox.items`), `gadget_exec.py`, `kinds.py` | Enchanted items: the pipeline and champions; the item watcher that trades deployed items; item kinds by asset type |
+| `dreadfox/theme.py` | The app's look (flat dark controls, sidebar accent bars) |
 | `dreadfox/chat.py`, `settings.py`, `approvals.py`, `notify.py` | Chat, proposals/standing orders, loss approvals, phone alerts |
 | `rh_individual/broker.py` | Guarded orders via robin_stocks |
 | `deploy/systemd/` | Watcher, scheduler, per-session runner |
@@ -482,6 +665,14 @@ Not in the repo, by design: `local.json`, credentials, the trade journal, memory
 .venv/bin/python -m dreadfox.scalps scan                      # Quick Strike candidates
 .venv/bin/python -m dreadfox.dividends                        # ex-dividend calendar
 .venv/bin/python -m dreadfox.game status                      # the Fox's status line
+.venv/bin/python -m dreadfox.brain test chat|run|warden       # one tiny prompt with the chosen brain
+.venv/bin/python -m dreadfox.warden_study                     # the Warden's hunt now (--tickers A,B, --no-model)
+.venv/bin/python -m dreadfox.workshop briefing|chart SYM      # the owl's tool
+.venv/bin/python -m dreadfox.evolve MU rsi,bollinger --tf 1h --filter 1d   # one evolution by hand
+.venv/bin/python -m dreadfox.bars collect|coverage SYM        # the bar archive
+.venv/bin/python -m dreadfox.items list|champions|notes-md  # the enchanted item pipeline
+.venv/bin/python -m dreadfox.backtest baseline MU AU          # the current rules, backtested
+.venv/bin/python -m dreadfox.brain models claude|lmstudio|ollama
 .venv/bin/python -m rh_individual.broker positions|stops SYM|auto-trail SYM|login
 .venv/bin/python -m dreadfox.tools.import_universe FILE.xlsx  # re-import the universe
 .venv/bin/python -m dreadfox.tools.settings_index             # regenerate docs/SETTINGS_INDEX.md

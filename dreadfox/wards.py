@@ -90,9 +90,38 @@ def _load() -> dict:
     return json.loads(STATE_F.read_text()) if STATE_F.exists() else {}
 
 
+def live_status() -> dict:
+    """Brink Ward from Robinhood right now (positions, cash, live prices): used whenever the stored reading is
+    older than 2 minutes, and after a fill. Writes state/wards.json."""
+    import rh_individual.broker as broker
+    a = broker.live_account()
+    positions = {p["symbol"]: {"qty": p["qty"], "avg_cost": p["avg_cost"]} for p in a["positions"]}
+    prices = {p["symbol"]: p["price"] for p in a["positions"]}
+    ratios = maintenance_ratios(broker.rh, sorted(positions))
+    cu = cushion(a["cash"], positions, prices, ratios)
+    st = _load()
+    prev = st.get("brink")
+    level = brink_level(game.cfg(), cu["cushion_pct"])
+    st.update({"t": time.time(), "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), "cushion": cu,
+               "brink": level, "source": "Robinhood live"})
+    STATE_F.write_text(json.dumps(st, indent=1))
+    if prev in ("warning", "danger") and level == "ok":
+        try:
+            from dreadfox import notify
+            notify.send("Brink Ward", f"cushion restored: {cu['cushion_pct']}% of equity.", "default", "white_check_mark")
+        except Exception:
+            pass
+    return st
+
+
 def blocking() -> str | None:
     """Reason new buys are blocked right now (read by the broker guard), or None."""
     st = _load()
+    if st and time.time() - st.get("t", 0) > 120:              # stale: read it again from Robinhood
+        try:
+            st = live_status()
+        except Exception:
+            pass
     if not st or time.time() - st.get("t", 0) > 15 * 60:
         return None                                           # stale: the watcher isn't running
     if st.get("brink") in ("warning", "danger"):

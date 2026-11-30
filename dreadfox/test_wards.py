@@ -68,3 +68,20 @@ def test_no_daily_halt_without_a_day_record(tmp_path, monkeypatch):
     monkeypatch.setattr(wards, "STATE_F", tmp_path / "wards.json")
     (tmp_path / "wards.json").write_text(json.dumps({"t": time.time(), "brink": "ok", "cushion": {"cushion_pct": 20}}))
     assert wards.blocking() is None                      # no day / day_halt keys: not halted
+
+
+def test_a_stale_brink_reading_is_refreshed_from_robinhood(tmp_path, monkeypatch):
+    import json as _j
+    import time as _t
+    monkeypatch.setattr(wards, "STATE_F", tmp_path / "wards.json")
+    (tmp_path / "wards.json").write_text(_j.dumps({"t": _t.time() - 300, "brink": "warning",
+                                                   "cushion": {"cushion_pct": 5.91}}))
+    calls = []
+
+    def live():
+        calls.append(1)
+        st = {"t": _t.time(), "brink": "ok", "cushion": {"cushion_pct": 45.0}}
+        (tmp_path / "wards.json").write_text(_j.dumps(st))
+        return st
+    monkeypatch.setattr(wards, "live_status", live)
+    assert wards.blocking() is None and calls                       # the old 5.91% no longer blocks

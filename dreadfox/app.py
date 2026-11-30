@@ -3,7 +3,8 @@
 Pages (sidebar): Overview (the Fox, the Warden, HP/mana, stats, chat) · Chat · Scanner ·
 Inventory · Control. The layout adapts to the window: two columns when wide, one when narrow;
 sprites, bars and the inventory rescale with the space they get. Text follows the desktop's
-scaling; Ctrl + / Ctrl - / Ctrl 0 zoom the whole app.
+scaling; Ctrl + / Ctrl - / Ctrl 0 zoom the whole app. Text size alone (on top of the zoom) is set in
+Control > Controls > Interface, or with Ctrl ] / Ctrl [ (Ctrl \\ resets it).
 
   .venv/bin/python -m dreadfox.app [--page=chat|scanner|inventory|control]
 """
@@ -19,7 +20,7 @@ from tkinter import ttk
 
 from PIL import Image, ImageSequence, ImageTk
 
-from dreadfox import chat as chat_mod, game
+from dreadfox import chat as chat_mod, game, theme
 from dreadfox.widget import (AGENT_STATE, ANIM, BAR, BG, GOLD_T, MUTED, PANEL, PRICES, STATES, TEXT, WARDEN_C,
                              _text_factor, load_frames)
 
@@ -28,7 +29,7 @@ PREFS = game.STATE / "app_window.json"
 KILL = HERE / "KILL"
 ICON = HERE / "assets" / "icon.png"
 PAGES = [("overview", "🦊", "Overview"), ("chat", "💬", "Chat"), ("scanner", "📡", "Scanner"),
-         ("battle", "⚔", "Battlefield"), ("inventory", "🎒", "Inventory"), ("control", "⚙", "Control")]
+         ("battle", "⚔", "Battlefield"), ("warden", "🦉", "Warden"), ("staging", "🏆", "Champions"), ("workshop", "⚗", "Workshop"), ("inventory", "🎒", "Inventory"), ("control", "⚙", "Control")]
 BATTLE_ART = HERE / "assets" / "battle"
 VW, VH, GROUND = 960, 480, 300          # battlefield design size (scaled to the page)
 
@@ -50,6 +51,56 @@ def _save_prefs(**kw):
     PREFS.write_text(json.dumps({**_prefs(), **kw}))
 
 
+TEXT_MIN, TEXT_MAX, TEXT_STEP = 0.6, 3.0, 0.1
+
+
+def clamp_text_scale(v) -> float:
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return 1.0
+    return round(min(TEXT_MAX, max(TEXT_MIN, v)), 2)
+
+
+def text_scale() -> float:
+    """The saved text-size multiplier (1.0 = normal), independent of the whole-app zoom."""
+    return clamp_text_scale(_prefs().get("text_scale", 1.0))
+
+
+MANUAL_BRIEF = ("The user pressed Run trading loop in the app: do a full trading loop now. Check everything you "
+                "normally do: the account, margin and wards; news for your holdings, open raids and deployed items; "
+                "which enchanted items are deployed and whether their item watcher and the virtual-trail service are "
+                "still running (raid services, items status, broker vtrails, broker open-orders); the plan; then "
+                "make the trades the plan and your rules call for, with the order types this session allows.")
+
+
+def run_trading_loop(app):
+    """The Overview's ▶ Run trading loop: start a full Fox trading loop (session 'manual') now."""
+    from tkinter import messagebox
+    import subprocess
+    if app.running_session():
+        r = app.running_session()
+        messagebox.showinfo("Fox run", f"The Fox is already running ({r[0]} since {r[1]}). Try again when it ends.",
+                            parent=app.root)
+        return
+    if not messagebox.askyesno("Run trading loop", "Start a full trading loop now?\n\nThe Fox checks the account, "
+                               "margin, news, his enchanted items and virtual trailing orders, then makes the trades "
+                               "his rules call for — with real money (outside regular hours: virtual trailing orders "
+                               "only). It runs on his model and reports in chat.", parent=app.root):
+        return
+    trig = game.STATE / f"trigger-manual-{datetime.now():%Y%m%d-%H%M%S}.json"
+    trig.write_text(json.dumps([{"type": "manual", "by": "user", "note": MANUAL_BRIEF}]))
+    subprocess.Popen(["systemd-run", "--user", "--collect", f"--unit=dreadfox-manual-{datetime.now():%Y%m%d%H%M%S}",
+                      f"--working-directory={HERE.parent}", "--property=TimeoutStartSec=45min",
+                      str(HERE / "run_fox.sh"), "manual", str(trig)],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        from dreadfox import chat
+        chat.append("system", "▶ You started a trading loop; the Fox reports here when it's done.", note=True)
+    except Exception:
+        pass
+
+
 class ChatView:
     """Chat log + pending setting changes (Apply/Reject) + entry. Several can exist (Overview, Chat page)."""
 
@@ -60,8 +111,11 @@ class ChatView:
         head = tk.Frame(self.box, bg=BG)
         head.pack(fill="x")
         tk.Label(head, text="💬 Talk to the Fox", fg=GOLD_T, bg=BG, font=F(10, "bold")).pack(side="left")
+        tk.Button(head, text="▶ Run trading loop", bg=PANEL, fg=TEXT, font=F(9), activebackground=GOLD_T,
+                  command=lambda: run_trading_loop(app)).pack(side="left", padx=(px(10), 0))
+        tk.Button(head, text="Clear", bg=PANEL, fg=TEXT, font=F(9), command=self._clear).pack(side="right")
         self.status = tk.Label(head, text="", fg=MUTED, bg=BG, font=F(9))
-        self.status.pack(side="right")
+        self.status.pack(side="right", padx=(0, px(6)))
         self.log = tk.Text(self.box, width=1, height=lines, wrap="word", bg=PANEL, fg=TEXT, relief="flat",
                            font=F(10), padx=px(6), pady=px(4), highlightthickness=0, cursor="arrow")
         self.log.pack(fill="both", expand=True, pady=(px(2), px(4)))
@@ -69,6 +123,10 @@ class ChatView:
             self.log.tag_configure(tag, foreground=col)
         for tag, col in (("who_user", "#9fd0f0"), ("who_fox", GOLD_T), ("who_warden", WARDEN_C)):
             self.log.tag_configure(tag, foreground=col, font=F(10, "bold"))
+        self.log.tag_configure("showall", foreground="#9fd0f0", underline=True)
+        self.log.tag_bind("showall", "<Button-1>", lambda e: self._show_all())
+        self.log.tag_bind("showall", "<Enter>", lambda e: self.log.config(cursor="hand2"))
+        self.log.tag_bind("showall", "<Leave>", lambda e: self.log.config(cursor="arrow"))
         self.log.config(state="disabled")
         self.pending = tk.Frame(self.box, bg=BG)
         self.pending.pack(fill="x")
@@ -102,16 +160,30 @@ class ChatView:
             self.status.config(text=f"⚠ {e}")
         self.app.refresh_chats(force=True)
 
+    def _clear(self):
+        """Clear the chat panes only: the conversation stays in the log, so the Fox keeps his context."""
+        chat_mod.clear_view()
+        self.app.refresh_chats(force=True)
+
+    def _show_all(self):
+        chat_mod.show_all()
+        self.app.refresh_chats(force=True)
+
     def refresh(self, force=False):
         from dreadfox import settings as st
         m = chat_mod.HISTORY.stat().st_mtime if chat_mod.HISTORY.exists() else 0
         if force or m != self._seen_hist:
             self._seen_hist = m
-            rows = chat_mod.history(60)
+            rows = chat_mod.visible(60)
             log = self.log
             at_end = log.yview()[1] > 0.98
             log.config(state="normal")
             log.delete("1.0", "end")
+            hid = chat_mod.hidden_count()
+            if hid:
+                log.insert("end", f"· {hid} earlier messages hidden (the Fox still remembers them) — ", "system")
+                log.insert("end", "show them", "showall")
+                log.insert("end", "\n", "system")
             for h in rows:
                 if h["role"] == "user":
                     log.insert("end", "You: ", "who_user")
@@ -126,6 +198,7 @@ class ChatView:
                     log.insert("end", "· " + h["text"] + "\n", "system")
             if not rows:
                 log.insert("end", "Ask the Fox anything, give him orders, or ask him to change a setting.", "system")
+            log.tag_raise("showall")
             log.config(state="disabled")
             if at_end or force:
                 log.see("end")
@@ -177,8 +250,10 @@ class App:
         zoom = float(_prefs().get("zoom", 1.0))
         self.S = max(0.5, fscale / tf) * zoom                    # graphics scale = the desktop's UI scale
         S = self.S
-        self.F = lambda size, *st: ("DejaVu Sans Mono", -max(6, round(size * S * tf / fscale)), *st)
-        self.F.scale = S * tf
+        self.text_scale = text_scale()                           # text only, on top of the zoom
+        T = self.text_scale
+        self.F = lambda size, *st: ("DejaVu Sans Mono", -max(6, round(size * S * T * tf / fscale)), *st)
+        self.F.scale = S * T * tf
         p = _prefs()
         self.root.geometry(p.get("geometry") or f"{round(1050 * S)}x{round(720 * S)}")
         self.root.minsize(round(380 * S), round(340 * S))
@@ -186,6 +261,9 @@ class App:
         for seq, z in (("<Control-plus>", 1.15), ("<Control-equal>", 1.15), ("<Control-minus>", 1 / 1.15),
                        ("<Control-0>", None)):
             self.root.bind(seq, lambda e, z=z: self.rezoom(z))
+        for seq, d in (("<Control-bracketright>", TEXT_STEP), ("<Control-bracketleft>", -TEXT_STEP),
+                       ("<Control-backslash>", None)):
+            self.root.bind(seq, lambda e, d=d: self.set_text_scale(1.0 if d is None else self.text_scale + d))
         self._style()
 
         self.root.grid_columnconfigure(1, weight=1)
@@ -197,19 +275,20 @@ class App:
         self.body.grid_rowconfigure(0, weight=1)
         self.body.grid_columnconfigure(0, weight=1)
         self.nav, self.pages, self.page = {}, {}, None
+        tk.Frame(self.side, bg=PANEL, height=self.px(10)).pack(fill="x")
         for key, icon, label in PAGES:
-            b = tk.Button(self.side, text=f"{icon}  {label}", anchor="w", bg=PANEL, fg=TEXT, relief="flat",
-                          activebackground="#2a2033", activeforeground=GOLD_T, font=self.F(11),
-                          command=lambda k=key: self.show(k))
-            b.pack(fill="x", padx=self.px(4), pady=(self.px(4), 0), ipady=self.px(6))
+            b = theme.NavItem(self.side, f"{icon}  {label}", lambda k=key: self.show(k), self.F(11), self.S)
+            b.pack(fill="x", pady=(self.px(2), 0))
             self.nav[key] = (b, icon, label)
-        self.rh_btn = tk.Button(self.side, text="● Robinhood", anchor="w", bg=PANEL, fg=MUTED, relief="flat",
-                                activebackground="#2a2033", font=self.F(10), command=self.reconnect)
-        self.rh_btn.pack(side="bottom", fill="x", padx=self.px(4), pady=(0, self.px(2)), ipady=self.px(4))
+        self.rh_btn = tk.Button(self.side, text="● Robinhood", anchor="w", bg=PANEL, fg=MUTED,
+                                font=self.F(10), padx=self.px(15), command=self.reconnect)
+        self.rh_btn.pack(side="bottom", fill="x", pady=(0, self.px(8)), ipady=self.px(4))
         self.rh = {"status": "unknown", "detail": ""}
-        self.pause_btn = tk.Button(self.side, text="⏸  Pause", anchor="w", bg=PANEL, fg=TEXT, relief="flat",
-                                   activebackground="#2a2033", font=self.F(11), command=self.toggle_pause)
-        self.pause_btn.pack(side="bottom", fill="x", padx=self.px(4), pady=self.px(8), ipady=self.px(6))
+        self.pause_btn = tk.Button(self.side, text="⏸  Pause", anchor="w", bg=PANEL, fg=TEXT,
+                                   font=self.F(11), padx=self.px(15), command=self.toggle_pause)
+        self.pause_btn.pack(side="bottom", fill="x", pady=(0, self.px(2)), ipady=self.px(6))
+        tk.Frame(self.side, bg=theme.EDGE, height=1).pack(side="bottom", fill="x", padx=self.px(10),
+                                                         pady=(0, self.px(6)))
         self.compact = None
 
         self.chats = []
@@ -229,14 +308,10 @@ class App:
         return round(v * self.S)
 
     def _style(self):
-        st = ttk.Style(self.root)
-        st.theme_use("clam")
-        rh = tkfont.Font(font=self.F(10)).metrics("linespace") + self.px(6)
-        st.configure("Treeview", background=PANEL, fieldbackground=PANEL, foreground=TEXT, font=self.F(10),
-                     rowheight=rh, borderwidth=0)
-        st.configure("Treeview.Heading", background="#2a2033", foreground=GOLD_T, font=self.F(10, "bold"))
-        st.map("Treeview", background=[("selected", "#3a2a4f")])
-        st.configure("Vertical.TScrollbar", background=PANEL, troughcolor=BG)
+        st = theme.apply(self.root, self.F, self.S)
+        rh = tkfont.Font(font=self.F(10)).metrics("linespace") + self.px(8)
+        st.configure("Treeview", font=self.F(10), rowheight=rh)
+        st.configure("Treeview.Heading", font=self.F(10, "bold"))
 
     def _changed(self, path: Path) -> bool:
         m = path.stat().st_mtime if path.exists() else 0
@@ -251,6 +326,15 @@ class App:
         self.root.destroy()
         os.execv(sys.executable, [sys.executable, "-m", "dreadfox.app", f"--page={self.page}"])
 
+    def set_text_scale(self, value):
+        """Change the text size only (graphics keep their size) and rebuild the window with it."""
+        v = clamp_text_scale(value)
+        if v == self.text_scale:
+            return
+        _save_prefs(text_scale=v, geometry=self.root.geometry())
+        self.root.destroy()
+        os.execv(sys.executable, [sys.executable, "-m", "dreadfox.app", f"--page={self.page}"])
+
     def close(self):
         _save_prefs(geometry=self.root.geometry())
         self.root.destroy()
@@ -258,7 +342,7 @@ class App:
     # ---------- pages ----------
     def show(self, key):
         if key not in self.pages:
-            builder = {"chat": self._build_chat_page, "scanner": self._build_scanner, "battle": self._build_battle,
+            builder = {"chat": self._build_chat_page, "scanner": self._build_scanner, "battle": self._build_battle, "warden": self._build_warden, "workshop": self._build_workshop, "staging": self._build_staging,
                        "inventory": self._build_inventory, "control": self._build_control}[key]
             builder()
         for k, fr in self.pages.items():
@@ -267,12 +351,18 @@ class App:
             else:
                 fr.grid_remove()
         for k, (b, _, _) in self.nav.items():
-            b.config(bg="#2a2033" if k == key else PANEL, fg=GOLD_T if k == key else TEXT)
+            b.select(k == key)
         self.page = key
         if key == "scanner":
             self._scanner_load(force=True)
         if key == "battle":
             self._battle_poll()
+        if key == "warden":
+            self._warden_load(force=True)
+        if key == "workshop":
+            self.workshop.load(force=True)
+        if key == "staging":
+            self.staging.load(force=True)
 
     def _on_root_resize(self, e):
         if e.widget is not self.root:
@@ -281,7 +371,7 @@ class App:
         if compact != self.compact:
             self.compact = compact
             for k, (b, icon, label) in self.nav.items():
-                b.config(text=icon if compact else f"{icon}  {label}")
+                b.btn.config(text=icon if compact else f"{icon}  {label}")
             self._sync_pause()
             self._rh_show(self.rh)
             self._layout_overview()
@@ -337,6 +427,10 @@ class App:
         self.msg = tk.Label(R, text="", fg=TEXT, bg=PANEL, font=F(10), justify="left", anchor="w",
                             padx=px(6), pady=px(4))
         self.msg.pack(fill="x", padx=px(8), pady=(px(6), px(4)))
+        self.vt_box = tk.Frame(self.ov_left, bg=PANEL, padx=px(6), pady=px(4))   # pending virtual trailing orders
+        self.vt_rows = {}                                         # id -> (label, canvas)
+        self.ov_left.bind("<Configure>", lambda e: self._wrap_vtrails(e.width), add="+")
+        self._vt_seen = None
         for cv in (self.bar, self.mana_bar):
             cv.bind("<Configure>", lambda e: self.hb and self._draw_bar())
         R.bind("<Configure>", lambda e: self._wrap_right(e.width))
@@ -345,6 +439,152 @@ class App:
         cv_.box.pack(fill="both", expand=True, padx=px(8), pady=(0, px(8)))
         self.chats.append(cv_)
         self._layout_overview()
+
+    @staticmethod
+    def pending_vtrails() -> list:
+        """Virtual trailing orders still pending: active, handed over, or fired and not yet filled."""
+        try:
+            items = json.loads((game.STATE / "vtrails.json").read_text())
+        except (OSError, ValueError):
+            return []
+        return [v for v in items if v.get("status") in ("active", "handed_over")
+                or (v.get("status") == "triggered" and not v.get("filled"))]
+
+    @staticmethod
+    def vtrail_line(v: dict) -> str:
+        side = "SELL" if v["side"] == "sell" else "BUY"
+        anchor = "high" if v["side"] == "sell" else "low"
+        cmp = "≤" if v["side"] == "sell" else "≥"
+        try:
+            chk = datetime.fromisoformat(v.get("last_check") or v["created"]).astimezone().strftime("%H:%M:%S")
+        except (KeyError, ValueError):
+            chk = "?"
+        head = f"🛡 {v['symbol']} {side} {v['qty']} · trail {v['trail_pct']:g}%"
+        st = v.get("status")
+        if st == "handed_over":
+            return f"{head} · now a Robinhood trailing stop ({v.get('handed_pct')}%) for regular hours"
+        if st == "triggered":
+            return f"{head} · FIRED at {v.get('fired_price', 0):,.2f}: limit order working, not filled yet"
+        last = v.get("last_price")
+        txt = f"{head} · {anchor} {v['anchor']:,.2f} → fires {cmp} {v['level']:,.2f}"
+        if last:
+            txt += f" · now {last:,.2f} ({abs(last / v['level'] - 1) * 100:.2f}% away) · {chk}"
+        else:
+            txt += " · waiting for the first check"
+        if v.get("waiting"):
+            txt += f" · held: {v['waiting']}"
+        return txt
+
+    @classmethod
+    def vtrail_lines(cls) -> list:
+        return [cls.vtrail_line(v) for v in cls.pending_vtrails()]
+
+    def _draw_vtrails(self):
+        """Below the avatar: one line + a mini chart per pending virtual trailing order."""
+        items = self.pending_vtrails()
+        ids = [v["id"] for v in items]
+        for vid in list(self.vt_rows):
+            if vid not in ids:
+                for w in self.vt_rows.pop(vid):
+                    w.destroy()
+        if not items:
+            if self.vt_box.winfo_ismapped():
+                self.vt_box.pack_forget()
+            return
+        if not getattr(self, "_vt_title", None):
+            self._vt_title = tk.Label(self.vt_box, text="Pending virtual trailing orders (price checked every 10 s)",
+                                      fg=MUTED, bg=PANEL, font=self.F(8), anchor="w")
+            self._vt_title.pack(fill="x")
+        for v in items:
+            if v["id"] not in self.vt_rows:
+                lbl = tk.Label(self.vt_box, text="", fg=TEXT, bg=PANEL, font=self.F(9), justify="left", anchor="w")
+                cv = tk.Canvas(self.vt_box, height=self.px(70), bg=BG, highlightthickness=0)
+                lbl.pack(fill="x", pady=(self.px(3), 0))
+                cv.pack(fill="x", pady=(self.px(1), self.px(2)))
+                cv.bind("<Configure>", lambda e, vid=v["id"]: self._draw_vtrail_chart(vid))
+                self.vt_rows[v["id"]] = (lbl, cv)
+            lbl, cv = self.vt_rows[v["id"]]
+            lbl.config(text=self.vtrail_line(v))
+            cv._vt = v
+            self._draw_vtrail_chart(v["id"])
+        if not self.vt_box.winfo_ismapped():
+            self.vt_box.pack(fill="x", padx=self.px(8), pady=(self.px(2), self.px(8)), after=self.canvas)
+        self._wrap_vtrails(self.ov_left.winfo_width())
+
+    def _wrap_vtrails(self, width):
+        for lbl, _ in self.vt_rows.values():
+            lbl.config(wraplength=max(120, width - self.px(30)))
+
+    def _draw_vtrail_chart(self, vid):
+        """Mini chart: the last ~12 trading hours (5-min closes, all sessions) then the 30-s checks since the
+        order was set; from that point the stop level (dashed, ratcheting) and the high/low it trails (dotted),
+        a faint mark where it was set, a dot at the current price. Points are evenly spaced (no weekend gaps)."""
+        if vid not in self.vt_rows:
+            return
+        cv = self.vt_rows[vid][1]
+        v = getattr(cv, "_vt", None)
+        cv.delete("all")
+        w, h = cv.winfo_width(), cv.winfo_height()
+        if not v or w < 40:
+            return
+        raw = v.get("hist") or []
+        hist = []                                              # 10-s checks in 5-min steps (like the bars), live last
+        for r in raw[:-1]:
+            if hist and r[0] // 300 == hist[-1][0] // 300:
+                hist[-1] = r
+            else:
+                hist.append(r)
+        hist += raw[-1:]
+        t_set = hist[0][0] if hist else 0
+        bars = [b_ for b_ in (v.get("bars") or []) if not hist or b_[0] < t_set]
+        series = [(b_[0], b_[1], None, None) for b_ in bars] + [tuple(r) for r in hist]
+        f = self.F(8)
+        if len(series) < 2:
+            cv.create_text(w // 2, h // 2, text="collecting prices…", fill=MUTED, font=f)
+            return
+        vals = [x for r in series for x in r[1:4] if x is not None]
+        lo, hi = min(vals), max(vals)
+        pad = (hi - lo) * 0.10 or hi * 0.002
+        lo, hi = lo - pad, hi + pad
+        lx, rx, ty, by = self.px(4), w - self.px(96), self.px(12), h - self.px(4)
+        n = len(series)
+        X = lambda i: lx + (rx - lx) * i / (n - 1)
+        Y = lambda p: by - (by - ty) * (p - lo) / (hi - lo)
+        stop_col, anchor_col, price_col = "#e0524a", GOLD_T, "#cfd8e3"
+        k = len(bars)                                          # index where the order was set
+        if k and hist:
+            xs = X(k)
+            cv.create_line(xs, ty - self.px(8), xs, by, fill=MUTED, dash=(1, 2))
+            try:
+                t_lab = datetime.fromisoformat(v["created"]).astimezone().strftime("%H:%M")
+            except (KeyError, ValueError):
+                t_lab = datetime.fromtimestamp(t_set).strftime("%H:%M")
+            cv.create_text(xs, ty - self.px(8), text="set " + t_lab,
+                           fill=MUTED, font=f, anchor="nw" if xs < (lx + rx) / 2 else "ne")
+            t0 = datetime.fromtimestamp(series[0][0]).strftime("%a %H:%M")
+            cv.create_text(lx, ty - self.px(8), text=t0, fill=MUTED, font=f, anchor="nw")
+        if hist:                                               # where the stop and the trailed high are NOW
+            cv.create_line(lx, Y(hist[-1][3]), rx, Y(hist[-1][3]), fill=anchor_col, width=1, dash=(1, 3))
+            cv.create_line(lx, Y(hist[-1][2]), rx, Y(hist[-1][2]), fill=stop_col, width=1, dash=(2, 4))
+        if len(hist) >= 2:                                     # and how the stop ratcheted since it was set
+            cv.create_line(*[c for i in range(k, n) for c in (X(i), Y(series[i][2]))], fill=stop_col, width=2,
+                           dash=(4, 3))
+        cv.create_line(*[c for i in range(n) for c in (X(i), Y(series[i][1]))], fill=price_col, width=2)
+        x, y = X(n - 1), Y(series[-1][1])
+        cv.create_oval(x - 4, y - 4, x + 4, y + 4, fill=price_col, outline=BG, width=2)
+        last = hist[-1] if hist else series[-1]
+        lab = [(Y(last[1]), f"{last[1]:,.2f}", TEXT)]
+        if hist:
+            lab += [(Y(last[2]), f"stop {last[2]:,.2f}", TEXT),
+                    (Y(last[3]), f"{'high' if v['side'] == 'sell' else 'low'} {last[3]:,.2f}", MUTED)]
+        placed = []
+        for yy, text, col in sorted(lab):                     # keep the labels from overlapping
+            yy = max(ty + 5, min(by - 5, yy))
+            for p_ in placed:
+                if abs(yy - p_) < 10:
+                    yy = p_ + 10
+            placed.append(yy)
+            cv.create_text(rx + self.px(4), yy, text=text, fill=col, font=f, anchor="w")
 
     def _wrap_right(self, width):
         for lbl in (self.msg, self.info, self.mana_lbl, self.other_lbl, self.ward_lbl):
@@ -446,7 +686,7 @@ class App:
             except ValueError:
                 pass
         key = ("warden_veto" if last["text"].startswith("VETO") else "warden_nod") if recent else \
-            ("warden_idle" if self.agent.get("state") == "ponder" else None)
+            ("warden_idle" if self.agent.get("state") == "ponder" or self._owl_studying() else None)
         if key == self.owl_key:
             return
         self.owl_key, self.owl_i = key, 0
@@ -458,6 +698,14 @@ class App:
             return
         self.canvas.itemconfig(self.owl_id, state="normal")
         self._owl_tick()
+
+    def _owl_studying(self) -> bool:
+        """The owl sits beside the Fox while his nightly study runs."""
+        try:
+            from dreadfox import warden_study
+            return json.loads(warden_study.STATUS.read_text()).get("state") in ("studying", "hunting")
+        except (OSError, ValueError):
+            return False
 
     def _owl_tick(self):
         if self.owl_key is None:
@@ -560,13 +808,29 @@ class App:
             self.banner.config(text="")
             self.banner.grid_remove()
 
+    @staticmethod
+    def running_session():
+        """(session, since HH:MM) of the Fox's run in progress, else None (state/run_current.json, live pid)."""
+        f = game.STATE / "run_current.json"
+        try:
+            r = json.loads(f.read_text())
+            os.kill(int(r["pid"]), 0)
+            since = datetime.fromisoformat(r["since"].replace("Z", "+00:00")).astimezone().strftime("%H:%M")
+            return r.get("session", "?"), since
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
     def _draw_msg(self):
         a = self.agent
         try:
             ts = datetime.fromisoformat(a["ts"]).astimezone().strftime("%H:%M")
         except (KeyError, ValueError):
             ts = ""
-        self.msg.config(text=f"[{a.get('state', 'idle')}{' ' + ts if ts else ''}] {a.get('message', '')}".strip())
+        run = self.running_session()
+        self._run_seen = run
+        head = f"🦊 RUNNING: {run[0]} session since {run[1]}  ·  " if run else ""
+        self.msg.config(text=head + f"[{a.get('state', 'idle')}{' ' + ts if ts else ''}] {a.get('message', '')}".strip(),
+                        fg=GOLD_T if run else TEXT)
 
     # ---------- chat page ----------
     def _build_chat_page(self):
@@ -632,6 +896,8 @@ class App:
                              ("reason", "Why")], [55, 80, 160, 110, 420])
         self.tv_qs = table([("sym", "⚡ Quick Strike"), ("sector", "Sector"), ("hit", "Hit rate"),
                             ("n", "Pullbacks"), ("ready", "Ready now")], [110, 160, 80, 80, 90])
+        for tv in (self.tv_sec, self.tv_set, self.tv_qs):
+            theme.cell_tooltips(tv, F)
         for tv in (self.tv_sec, self.tv_set, self.tv_qs):
             for tag, col in (("leading", "#7ed957"), ("strong", "#b8e07a"), ("finding_support", "#e0c060"),
                              ("sold_off", "#e0724a"), ("weak", "#c0606a"), ("neutral", TEXT)):
@@ -838,6 +1104,360 @@ class App:
         key = f"portrait_{self.sheet['health'] if self.sheet else 'healthy'}"
         return load_frames(ANIM / f"{key}.webp", h)[0][0]
 
+    # ---------- the Warden: studies, notes, gadget pipeline ----------
+    def _build_warden(self):
+        F, px = self.F, self.px
+        pg = tk.Frame(self.body, bg=BG)
+        self.pages["warden"] = pg
+        head = tk.Frame(pg, bg=BG)
+        head.pack(fill="x", padx=px(10), pady=(px(8), px(2)))
+        tk.Label(head, text="🦉 The Warden", fg=WARDEN_C, bg=BG, font=F(13, "bold")).pack(side="left")
+        self.wd_status = tk.Label(head, text="", fg=MUTED, bg=BG, font=F(9))
+        self.wd_status.pack(side="left", padx=px(10))
+        from dreadfox import controls
+        tk.Button(head, text="Forge now", bg=PANEL, fg=TEXT, font=F(10),
+                  command=lambda: controls.forge_now(self, self.wd_msg)).pack(side="right")
+        self.wd_btn = tk.Button(head, text="Hunt now…", bg=PANEL, fg=TEXT, font=F(10),
+                                command=lambda: controls.hunt_dialog(self, self.wd_msg))
+        self.wd_btn.pack(side="right", padx=(0, px(6)))
+        self.wd_sum = tk.Label(pg, text="", fg=TEXT, bg=PANEL, font=F(10), justify="left", anchor="w",
+                               padx=px(10), pady=px(8))
+        self.wd_sum.pack(fill="x", padx=px(10), pady=px(4))
+        self.wd_sum.bind("<Configure>", lambda e: self.wd_sum.config(wraplength=max(100, e.width - px(24))))
+        bar = tk.Frame(pg, bg=BG)
+        bar.pack(fill="x", padx=px(10))
+        tk.Label(bar, text="The Fox's enchanted items: challenger → crowned (arsenal) → deployed  (♛ = champion; elsewhere Fox Classic)", fg=GOLD_T, bg=BG,
+                 font=F(10, "bold")).pack(side="left")
+        self.wd_msg = tk.Label(bar, text="", fg=MUTED, bg=BG, font=F(9))
+        self.wd_msg.pack(side="left", padx=px(8))
+        for text, cmd in (("Retire", "retire"), ("Recall", "recall"), ("Deploy", "deploy"), ("Crown…", "crown")):
+            tk.Button(bar, text=text, bg=PANEL, fg=TEXT, font=F(9),
+                      command=lambda c=cmd: self._warden_act(c)).pack(side="right", padx=(px(4), 0))
+        pw = tk.PanedWindow(pg, orient="vertical", bg=BG, sashwidth=px(5), bd=0)
+        pw.pack(fill="both", expand=True, padx=px(10), pady=(px(4), px(10)))
+
+        def table(cols, widths):
+            fr = tk.Frame(pw, bg=BG)
+            tv = ttk.Treeview(fr, columns=[c for c, _ in cols], show="headings", selectmode="browse")
+            for (c, title), w in zip(cols, widths):
+                tv.heading(c, text=title)
+                tv.column(c, width=px(w), minwidth=px(30), stretch=True, anchor="w")
+            sb = ttk.Scrollbar(fr, orient="vertical", command=tv.yview)
+            tv.configure(yscrollcommand=sb.set)
+            tv.pack(side="left", fill="both", expand=True)
+            sb.pack(side="right", fill="y")
+            pw.add(fr, stretch="always")
+            return tv
+        self.wd_tv = table([("stage", "Stage"), ("gid", "Enchanted item"), ("sym", "Ticker"), ("score", "Score vs champion"),
+                            ("oos", "Out-of-sample"), ("evidence", "Evidence"), ("rules", "Rules / lore")],
+                           [90, 230, 70, 130, 100, 260, 420])
+        det = tk.Frame(pw, bg=BG)
+        tk.Label(det, text="Selected (click a row above or below to read it in full)", bg=BG, fg=MUTED,
+                 font=F(9), anchor="w").pack(fill="x")
+        self.wd_detail = tk.Label(det, text="", bg=PANEL, fg=TEXT, font=F(10), justify="left", anchor="nw",
+                                  padx=px(10), pady=px(8))
+        self.wd_detail.pack(fill="both", expand=True)
+        self.wd_detail.bind("<Configure>", lambda e: self.wd_detail.config(wraplength=max(100, e.width - px(24))))
+        lh = tkfont.Font(font=F(10)).metrics("linespace")
+        pw.add(det, stretch="never", minsize=lh * 4, height=lh * 8 + px(24))
+        bbar = tk.Frame(pw, bg=BG)
+        tk.Label(bbar, text="The owl's named strategies for the Fox (he crowns those whose evidence clears the bar)", fg=GOLD_T, bg=BG,
+                 font=F(10, "bold")).pack(side="left")
+        tk.Button(bbar, text="Crown…", bg=PANEL, fg=TEXT, font=F(9), command=self._warden_forge).pack(side="right")
+        tk.Button(bbar, text="Results…", bg=PANEL, fg=TEXT, font=F(9),
+                  command=self._warden_bp_results).pack(side="right", padx=(0, px(4)))
+        tk.Label(bbar, text="double-click a row for its trades and charts · click a column to sort", fg=MUTED, bg=BG,
+                 font=F(8)).pack(side="right", padx=px(8))
+        pw.add(bbar, stretch="never")
+        self.wd_notes = table([("sym", "Ticker"), ("name", "Name"), ("tf", "Bars"), ("trades", "Trades (oos)"),
+                               ("ret", "Return"), ("bh", "Buy & hold"), ("win", "Win rate"), ("avg", "Avg trade"),
+                               ("dd", "Max DD"), ("score", "Score vs champion"), ("status", "Status"),
+                               ("ind", "Indicators ▸ (expand the row)"), ("note", "The owl's explanation")],
+                              [55, 220, 40, 85, 70, 75, 65, 70, 60, 125, 65, 260, 420])
+        self.wd_notes.configure(show="tree headings")         # ▸ expands a strategy into its exact rules
+        self.wd_notes.column("#0", width=px(26), minwidth=px(26), stretch=False)
+        self.wd_notes.heading("#0", text="")
+        self.wd_notes.tag_configure("rule", foreground="#b9a7d6")
+        self._sortable(self.wd_notes)
+        self.wd_notes.bind("<Double-1>", lambda e: self._warden_bp_results())
+        self.wd_tv.bind("<Double-1>", lambda e: self._warden_gadget_results())
+        for tv in (self.wd_tv, self.wd_notes):
+            theme.cell_tooltips(tv, F)
+        for tag, col in (("deployed", "#7ed957"), ("live", "#b8e07a"), ("candidate", TEXT),
+                         ("retired", MUTED), ("ready", "#9fd0f0"), ("champion", GOLD_T)):
+            self.wd_tv.tag_configure(tag, foreground=col)
+        self._wd_seen, self._wd_open = None, set()
+        self.wd_notes.bind("<<TreeviewSelect>>", lambda e: self._warden_bp_detail())
+        self.wd_tv.bind("<<TreeviewSelect>>", lambda e: self._warden_detail())
+        self._warden_tick()
+
+    def _build_staging(self):
+        from dreadfox.staging_page import StagingPage
+        self.staging = StagingPage(self.body, self)
+        self.pages["staging"] = self.staging.frame
+
+    def _build_workshop(self):
+        from dreadfox.workshop_page import WorkshopPage
+        self.workshop = WorkshopPage(self.body, self)
+        self.pages["workshop"] = self.workshop.frame
+
+    def _warden_detail(self):
+        """The selected enchanted item in full: name, lore, rules, scores, crowning."""
+        from dreadfox import gadgets
+        sel = self.wd_tv.selection()
+        if not sel:
+            return
+        d = gadgets.load()
+        a = d["assign"].get(sel[0])
+        if not a:
+            return
+        r = d["recipes"].get(a["gid"], {}).get("recipe", {})
+        bt, cr = a.get("backtest") or {}, a.get("crowned") or {}
+        from dreadfox import kinds as _k
+        kind = f"{_k.icon(r.get('kind'))} {_k.name_of(r.get('kind'))}"
+        lines = [f"{r.get('title') or r.get('name', a['gid'])} ({kind}, {a['gid']}) on {a['symbol']}: "
+                 f"{ {'live': 'in the arsenal'}.get(a['stage'], a['stage']) }"]
+        if r.get("lore"):
+            lines.append(f"Lore: {r['lore']}")
+        lines.append(f"Rules: {gadgets.recipes.describe(r)}")
+        f, o = bt.get("full") or {}, bt.get("oos") or {}
+        if f:
+            lines.append(f"Backtest: score {f.get('score')} vs champion {bt.get('baseline_score')} · return "
+                         f"{f.get('total_return_pct')}% (buy & hold {f.get('buy_hold_pct')}%) · max drawdown "
+                         f"{f.get('max_drawdown_pct')}% · {f.get('trades')} trades · out-of-sample score {o.get('score')}"
+                         f" · {f.get('from', '')[:10]} to {f.get('to', '')[:10]}")
+        if cr:
+            lines.append(f"Crowned {str(cr.get('at', ''))[:10]} by {cr.get('by')}: {cr.get('why', '')}")
+        elif a["stage"] in ("candidate", "paper"):
+            from dreadfox.staging_page import _assign_shortfall
+            miss = _assign_shortfall(a)
+            lines.append("Evidence: qualifies, can be crowned" if not miss else f"Evidence: missing {miss}")
+        self.wd_detail.config(text="\n".join(lines))
+
+    def _warden_bp_detail(self):
+        from dreadfox import workshop
+        sel = [x.split("#")[0] for x in self.wd_notes.selection()]
+        b = next((x for x in workshop.blueprints() if sel and x["id"] == sel[0]), None)
+        if not b:
+            return
+        self.wd_detail.config(text="\n".join([
+            f"{__import__('dreadfox.kinds', fromlist=['icon']).icon(b.get('kind'), '')} {b.get('title', '?')} "
+            f"({__import__('dreadfox.kinds', fromlist=['name_of']).name_of(b.get('kind'))}) for "
+            f"{b['symbol']} · blueprint {b['id']} · " + ({"crowned": "crowned as ", "forged": "handed in as "}.get(b["status"], "") + b["gadget"] if b.get("gadget") else "waiting for the Fox"),
+            f"The owl: {b.get('comment') or '-'}",
+            f"Rules: {b.get('rules')}",
+            f"Bred from {'+'.join(b.get('families') or [])} on {b.get('tf')} bars"
+            + (f", filter {','.join(b['filters'])}" if b.get("filters") else "")
+            + (f", style {b['style']}" if b.get("style", "free") != "free" else ""),
+            f"Backtest: score {b.get('score')} (out-of-sample {b.get('oos')}) vs the champion's {b.get('champion_score')} "
+            f"on the same history → " + ("beats it" if b.get("beats") else "the champion holds")
+            + f" · {b.get('trades', '?')} trades, {b.get('oos_trades', '?')} out-of-sample"
+            + ("" if b.get("beats") else f" · missing: {b.get('shortfall') or 'a better score than the champion'}"),
+            self._results_line(b)]))
+
+    @staticmethod
+    def _results_line(b):
+        f = ((b.get("stats") or {}).get("strategy") or {}).get("full") or {}
+        if not f:
+            return ""
+        per = f"{str(f.get('from', ''))[:10]} → {str(f.get('to', ''))[:10]}"
+        return (f"Results {per}: total return {f.get('total_return_pct')}% vs buy & hold {f.get('buy_hold_pct')}% · "
+                f"win rate {f.get('win_rate')}% · avg trade {f.get('avg_trade_pct')}% · max drawdown "
+                f"{f.get('max_drawdown_pct')}% · in the market {f.get('exposure_pct')}% of the time  (double-click for every trade)")
+
+    def _sortable(self, tv):
+        """Click a column heading to sort by it (again to reverse); numbers sort as numbers."""
+        state = {"col": None, "rev": False}
+
+        def key(v):
+            t = str(v).replace("%", "").replace("+", "").split(" ")[0].replace(",", "")
+            try:
+                return (0, float(t))
+            except ValueError:
+                return (1, str(v).lower())
+
+        def sort(col):
+            state["rev"] = not state["rev"] if state["col"] == col else col not in ("sym", "name", "tf", "status", "note", "ind")
+            state["col"] = col
+            rows = [(key(tv.set(i, col)), i) for i in tv.get_children("")]
+            rows.sort(reverse=state["rev"])
+            for n, (_, i) in enumerate(rows):
+                tv.move(i, "", n)
+        for c in tv["columns"]:
+            tv.heading(c, command=lambda c=c: sort(c))
+
+    def _warden_bp_results(self):
+        from dreadfox import workshop
+        from dreadfox.workshop_page import open_results
+        sel = [x.split("#")[0] for x in self.wd_notes.selection()]
+        b = next((x for x in workshop.blueprints() if sel and x["id"] == sel[0]), None)
+        if not b:
+            self.wd_msg.config(text="select one of the owl's strategies first", fg="#e0904a")
+            return
+        open_results(self, b["symbol"], b["recipe"], b.get("title", ""), b.get("kind", ""), b.get("comment", ""),
+                     f"blueprint {b['id']}")
+
+    def _warden_gadget_results(self):
+        from dreadfox import gadgets
+        from dreadfox.workshop_page import open_results
+        sel = self.wd_tv.selection()
+        d = gadgets.load()
+        a = d["assign"].get(sel[0]) if sel else None
+        if not a:
+            return
+        r = d["recipes"][a["gid"]]["recipe"]
+        open_results(self, a["symbol"], r, r.get("title", ""), r.get("kind", ""), r.get("lore", ""),
+                     f"enchanted item {a['gid']} · {a['stage']}")
+
+    def _warden_forge(self):
+        """Crown the selected blueprint (refused, with what is missing, if its evidence falls short)."""
+        from tkinter import messagebox
+        from dreadfox import workshop
+        sel = [x.split("#")[0] for x in self.wd_notes.selection()]
+        if not sel:
+            self.wd_msg.config(text="select one of the owl's strategies first", fg="#e0904a")
+            return
+        b = next((x for x in workshop.blueprints() if x["id"] == sel[0]), None)
+        if not b or b["status"] != "new":
+            self.wd_msg.config(text="that one was already handed in or crowned", fg="#e0904a")
+            return
+        if not b.get("beats"):
+            self.wd_msg.config(text=f"it does not qualify: {b.get('shortfall') or 'the champion holds'}", fg="#e0904a")
+            return
+        if not messagebox.askyesno("Crown", f"Crown “{b.get('title')}” on {b['symbol']}? It becomes the champion "
+                                   "and is DEPLOYED at once: the item watcher trades it with real money (guards, wards "
+                                   "and the Oath apply).", parent=self.root):
+            return
+        try:
+            self.wd_msg.config(text=workshop.crown(sel[0], b["symbol"], "crowned by the user on the Warden page",
+                                                   by="user"), fg=GOLD_T)
+        except ValueError as e:
+            self.wd_msg.config(text=str(e), fg="#e0904a")
+        self._warden_load(force=True)
+
+    def _warden_tick(self):
+        if self.page == "warden":
+            self._warden_load()
+        self.root.after(4000, self._warden_tick)
+
+    def _warden_load(self, force=False):
+        from dreadfox import brain, gadgets, warden_study as ws
+        files = (gadgets.LIB, gadgets.NOTES, ws.STATUS)
+        w = (self.sheet or {}).get("warden") or {}
+        sig = tuple(f.stat().st_mtime if f.exists() else 0 for f in files) + (w.get("xp"), w.get("title"))
+        if not force and sig == self._wd_seen:
+            return
+        self._wd_seen = sig
+        try:
+            stt = json.loads(ws.STATUS.read_text())
+        except (OSError, ValueError):
+            stt = {"state": "idle", "detail": "no study yet"}
+        busy = stt.get("state") in ("studying", "hunting")
+        self.wd_status.config(text=(f"Lv{w.get('level', 1)} {w.get('title', '')} · XP {w.get('xp', 0)} · "
+                                    f"{stt.get('state')}: {stt.get('detail', '')} · brain {brain.describe('warden')}"),
+                              fg=GOLD_T if busy else ("#e0724a" if stt.get("state") == "failed" else MUTED))
+        self.wd_btn.config(state="disabled" if busy else "normal", text="Hunting…" if busy else "Hunt now…")
+        try:
+            n = json.loads(gadgets.NOTES.read_text())
+        except (OSError, ValueError):
+            n = {}
+        self.wd_sum.config(text=(f"Hunt for {n.get('for_day', n.get('date', ''))}:  {n.get('summary', '')}" if n else
+                                 "No hunt yet. The Warden hunts every hour while the market is closed, or press Hunt now."))
+        champs = gadgets.champions()
+        d = gadgets.load()
+        sel = self.wd_tv.selection()
+        self.wd_tv.delete(*self.wd_tv.get_children())
+        order = {s: i for i, s in enumerate(gadgets.STAGES)}
+        for k, a in sorted(d["assign"].items(), key=lambda kv: (order[kv[1]["stage"]], kv[1]["symbol"])):
+            rec = d["recipes"].get(a["gid"], {})
+            r = rec.get("recipe", {})
+            bt = a.get("backtest") or {}
+            if a["stage"] in ("candidate", "paper"):
+                from dreadfox.staging_page import _assign_shortfall
+                miss = _assign_shortfall(a)
+                paper = "✓ qualifies" if not miss else f"missing: {miss}"
+            else:
+                paper = f"crowned {str((a.get('crowned') or {}).get('at', ''))[:10]}" if a.get("crowned") else ""
+            crowned = champs.get(a["symbol"], {}).get("gid") == a["gid"]
+            stage = {"live": "arsenal", "candidate": "challenger", "paper": "challenger"}.get(a["stage"], a["stage"]) \
+                + (" ♛" if crowned else "")
+            icon = __import__("dreadfox.kinds", fromlist=["icon"]).icon(r.get("kind"), "·")
+            self.wd_tv.insert("", "end", iid=k, tags=("ready" if paper == "✓ qualifies" else a["stage"],), values=(
+                stage, f"{icon} {r.get('title') or r.get('name', '')} ({a['gid']})", a["symbol"],
+                f"{bt.get('full', {}).get('score')} vs {bt.get('baseline_score')}", bt.get("oos", {}).get("score"),
+                paper, (r.get("lore", "") + "  ·  " if r.get("lore") else "") + (gadgets.recipes.describe(r) if r else "")))
+        if sel and self.wd_tv.exists(sel[0]):
+            self.wd_tv.selection_set(sel[0])
+        self._wd_open = {i for i in self.wd_notes.get_children() if self.wd_notes.item(i, "open")}
+        self.wd_notes.delete(*self.wd_notes.get_children())
+        from dreadfox import workshop
+        bps = workshop.blueprints()
+        latest = max((b["day"] for b in bps), default=None)
+        for b in sorted((b for b in bps if b["day"] == latest or b["status"] == "new"),
+                        key=lambda b: (b["status"] != "new", not b.get("beats"), b["symbol"])):
+            icon = __import__("dreadfox.kinds", fromlist=["icon"]).icon(b.get("kind"), "·")
+            thin = (b.get("trades") or 0) < 5 or not b.get("oos_trades")
+            f = ((b.get("stats") or {}).get("strategy") or {}).get("full") or {}
+            pct = lambda v: "–" if v is None else f"{v:+.1f}%"
+            self.wd_notes.insert("", "end", iid=b["id"], tags=("live",) if b.get("beats") and not thin else
+                                 ("thin",) if thin else (), values=(
+                b["symbol"], f"{icon} {b.get('title', '?')}", b.get("tf"),
+                f"{b.get('trades', '?')} ({b.get('oos_trades', '?')})" + (" thin" if thin else ""),
+                pct(f.get("total_return_pct")), pct(f.get("buy_hold_pct")),
+                "–" if f.get("win_rate") is None else f"{f['win_rate']:.0f}%", pct(f.get("avg_trade_pct")),
+                "–" if f.get("max_drawdown_pct") is None else f"{f['max_drawdown_pct']:.1f}%",
+                f"{b.get('score')} vs {b.get('champion_score')}",
+                ({"forged": "challenger", "crowned": "♛ crowned"}.get(b["status"], b["status"]) if b["status"] != "new" else ("✓ qualifies" if b.get("beats") else "waiting")),
+                gadgets.recipes.indicator_summary(b["recipe"]), b.get("comment", "")), open=b["id"] in self._wd_open)
+            for n, (role, tf, rule, words) in enumerate(gadgets.recipes.parts(b["recipe"])):
+                self.wd_notes.insert(b["id"], "end", iid=f"{b['id']}#{n}", tags=("rule",), values=(
+                    "", role, tf, "", "", "", "", "", "", "", "", rule, words))
+        self.wd_notes.tag_configure("live", foreground="#b8e07a")
+        self.wd_notes.tag_configure("thin", foreground=MUTED)
+
+    def _warden_study(self):
+        import subprocess
+        self.wd_btn.config(state="disabled", text="Studying…")
+        subprocess.Popen([sys.executable, "-m", "dreadfox.warden_study"], cwd=HERE.parent,
+                         start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.root.after(1500, lambda: self._warden_load(force=True))
+
+    def _warden_act(self, what):
+        from tkinter import messagebox
+        from dreadfox import gadgets
+        sel = self.wd_tv.selection()
+        if not sel:
+            self.wd_msg.config(text="select an enchanted item first", fg="#e0904a")
+            return
+        g, sym = sel[0].split("|")
+        try:
+            if what == "crown":
+                if not messagebox.askyesno("Crown", f"Crown {gadgets.title(g)} on {sym}? If its backtest evidence "
+                                           "clears the bar it becomes the champion and is DEPLOYED at once (real "
+                                           "money; guards, wards and the Oath apply).", parent=self.root):
+                    return
+                from dreadfox import workshop
+                msg = workshop.crown(g, sym, "crowned by the user in the app", by="user")
+            elif what == "deploy":
+                if not messagebox.askyesno("Deploy", f"Deploy {gadgets.title(g)} on {sym}? The gadget watcher will "
+                                           "trade it with real money by its rules (guards, wards and the Oath "
+                                           "apply).", parent=self.root):
+                    return
+                gadgets.deploy(g, sym, "deployed by the user in the app", by="user")
+                msg = f"{g} deployed on {sym}"
+            elif what == "recall":
+                gadgets.recall(g, sym, "recalled by the user in the app", by="user")
+                msg = f"{g} recalled from {sym}"
+            else:
+                if not messagebox.askyesno("Retire", f"Retire {g} on {sym}?", parent=self.root):
+                    return
+                gadgets.retire(g, sym, "retired by the user in the app", by="user")
+                msg = f"{g} on {sym} retired"
+            self.wd_msg.config(text=msg, fg=GOLD_T)
+        except ValueError as e:
+            self.wd_msg.config(text=str(e), fg="#e0904a")
+        self._warden_load(force=True)
+
     def _build_inventory(self):
         from dreadfox.control_panel import Inventory
         pg = tk.Frame(self.body, bg=BG)
@@ -849,7 +1469,7 @@ class App:
         from dreadfox.control_panel import ControlPanel
         pg = tk.Frame(self.body, bg=BG)
         self.pages["control"] = pg
-        self.control = ControlPanel(pg, self.F, embed=True)
+        self.control = ControlPanel(pg, self.F, embed=True, app=self)
 
     def _ward_check(self):
         """Keep the Brink Ward status current even when the watcher sleeps (read-only)."""
@@ -983,6 +1603,13 @@ class App:
                 prices = json.loads(PRICES.read_text()) if PRICES.exists() else {}
                 self.hb = game.health_bar(self.sheet, c["start_hp"], prices, color=False)
                 self._draw_stats()
+            vf = game.STATE / "vtrails.json"
+            vsig = vf.stat().st_mtime if vf.exists() else 0
+            if vsig != self._vt_seen:
+                self._vt_seen = vsig
+                self._draw_vtrails()
+            if self.running_session() != getattr(self, "_run_seen", None):
+                self._draw_msg()
             if self._changed(AGENT_STATE) and AGENT_STATE.exists():
                 self.agent = json.loads(AGENT_STATE.read_text())
                 try:

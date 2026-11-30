@@ -328,6 +328,11 @@ def main():
                 twilight.run(broker, positions, log=lambda m: print(f"watcher: {m}", flush=True))
             except Exception as e:
                 print(f"watcher: twilight error {type(e).__name__}: {e}", flush=True)
+            try:                                   # deployed gadgets trade on their own rules
+                from dreadfox import gadget_exec
+                gadget_exec.tick(broker, positions, quotes, log=lambda m: print(f"watcher: {m}", flush=True))
+            except Exception as e:
+                print(f"watcher: enchanted-item error {type(e).__name__}: {e}", flush=True)
             news = {}
             if time.time() - last_news >= t["poll_news_sec"]:
                 news = _news(rh, sorted(set(positions) | {r["symbol"] for r in raids}))

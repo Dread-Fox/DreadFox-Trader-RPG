@@ -125,6 +125,10 @@ def compute(events: list, c: dict, account: dict | None = None, stored_peak: flo
             ww = c.get("warden", {})
             warden_xp += {"right": ww.get("xp_correct_veto", 5), "wrong": ww.get("xp_wrong_veto", -5)}.get(
                 v, ww.get("xp_neutral_veto", 0))
+        elif ev == "gadget_graduated" and e.get("blueprint"):   # a gadget built on the Warden's blueprint was kept
+            warden_xp += c.get("warden", {}).get("xp_gadget_graduated", 10)
+        elif ev == "gadget_retired" and e.get("was") == "live":
+            warden_xp += c.get("warden", {}).get("xp_gadget_retired_live", -5)
         elif ev == "violation":
             xp += xc["rule_break"]
             lvl_breaks += 1

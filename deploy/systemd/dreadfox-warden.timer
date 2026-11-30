@@ -1,0 +1,10 @@
+[Unit]
+Description=Dread Fox: the Warden hunts every hour while the market is closed (nights, weekends, holidays)
+
+[Timer]
+OnCalendar=*-*-* *:20:00
+Persistent=true
+AccuracySec=2min
+
+[Install]
+WantedBy=timers.target

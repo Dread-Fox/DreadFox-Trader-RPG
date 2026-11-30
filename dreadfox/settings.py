@@ -1,11 +1,15 @@
-"""Settings changes and standing orders from chat.
+"""Settings changes and standing orders.
 
-The Fox may only PROPOSE a config change; it is applied when the user clicks Apply in the
-widget (any setting, locked ones included). Standing orders are the user's instructions that
-every later run reads.
+The Fox CHANGES unlocked settings himself (`set`, logged with his reason, told to the user in chat,
+undoable with `revert`). Locked settings (config locked_settings: exposure, loss limit, slots, Iron Purse,
+leveraged exit, the Brain, ...) stay the user's: the Fox may only PROPOSE those, applied when the user
+clicks Apply. Standing orders are the user's instructions that every later run reads.
 
   python -m dreadfox.settings get PATH                     show a setting (dotted path, e.g. exposure.max_total_invested_pct)
-  python -m dreadfox.settings propose PATH VALUE "WHY"     queue a change for the user's Apply/Reject (VALUE is JSON or text)
+  python -m dreadfox.settings set PATH VALUE "WHY"         the Fox changes an UNLOCKED setting now (VALUE is JSON or text)
+  python -m dreadfox.settings revert CHANGE_ID             undo a change made with `set`
+  python -m dreadfox.settings changes                      the last changes (who, what, why)
+  python -m dreadfox.settings propose PATH VALUE "WHY"     queue a change for the user's Apply/Reject (for locked settings)
   python -m dreadfox.settings pending                      list proposals waiting for the user
   python -m dreadfox.settings standing-add "ORDER"         record a standing order from the user
   python -m dreadfox.settings standing-remove ID
@@ -93,6 +97,70 @@ def propose(path, raw, why, by="fox (chat)"):
     return {"status": "pending_user_apply", **item}
 
 
+def is_locked(path: str) -> bool:
+    return any(path == p or path.startswith(p + ".") or (p.startswith("levels[]") and path.startswith("levels"))
+               for p in game.cfg().get("locked_settings", {}).get("paths", []))
+
+
+def _write_setting(path, value):
+    c = game.cfg()
+    (game.STATE / "config.backup.json").write_text(json.dumps(c, indent=2))
+    parent, k = _walk(c, path)
+    if isinstance(parent, list):
+        parent[int(k)] = value
+    else:
+        parent[k] = value
+    game.CONFIG.write_text(json.dumps(c, indent=2, ensure_ascii=False) + "\n")
+    game.sync()
+
+
+def set_direct(path, raw, why, by="fox"):
+    """The Fox changes an unlocked setting himself. Locked ones raise (propose those instead)."""
+    if path.split(".")[0].startswith("_"):
+        raise ValueError("notes are not settings")
+    if is_locked(path):
+        raise ValueError(f"{path} is locked to the user: propose it instead (settings propose ...)")
+    old = get(path)
+    new = _coerce(old, raw)
+    if new == old:
+        return {"status": "unchanged", "path": path, "value": old}
+    _write_setting(path, new)
+    rec = {"id": "C-" + uuid.uuid4().hex[:6], "ts": _now(), "by": by, "via": "set", "path": path, "old": old,
+           "new": new, "why": why}
+    with CHANGES.open("a") as f:
+        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    from dreadfox import chat
+    chat.append("system", f"⚙ The Fox changed {path}: {json.dumps(old)} → {json.dumps(new)} ({why}). "
+                          f"Undo: settings revert {rec['id']}", note=True)
+    return {"status": "changed", **rec}
+
+
+def changes(n: int = 20) -> list:
+    if not CHANGES.exists():
+        return []
+    out = []
+    for l in CHANGES.read_text().splitlines()[-n:]:
+        try:
+            out.append(json.loads(l))
+        except ValueError:
+            pass
+    return out
+
+
+def revert(cid, by="user"):
+    rec = next((r for r in changes(500) if r.get("id") == cid), None)
+    if not rec:
+        raise KeyError(f"no change {cid}")
+    if get(rec["path"]) != rec["new"]:
+        raise ValueError(f"{rec['path']} has changed again since {cid}; revert the later change first")
+    _write_setting(rec["path"], rec["old"])
+    back = {"id": "C-" + uuid.uuid4().hex[:6], "ts": _now(), "by": by, "via": "revert", "path": rec["path"],
+            "old": rec["new"], "new": rec["old"], "why": f"revert {cid}"}
+    with CHANGES.open("a") as f:
+        f.write(json.dumps(back, ensure_ascii=False) + "\n")
+    return back
+
+
 def apply(pid):
     pend = _read(PENDING, [])
     item = next((p for p in pend if p["id"] == pid), None)
@@ -172,6 +240,13 @@ def main(argv):
     try:
         if cmd == "get":
             print(json.dumps(get(a[0]), indent=2, ensure_ascii=False))
+        elif cmd == "set":
+            print(json.dumps(set_direct(a[0], a[1], " ".join(a[2:]) or "(no reason given)"), ensure_ascii=False))
+        elif cmd == "revert":
+            print(json.dumps(revert(a[0], by="fox" if not sys.stdin.isatty() else "user"), ensure_ascii=False))
+        elif cmd == "changes":
+            print("\n".join(f"{r.get('id', '-')} {r['ts']} {r['by']}: {r.get('path', '')} {json.dumps(r.get('old'))} → "
+                            f"{json.dumps(r.get('new'))} ({r.get('why', r.get('via', ''))})" for r in changes()))
         elif cmd == "propose":
             print(json.dumps(propose(a[0], a[1], " ".join(a[2:]) or "(no reason given)"), ensure_ascii=False))
         elif cmd == "pending":

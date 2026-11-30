@@ -70,3 +70,21 @@ def test_run_notes_dont_count_as_replies(tmp_path, monkeypatch):
     assert chat.awaiting_reply()                                     # still owes the user an answer
     chat.append("fox", "Done: 5 MU on a 2.4% trailing stop.")
     assert not chat.awaiting_reply()
+
+
+def test_clearing_the_view_keeps_the_foxs_context(tmp_path, monkeypatch):
+    from dreadfox import chat
+    monkeypatch.setattr(chat, "CHAT", tmp_path)
+    monkeypatch.setattr(chat, "HISTORY", tmp_path / "history.jsonl")
+    monkeypatch.setattr(chat, "VIEW_FROM", tmp_path / "view_from.json")
+    chat.append("user", "first")
+    chat.append("fox", "answer")
+    import time
+    time.sleep(1.1)
+    chat.clear_view()
+    time.sleep(1.1)
+    chat.append("user", "after the clear")
+    assert [h["text"] for h in chat.visible()] == ["after the clear"] and chat.hidden_count() == 2
+    assert [h["text"] for h in chat.history()] == ["first", "answer", "after the clear"]   # the Fox's context
+    chat.show_all()
+    assert len(chat.visible()) == 3 and chat.hidden_count() == 0
