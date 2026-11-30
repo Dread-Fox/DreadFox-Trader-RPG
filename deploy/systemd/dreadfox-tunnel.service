@@ -1,0 +1,11 @@
+[Unit]
+Description=Dread Fox: Cloudflare tunnel for the app's browser view (zenkoagent.dreadfoxtrader.com, behind Cloudflare Access)
+After=network-online.target
+
+[Service]
+ExecStart=%h/.local/bin/cloudflared tunnel --no-autoupdate --config %h/.cloudflared/dreadfox.yml run
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

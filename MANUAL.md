@@ -690,3 +690,13 @@ journalctl --user -u dreadfox-watcher -f                      # watcher log
 | "BLOCKED: …" in a log or chat | A broker guard or ward refused the order; the message says which. |
 | Chat says "thinking…" for long | Replies time out after 10 min; see `dreadfox/logs/chat-DATE.log`. |
 | A setting has no effect | Check its status in `docs/SETTINGS_INDEX.md` (*not enforced yet*). |
+
+## Remote access (browser, through a Cloudflare tunnel)
+
+The app can be used from any browser at `https://zenkoagent.dreadfoxtrader.com/vnc.html?autoconnect=1&resize=scale`:
+a **web copy** of the app runs on its own virtual screen (TigerVNC `:7`, localhost only) next to your desktop window,
+shown by noVNC (`127.0.0.1:6080`) and published by the tunnel (`dreadfox-tunnel.service`). Both copies use the same
+files, so actions in one show in the other within seconds; while the desktop window is open only it polls Robinhood.
+Protection: **Cloudflare Access** (one-time code to the emails in the Access policy) and the **VNC password**
+(`~/.config/dreadfox/vnc_password.txt`, readable only by you). `dreadfox/remote_mode.sh on|off|status` starts or
+stops the web copy (and whether it starts at boot). Works only while this PC is on and online.

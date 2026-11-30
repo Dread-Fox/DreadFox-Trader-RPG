@@ -512,6 +512,8 @@ def crown_qualifying(by: str = "fox", log=lambda m: None) -> list:
     NOW is crowned and deployed. Challengers are the latest line-up's blueprints, waiting enchanted items and the
     ticker's former champions (re-tested here on fresh history, so a replaced champion can win its crown back).
     Returns [{symbol, src, title, score, champion_score, result}]."""
+    for x in gadgets.recheck_champions(log):          # champions that no longer meet the bar step down first
+        log(f"dethroned on {x['symbol']}: {x['title']} ({x['why']})")
     d = gadgets.load()
     pool = {}
     bps = blueprints()

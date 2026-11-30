@@ -58,6 +58,7 @@ if [ "$SESSION" = forge ]; then                    # the evening forge: workshop
   printf '{"state": "running", "ts": "%s"}' "$(date -u +%FT%TZ)" > dreadfox/state/forge_status.json
   CROWNED="$($PY -m dreadfox.workshop crown-qualifying 2>>"$LOG")"     # the user's rule: trust the backtest
   echo "$CROWNED" >> "$LOG"
+  printf '%s' "$CROWNED" | $PY -c 'import sys; from dreadfox import chat; t = sys.stdin.read().strip(); chat.append("system", "⚒ Forge started. Crowned by the rule (backtest evidence): " + (t.splitlines()[-1] if t else "nothing"), note=True)' 2>>"$LOG"
   PROMPT="$PROMPT
 
 ## Crowned by the rule tonight (before you started; already deployed)
@@ -84,6 +85,10 @@ ${FENCE}"
   printf '{"state": "%s", "ts": "%s", "exit": %s}' "$([ $STATUS -eq 0 ] && echo done || echo failed)" "$(date -u +%FT%TZ)" "$STATUS" \
     > dreadfox/state/forge_status.json
   [ $STATUS -ne 0 ] && $PY -m dreadfox.widget set-state idle "Forge failed (exit $STATUS); see $LOG"
+  if [ $STATUS -ne 0 ]; then                       # the Overview shows why the Fox's part did not run
+    WHY="$(tail -n 3 "$LOG" | grep -v '^---' | tail -n 1 | cut -c1-200)"
+    $PY -c 'import sys; from dreadfox import chat; chat.append("system", "⚒ The Fox could not finish his forge (exit " + sys.argv[1] + "): " + sys.argv[2] + ". The rule'"'"'s crowning above still applies.", note=True)' "$STATUS" "$WHY" 2>>"$LOG"
+  fi
   exit $STATUS
 fi
 # hard time limit: a hung run must never block later triggers or sessions (watcher waits for it; run.lock)
@@ -118,4 +123,8 @@ fi
 echo "--- exit $STATUS at $(date)" >> "$LOG"
 [ $STATUS -eq 124 ] && $PY -m dreadfox.chat tell "My $SESSION run hit the 40-minute limit and was stopped; the next trigger or session runs as normal."
 [ $STATUS -ne 0 ] && $PY -m dreadfox.widget set-state idle "Raid run failed (exit $STATUS); see $LOG"
+if [ $STATUS -ne 0 ] && [ $STATUS -ne 124 ]; then
+  WHY="$(tail -n 3 "$LOG" | grep -v '^---' | tail -n 1 | cut -c1-200)"
+  $PY -c 'import sys; from dreadfox import chat; chat.append("system", "🦊 The " + sys.argv[1] + " run failed (exit " + sys.argv[2] + "): " + sys.argv[3], note=True)' "$SESSION" "$STATUS" "$WHY" 2>>"$LOG"
+fi
 exit $STATUS

@@ -109,12 +109,25 @@ def evidence_bar() -> tuple:
     return float(c.get("beat_by", 5.0)), int(c.get("min_trades", 10)), int(c.get("min_oos_trades", 3))
 
 
+def open_loss_limit() -> float:
+    """A strategy whose trade is still open this far under water at the end of its backtest cannot be crowned
+    (warden.study.max_open_loss_pct): under the Oath it would hold that loss instead of stopping out."""
+    return float(game.cfg().get("warden", {}).get("study", {}).get("max_open_loss_pct", 10.0))
+
+
+def open_loss(m: dict) -> float:
+    return float(((m or {}).get("open") or {}).get("unrealized_pct", 0.0) or 0.0)
+
+
 def shortfall(res: dict) -> str:
     """Why a duel result does not qualify (empty if it does)."""
     beat_by, mt, mo = evidence_bar()
     ch, cp = res.get("challenger") or {}, res.get("champion") or {}
     f, o = ch.get("full") or {}, ch.get("out_of_sample") or {}
     why = []
+    if open_loss(f) < -open_loss_limit():
+        why.append(f"a trade still open at {open_loss(f):+.1f}% (under the Oath it would not stop out; "
+                   f"limit -{open_loss_limit():g}%)")
     if f.get("trades", 0) < mt:
         why.append(f"{f.get('trades', 0)}/{mt} trades")
     if o.get("trades", 0) < mo:
@@ -150,7 +163,8 @@ def duel(challenger: dict, sym: str, data: dict | None = None, st: dict | None =
     beat_by, min_trades, min_oos = evidence_bar()
     b_full = champ["full"]["score"] if champ else 0.0
     b_oos = champ["out_of_sample"]["score"] if champ else 0.0
-    beats = (ch["full"]["trades"] >= min_trades and ch["out_of_sample"]["trades"] >= min_oos
+    beats = (open_loss(ch["full"]) >= -open_loss_limit()
+             and ch["full"]["trades"] >= min_trades and ch["out_of_sample"]["trades"] >= min_oos
              and ch["full"]["score"] > 0 and ch["out_of_sample"]["score"] > 0
              and ch["full"]["score"] - b_full >= beat_by and ch["out_of_sample"]["score"] > b_oos)
     return {"challenger": ch, "champion": champ, "beats": beats, "since": since,
@@ -274,6 +288,52 @@ def formers(d: dict | None = None) -> list:
     """Former champions: replaced, kept in the ticker's inventory and re-tested against the champion each forge."""
     d = d or load()
     return [a for a in d["assign"].values() if a["stage"] == "live" and a.get("former_champion")]
+
+
+def dethrone(sym: str, why: str, by: str = "rule") -> dict | None:
+    """A champion that no longer meets the bar steps down: its item is recalled (kept as a former champion,
+    re-tested every forge) and Fox Classic governs the ticker until a challenger qualifies."""
+    sym = sym.upper()
+    ch = champion(sym)
+    if ch["gid"] == "classic":
+        return None
+    d = load()
+    a = d["assign"].get(key(ch["gid"], sym))
+    if a:
+        if a["stage"] == "deployed":
+            a["recalled"] = {"at": _now(), "by": by, "why": why}
+        a.update(stage="live", former_champion={"until": _now(), "replaced_by": "classic", "why": why})
+        save(d)
+    c = champions()
+    c.pop(sym, None)
+    _save_champs(c)
+    game.append("champion_dethroned", symbol=sym, gadget=ch["gid"], why=why, by=by)
+    return {"symbol": sym, "gid": ch["gid"], "title": ch.get("title"), "why": why}
+
+
+def recheck_champions(log=lambda m: None) -> list:
+    """Every crowned item re-backtested on its ticker: one now holding an open trade deeper than the limit is
+    dethroned (it cannot stop out under the Oath)."""
+    out, st = [], backtest.settings()
+    for sym, ch in list(champions().items()):
+        if ch.get("gid") in (None, "classic"):
+            continue
+        rec = load()["recipes"].get(ch["gid"], {}).get("recipe")
+        if not rec:
+            continue
+        try:
+            r = backtest.evaluate(rec, backtest.data_for(sym), st)
+        except Exception as e:
+            log(f"{sym}: re-check failed ({e})")
+            continue
+        loss = open_loss((r or {}).get("full"))
+        if r and loss < -open_loss_limit():
+            res = dethrone(sym, f"its backtest holds a trade open at {loss:+.1f}% (limit -{open_loss_limit():g}%: "
+                                "under the Oath it would not stop out)")
+            if res:
+                out.append(res)
+                log(f"{sym}: {res['title']} dethroned: {res['why']}")
+    return out
 
 
 def challengers(d: dict | None = None) -> list:

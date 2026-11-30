@@ -87,10 +87,8 @@ def hunt_dialog(app, msg_label=None):
     ent = tk.Entry(box, textvariable=syms, bg=BG, fg=TEXT, insertbackground=TEXT, font=F(10), width=40)
     ent.pack(anchor="w", padx=(px(24), 0), pady=(0, px(4)))
     tk.Label(box, text="e.g. MU, SQQQ, ZSL", bg=PANEL, fg=MUTED, font=F(8)).pack(anchor="w", padx=(px(24), 0))
-    then_forge = tk.BooleanVar(value=False)
-    tk.Checkbutton(w, text="Start the Fox's forge when the hunt is done", variable=then_forge, bg=BG, fg=TEXT,
-                   selectcolor=PANEL, activebackground=BG, activeforeground=GOLD, font=F(10),
-                   highlightthickness=0).pack(anchor="w", padx=px(14))
+    tk.Label(w, text="When the hunt is done, the Fox's forge starts automatically and reports on the Overview.",
+             bg=BG, fg=MUTED, font=F(9)).pack(anchor="w", padx=px(14))
     err = tk.Label(w, text="", bg=BG, fg="#e0904a", font=F(9))
     err.pack(anchor="w", padx=px(14))
 
@@ -112,10 +110,6 @@ def hunt_dialog(app, msg_label=None):
                 err.config(text="type at least one ticker")
                 return
             args += ["--tickers", ",".join(lst)]
-        if then_forge.get():
-            args.append("--then-forge")
-        else:
-            args.append("--no-forge")
         _run(args)
         w.destroy()
         if msg_label is not None:

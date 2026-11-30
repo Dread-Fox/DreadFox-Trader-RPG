@@ -12,6 +12,7 @@ import json
 import os
 import sys
 import threading
+import time
 import tkinter as tk
 import tkinter.font as tkfont
 from datetime import datetime, timezone
@@ -46,7 +47,27 @@ def _prefs() -> dict:
         return {}
 
 
+REMOTE = os.environ.get("DREADFOX_REMOTE") == "1"   # running in the virtual screen for the tunnel (remote_mode.sh)
+
+
+def desktop_copy_running() -> bool:
+    """Is the desktop window's copy of the app open? (its lock name is taken)"""
+    import socket
+    t = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        t.bind("\0dreadfox-app")
+        return False
+    except OSError:
+        return True
+    finally:
+        t.close()
+
+
 def _save_prefs(**kw):
+    if REMOTE:                                        # the remote view fills its screen; keep the desk's window size
+        kw.pop("geometry", None)
+        if not kw:
+            return
     game.STATE.mkdir(exist_ok=True)
     PREFS.write_text(json.dumps({**_prefs(), **kw}))
 
@@ -255,7 +276,10 @@ class App:
         self.F = lambda size, *st: ("DejaVu Sans Mono", -max(6, round(size * S * T * tf / fscale)), *st)
         self.F.scale = S * T * tf
         p = _prefs()
-        self.root.geometry(p.get("geometry") or f"{round(1050 * S)}x{round(720 * S)}")
+        if REMOTE:                                    # fill the virtual screen (no window manager there)
+            self.root.geometry(f"{self.root.winfo_screenwidth()}x{self.root.winfo_screenheight()}+0+0")
+        else:
+            self.root.geometry(p.get("geometry") or f"{round(1050 * S)}x{round(720 * S)}")
         self.root.minsize(round(380 * S), round(340 * S))
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         for seq, z in (("<Control-plus>", 1.15), ("<Control-equal>", 1.15), ("<Control-minus>", 1 / 1.15),
@@ -302,6 +326,7 @@ class App:
         self.refresh()
         self._rh_check()
         self._ward_check()
+        self._live_poller()
 
     # ---------- helpers ----------
     def px(self, v):
@@ -621,7 +646,13 @@ class App:
         self._canvas_job = self.root.after(150, lambda: self._resize_sprites(e.width, e.height))
 
     def _resize_sprites(self, w, h):
-        self.sprite_h = max(60, min(h - self.px(8), round(w * 0.95)))
+        step = self.px(24)                                # re-render the avatar only on a real size change
+        new_h = max(60, min(h - self.px(8), round(w * 0.95)) // step * step)
+        if new_h == self.sprite_h and self.anim_key:
+            self.canvas.coords(self.sprite_id, w // 2, h // 2)
+            self.canvas.coords(self.owl_id, w - self.px(6), h - self.px(4))
+            return
+        self.sprite_h = new_h
         self.canvas.coords(self.sprite_id, w // 2, h // 2)
         self.canvas.coords(self.owl_id, w - self.px(6), h - self.px(4))
         for job in (self.after_id, self.owl_after):       # stop pending frames before reloading at the new size
@@ -640,13 +671,36 @@ class App:
         if key == self.anim_key:
             return
         ck = (key, self.sprite_h)
-        if ck not in self.cache:
-            self.cache = {k: v for k, v in self.cache.items() if k[1] == self.sprite_h}
-            self.cache[ck] = load_frames(ANIM / f"{key}.webp", self.sprite_h)
+        if ck not in self.cache:                           # decode + scale off the window's thread (it took up to
+            if getattr(self, "_loading", None) != ck:      # ~1 s and froze the window); keep animating meanwhile
+                self._loading = ck
+                threading.Thread(target=self._prepare_anim, args=(ck,), daemon=True).start()
+            return
         self.anim_key, self.frame_i = key, 0
         if self.after_id:
             self.root.after_cancel(self.after_id)
         self._tick()
+
+    def _prepare_anim(self, ck):
+        from dreadfox.widget import prepare_frames
+        try:
+            prep = prepare_frames(ANIM / f"{ck[0]}.webp", ck[1])
+        except Exception:
+            prep = None
+        try:
+            self.root.after(0, lambda: self._anim_ready(ck, prep))
+        except RuntimeError:                               # the window was closed meanwhile
+            pass
+
+    def _anim_ready(self, ck, prep):
+        from dreadfox.widget import to_photos
+        self._loading = None
+        if prep is None or ck[1] != self.sprite_h:         # failed, or resized again meanwhile: try the new size
+            self.root.after(50, self._ensure_anim)
+            return
+        self.cache = {k: v for k, v in self.cache.items() if k[1] == self.sprite_h}
+        self.cache[ck] = to_photos(prep)
+        self._ensure_anim()
 
     def _tick(self):
         if (self.anim_key, self.sprite_h) not in self.cache:     # resized meanwhile: _ensure_anim restarts it
@@ -1102,7 +1156,12 @@ class App:
     # ---------- inventory + control pages ----------
     def _portrait(self, h):
         key = f"portrait_{self.sheet['health'] if self.sheet else 'healthy'}"
-        return load_frames(ANIM / f"{key}.webp", h)[0][0]
+        from PIL import Image as _I
+        im = _I.open(ANIM / f"{key}.webp").convert("RGBA")          # the first frame only (not the whole animation)
+        im = im.resize((round(im.width * h / im.height), h), _I.LANCZOS)
+        base = _I.new("RGBA", im.size, BG)
+        base.alpha_composite(im)
+        return ImageTk.PhotoImage(base.convert("RGB"))
 
     # ---------- the Warden: studies, notes, gadget pipeline ----------
     def _build_warden(self):
@@ -1471,6 +1530,20 @@ class App:
         self.pages["control"] = pg
         self.control = ControlPanel(pg, self.F, embed=True, app=self)
 
+    def _live_poller(self):
+        """Background: the account from Robinhood every app.live_refresh_s seconds (default 15), so the Overview
+        is current between the Fox's runs. Never on the window's thread."""
+        def loop():
+            from dreadfox import live
+            while True:
+                try:
+                    if self.rh.get("status") != "needs_login" and not (REMOTE and desktop_copy_running()):
+                        live.poll()                    # the web copy polls only when the desk copy is closed
+                except Exception:
+                    pass
+                time.sleep(live.interval_s())
+        threading.Thread(target=loop, daemon=True, name="live-poller").start()
+
     def _ward_check(self):
         """Keep the Brink Ward status current even when the watcher sleeps (read-only)."""
         def work():
@@ -1640,7 +1713,43 @@ class App:
         self._sync_pause()
         self.root.after(2000, self.refresh)
 
+    def _start_freeze_recorder(self, limit_s: float = 1.0):
+        """Diagnostics: if the window's thread stops responding for more than limit_s, write down what it was
+        doing (its Python stack, and the other threads') to dreadfox/logs/app_freezes.log."""
+        import traceback
+        beat = {"t": time.monotonic(), "logged": False}
+
+        def tick():
+            beat["t"] = time.monotonic()
+            beat["logged"] = False
+            self.root.after(200, tick)
+
+        main_id = threading.main_thread().ident
+
+        def watch():
+            log = HERE / "logs" / "app_freezes.log"
+            while True:
+                time.sleep(0.25)
+                stall = time.monotonic() - beat["t"]
+                if stall > limit_s and not beat["logged"]:
+                    beat["logged"] = True
+                    frames = sys._current_frames()
+                    out = [f"=== {datetime.now():%F %T} window not responding for {stall:.1f} s (page {self.page}) ==="]
+                    out += ["--- window thread ---"] + traceback.format_stack(frames.get(main_id))[-12:]
+                    for tid, fr in frames.items():
+                        if tid not in (main_id, threading.get_ident()):
+                            out += [f"--- thread {tid} ---"] + traceback.format_stack(fr)[-5:]
+                    try:
+                        log.parent.mkdir(exist_ok=True)
+                        with log.open("a") as f:
+                            f.write("\n".join(x.rstrip() for x in out) + "\n")
+                    except OSError:
+                        pass
+        tick()
+        threading.Thread(target=watch, daemon=True, name="freeze-recorder").start()
+
     def run(self):
+        self._start_freeze_recorder()
         self.root.mainloop()
 
 
@@ -1648,9 +1757,9 @@ def main(argv):
     import socket
     lock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
-        lock.bind("\0dreadfox-app")
+        lock.bind("\0dreadfox-app" + ("-remote" if REMOTE else ""))   # one desktop copy + one web copy
     except OSError:
-        print("Dread Fox Trader is already running.")
+        print("Dread Fox Trader is already running" + (" (web copy)." if REMOTE else "."))
         return 0
     page = next((a.split("=", 1)[1] for a in argv if a.startswith("--page=")), "overview")
     App(page).run()

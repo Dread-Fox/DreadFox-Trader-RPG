@@ -273,17 +273,26 @@ def launch_forge(why: str, log=lambda m: None) -> bool:
 
 
 def start_forge(day: str, log) -> bool:
-    """Once the owl's line-up for `day` is complete, the Fox's forge runs (automatically once per trading day)."""
+    """Once the owl's line-up for `day` is complete, the Fox's forge runs; again whenever a later hunt added
+    strategies since the last forge (e.g. a new ticker, a re-hunt), so every new strategy meets the crowning rule."""
     marker = workshop.DIR / day / "_forge_started"
-    if marker.exists():
+    n_now = sum(1 for b in workshop.blueprints() if b["day"] == day)
+    try:
+        n_then = int(json.loads(marker.read_text()).get("blueprints", 0))
+    except (OSError, ValueError, AttributeError):
+        n_then = 0 if not marker.exists() else n_now       # an old-style marker: count as up to date
+    if marker.exists() and n_now <= n_then:
+        return False
+    new = n_now - n_then if marker.exists() else n_now
+    why = (f"the owl's line-up for {day} is complete" if not marker.exists()
+           else f"the owl added {new} new strateg{'y' if new == 1 else 'ies'} for {day}")
+    if not launch_forge(why, log):
         return False
     marker.parent.mkdir(parents=True, exist_ok=True)
-    marker.write_text(datetime.now().isoformat())
-    if not launch_forge(f"the owl's line-up for {day} is complete", log):
-        return False
+    marker.write_text(json.dumps({"ts": datetime.now().isoformat(), "blueprints": n_now}))
     from dreadfox import chat
-    chat.append("system", f"🦊 The owl's line-up for {day} is complete: the Fox is choosing which strategies to "
-                          "crowning (see the Staging page).", note=True)
+    chat.append("system", f"🦊 {why[0].upper() + why[1:]}: the Fox's forge is crowning the most effective strategy "
+                          "per ticker (see the Champions page).", note=True)
     return True
 
 
@@ -380,7 +389,7 @@ def hunt(force: bool = False, tickers: list | None = None, use_model: bool = Tru
         chat.append("warden", f"🦉 Hunt for {day}: {notes['summary']}", note=True)
         left = [s for s in syms if s not in done]
         workshop.log_event("done", "", f"{len(done)}/{len(syms)} tickers have a blueprint for {day}", by="hunt")
-        if not left and use_model and forge:
+        if forge:                                       # every hunt that added strategies ends in a forge
             start_forge(day, log)
         _status("idle", f"{len(done)}/{len(syms)} tickers have a blueprint for {day}"
                 + (f"; {len(left)} left for the next run" if left else ""), day=day, done=len(done), total=len(syms))
@@ -411,7 +420,7 @@ def main(argv):
         print("the Warden is switched off (warden.enabled)")
         return 0
     res = hunt(a.force, a.tickers.split(",") if a.tickers else None, use_model=not a.no_model,
-               forge=not a.no_forge and not a.tickers and not a.redo, redo=a.redo)
+               forge=not a.no_forge, redo=a.redo)
     if a.then_forge and not res.get("skipped", "").startswith("a hunt"):
         launch_forge("started by hand after a manual hunt")
     print(json.dumps(res))

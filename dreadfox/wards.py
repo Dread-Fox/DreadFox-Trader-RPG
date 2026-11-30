@@ -90,11 +90,12 @@ def _load() -> dict:
     return json.loads(STATE_F.read_text()) if STATE_F.exists() else {}
 
 
-def live_status() -> dict:
+def live_status(a: dict | None = None) -> dict:
     """Brink Ward from Robinhood right now (positions, cash, live prices): used whenever the stored reading is
-    older than 2 minutes, and after a fill. Writes state/wards.json."""
+    older than 2 minutes, after a fill, and by the app's live poller (which passes the account it just read).
+    Writes state/wards.json."""
     import rh_individual.broker as broker
-    a = broker.live_account()
+    a = a or broker.live_account()
     positions = {p["symbol"]: {"qty": p["qty"], "avg_cost": p["avg_cost"]} for p in a["positions"]}
     prices = {p["symbol"]: p["price"] for p in a["positions"]}
     ratios = maintenance_ratios(broker.rh, sorted(positions))

@@ -1,0 +1,16 @@
+[Unit]
+Description=Dread Fox remote mode: the app on the virtual screen
+Requires=dreadfox-remote-vnc.service
+After=dreadfox-remote-vnc.service
+
+[Service]
+WorkingDirectory=%h/Zenko_Agent
+Environment=DISPLAY=:7 DREADFOX_REMOTE=1
+UnsetEnvironment=WAYLAND_DISPLAY
+ExecStartPre=/bin/sleep 2
+ExecStart=%h/Zenko_Agent/.venv/bin/python -m dreadfox.app
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

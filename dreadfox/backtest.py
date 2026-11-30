@@ -136,10 +136,22 @@ def run(recipe: dict, data, start: int = 0, end: int | None = None, oath: bool =
                                      if keep_curve else {})}
 
 
+_STUCK_W = None
+
+
+def stuck_weight() -> float:
+    """How much a loss still open at the end counts (warden.study.stuck_weight; 1 = in full). Under the Oath an
+    item never sells below cost, so an unclosed loss is a real loss the win rate hides."""
+    global _STUCK_W
+    if _STUCK_W is None:
+        _STUCK_W = float(game.cfg().get("warden", {}).get("study", {}).get("stuck_weight", 1.0))
+    return _STUCK_W
+
+
 def score(m: dict) -> float:
     """One number to rank results: return, penalised for drawdown and for being stuck under water."""
     stuck = min(0.0, (m.get("open") or {}).get("unrealized_pct", 0.0))
-    return round(m["total_return_pct"] - 0.5 * m["max_drawdown_pct"] + 0.5 * stuck, 2)
+    return round(m["total_return_pct"] - 0.5 * m["max_drawdown_pct"] + stuck_weight() * stuck, 2)
 
 
 def start_index(series, since: str | None) -> int:

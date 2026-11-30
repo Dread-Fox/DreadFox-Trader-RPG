@@ -515,3 +515,43 @@ def test_the_rule_crowns_the_best_and_keeps_former_champions(sandbox, monkeypatc
     assert "former_champion" not in gadgets.load()["assign"][gadgets.key(g2, "ABC")]
     assert [a["gid"] for a in gadgets.deployed()] == [g2]
     assert workshop.crown_qualifying(by="fox") == []                    # nothing beats the champion now
+
+
+def test_a_later_hunt_with_new_strategies_starts_another_forge(tmp_path, monkeypatch):
+    from dreadfox import warden_study as ws
+    import dreadfox.chat as chat
+    monkeypatch.setattr(workshop, "DIR", tmp_path / "hunts")
+    monkeypatch.setattr(chat, "append", lambda *a, **k: None)
+    bps = [{"day": "2030-01-02", "id": f"B-{i}"} for i in range(3)]
+    monkeypatch.setattr(workshop, "blueprints", lambda sym=None: bps)
+    started = []
+    monkeypatch.setattr(ws, "launch_forge", lambda why, log=None: started.append(why) or True)
+    assert ws.start_forge("2030-01-02", print) and "complete" in started[-1]
+    assert not ws.start_forge("2030-01-02", print)                      # nothing new: no second forge
+    bps.append({"day": "2030-01-02", "id": "B-new"})                    # e.g. a ticker added later that night
+    assert ws.start_forge("2030-01-02", print) and "added 1 new strategy" in started[-1]
+    assert len(started) == 2
+
+
+def test_a_deep_open_loss_cannot_be_crowned_and_a_champion_with_one_steps_down(sandbox, monkeypatch):
+    monkeypatch.setattr(gadgets, "evidence_bar", lambda: (5.0, 10, 3))
+    monkeypatch.setattr(gadgets, "open_loss_limit", lambda: 10.0)
+    res = {"challenger": {"full": {"score": 90, "trades": 33, "open": {"unrealized_pct": -40.2}},
+                          "out_of_sample": {"score": 30, "trades": 6}},
+           "champion": {"full": {"score": 20}, "out_of_sample": {"score": 5}}}
+    assert "a trade still open at -40.2%" in gadgets.shortfall(res)
+    g = gadgets.add_recipe({**R, "title": "Greatblade", "kind": "item"})
+    gadgets.add_candidate(g, "ABC", {**res, "beats": True}, "test")
+    monkeypatch.setattr(gadgets, "duel", lambda r, s, data=None, st=None, champ_cache=None: {**res, "beats": True})
+    gadgets.crown_challenger(g, "ABC", "old rules")
+    assert gadgets.champion("ABC")["gid"] == g
+    monkeypatch.setattr(backtest, "evaluate", lambda r, data, st, **k: {"full": {"open": {"unrealized_pct": -40.2}}})
+    out = gadgets.recheck_champions()
+    assert out and out[0]["gid"] == g and gadgets.champion("ABC")["gid"] == "classic"
+    a = gadgets.load()["assign"][gadgets.key(g, "ABC")]
+    assert a["stage"] == "live" and a["former_champion"]["replaced_by"] == "classic" and not gadgets.deployed()
+
+
+def test_an_open_loss_counts_in_full_in_the_score(monkeypatch):
+    monkeypatch.setattr(backtest, "_STUCK_W", 1.0)
+    assert backtest.score({"total_return_pct": 50, "max_drawdown_pct": 10, "open": {"unrealized_pct": -40}}) == 5.0

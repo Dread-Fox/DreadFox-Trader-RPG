@@ -121,6 +121,7 @@ FIELDS = [
     ("Warden", "warden.xp_wrong_veto", "Warden XP for a veto that proved wrong", "int", None),
 
     ("Risk", "brink_ward.enabled", "🛡 Brink Ward: guard against margin calls", "bool", None),
+    ("Risk", "app.live_refresh_s", "Overview: read the account from Robinhood every (seconds, min 5)", "int", None),
     ("Risk", "brink_ward.block_pct", "Brink Ward: block buys + alert when cushion below (% of equity)", "num", None),
     ("Risk", "brink_ward.sell_pct", "Brink Ward: sell gains when cushion below (% of equity)", "num", None),
     ("Risk", "windfall.enabled", "Windfall: wake the Fox when room opens under the ceiling", "bool", None),
@@ -853,9 +854,19 @@ class Inventory:
         self.portrait = portrait_img
         self._rescale(self.base_k)
         self.cv = tk.Canvas(self.top, width=self.W, height=self.H, bg=BG, highlightthickness=0)
+        if embed:                                 # scrolls when the holdings don't fit on one screen
+            self.sb = ttk.Scrollbar(self.top, orient="vertical", command=self.cv.yview)
+            self.cv.configure(yscrollcommand=self.sb.set)
+            self.sb.pack(side="right", fill="y")
+            for seq, d in (("<Button-4>", -1), ("<Button-5>", 1)):
+                self.cv.bind(seq, lambda e, d=d: self.cv.yview_scroll(d, "units"))
+            self.cv.bind("<MouseWheel>", lambda e: self.cv.yview_scroll(-1 if e.delta > 0 else 1, "units"))
         self.cv.pack(fill="both", expand=embed)
         if embed:
             self.cv.bind("<Configure>", self._on_resize)
+        self.tips, self._tip_win = {}, None                # canvas tag "tip:N" -> (key, symbol) for explain()
+        self.cv.tag_bind("tip", "<Enter>", self._tip_show)
+        self.cv.tag_bind("tip", "<Leave>", self._tip_hide)
         self.draw()
 
     def _rescale(self, k):
@@ -877,16 +888,88 @@ class Inventory:
             self.top.after_cancel(self._rs)
         self._rs = self.top.after(120, lambda: (self._rescale(k), self.draw(schedule=False)))
 
+    def _tip_show(self, e):
+        """Hover popup: how this strategy/item works (acquired.explain)."""
+        self._tip_hide()
+        cur = self.cv.find_withtag("current")
+        tag = next((t for t in self.cv.gettags(cur[0]) if t.startswith("tip:")), None) if cur else None
+        if not tag or tag not in self.tips:
+            return
+        key, sym = self.tips[tag]
+        try:
+            from dreadfox import acquired
+            text = acquired.explain(key, sym)
+        except Exception as ex:
+            text = f"(could not explain: {ex})"
+        w = tk.Toplevel(self.cv)
+        w.overrideredirect(True)
+        w.attributes("-topmost", True)
+        tk.Label(w, text=text, bg="#1e1828", fg=TEXT, font=self.base_F(10), justify="left", anchor="w",
+                 wraplength=round(520 * self.base_k), padx=10, pady=8, relief="solid", bd=1).pack()
+        w.update_idletasks()
+        x, y = e.x_root + 16, e.y_root + 12
+        sw, sh = w.winfo_screenwidth(), w.winfo_screenheight()
+        x = min(x, sw - w.winfo_width() - 8)
+        y = y if y + w.winfo_height() < sh - 8 else max(8, e.y_root - w.winfo_height() - 12)
+        w.geometry(f"+{x}+{y}")
+        self._tip_win = w
+        self.cv.config(cursor="question_arrow")
+
+    def _tip_hide(self, e=None):
+        if self._tip_win is not None:
+            try:
+                self._tip_win.destroy()
+            except tk.TclError:
+                pass
+            self._tip_win = None
+        self.cv.config(cursor="")
+
+    def _wrap(self, txt, width, font):
+        """Word-wrap one line to the box width; continuation lines keep the line's indent plus two spaces."""
+        if font.measure(txt) <= width:
+            return [txt]
+        lead = txt[:len(txt) - len(txt.lstrip())]
+        indent = lead + "  "
+        out, cur = [], lead
+        for word in txt.lstrip().split(" "):
+            cand = (cur + " " + word) if cur.strip() else cur + word
+            if cur.strip() and font.measure(cand) > width:
+                out.append(cur)
+                cur = indent + word
+            else:
+                cur = cand
+        out.append(cur)
+        return out
+
     def _box(self, x, y, w, title, lines, locked, role):
+        """A slot box; long lines wrap inside it. Returns its height."""
+        import tkinter.font as tkfont
         cv, lh = self.cv, self.lh
         k = self.k
-        h = lh * (1 + max(1, len(lines))) + round(8 * k)
+        font = tkfont.Font(font=self.F(10, "bold"))
+        inner = w - round(12 * k)
+        rows = []
+        for ln in lines:
+            txt, col, tip = (ln + (None,))[:3]
+            tag = None
+            if tip:
+                tag = f"tip:{len(self.tips)}"
+                self.tips[tag] = tip
+                txt += "  ⓘ"
+            rows += [(part, col, tag) for part in self._wrap(txt, inner, font)]
+        title_rows = self._wrap(title, inner, tkfont.Font(font=self.F(10, "bold")))
+        h = lh * (len(title_rows) + max(1, len(rows))) + round(8 * k)
         cv.create_rectangle(x, y, x + w, y + h, fill="#141018" if locked else PANEL, outline="#5a4a3f", width=max(2, round(2 * k)))
-        cv.create_text(x + 6 * k, y + 4 * k, anchor="nw", text=title, fill=MUTED if locked else GOLD, font=self.F(10, "bold"))
-        if not lines:
-            cv.create_text(x + 6 * k, y + 4 * k + lh, anchor="nw", text="" if locked else role, fill=MUTED, font=self.F(9))
-        for i, (txt, col) in enumerate(lines):
-            cv.create_text(x + 6 * self.k, y + 4 * self.k + lh * (i + 1), anchor="nw", text=txt, fill=col, font=self.F(10, "bold"))
+        for i, t in enumerate(title_rows):
+            cv.create_text(x + 6 * k, y + 4 * k + lh * i, anchor="nw", text=t, fill=MUTED if locked else GOLD,
+                           font=self.F(10, "bold"))
+        top = y + 4 * k + lh * len(title_rows)
+        if not rows:
+            cv.create_text(x + 6 * k, top, anchor="nw", text="" if locked else role, fill=MUTED, font=self.F(9),
+                           width=inner)
+        for i, (txt, col, tag) in enumerate(rows):
+            cv.create_text(x + 6 * k, top + lh * i, anchor="nw", text=txt, fill=col, font=self.F(10, "bold"),
+                           tags=("tip", tag) if tag else ())
         return h
 
     def draw(self, schedule=True):
@@ -916,22 +999,29 @@ class Inventory:
             from dreadfox import gadgets as _g, gadget_exec as _x
             _d, _ot = _g.load(), _x.open_trades()
             gov = {sym: acquired.governing(sym, _d, _ot) for sym in held}
+            govk = {sym: acquired.governing_key(sym, _d, _ot) for sym in held}
             active = acquired.active_strategies()
         except Exception:
-            how, gov, active = {}, {}, []
+            how, gov, govk, active = {}, {}, {}, []
         by_slot = {}
         for sym, p in held.items():
             by_slot.setdefault(game.asset_info(sym, cfg)["slot"], []).append(p)
         k = self.k
         cv, W, M, BW = self.cv, self.W, round(12 * k), round(220 * k)
         cv.delete("all")
+        self.tips = {}
+        self._tip_hide()
         cv.create_text(W // 2, round(16 * k), text=f"DREAD FOX · Lv{lvl} · HP ${hb['equity']:,.0f}", fill=GOLD,
                        font=self.F(13, "bold"))
-        top0, rowh = round(40 * k), round(120 * k)
-        if self.portrait:
-            cv.create_image(W // 2, top0 + rowh * 1.5 + 20 * k, image=self.portrait)
+        top0, rowh, gap = round(40 * k), round(120 * k), round(8 * k)
         xs = [M, (W - BW) // 2, W - M - BW]
+        bottom = {0: top0 - gap, 1: top0 - gap, 2: top0 - gap}    # each column stacks its boxes (no overlap)
         for slot, (col, row) in self.LAYOUT.items():
+            if col == 1 and row == 3 and self.portrait:             # the portrait sits under the helmet
+                ph = self.portrait.height()
+                ptop = max(bottom[1] + gap, top0 + rowh * 1.5 + 20 * k - ph / 2)
+                cv.create_image(W // 2, ptop, image=self.portrait, anchor="n")
+                bottom[1] = ptop + ph
             meta = cfg["slots"].get(slot, {"label": slot, "role": ""})
             cap = game.slot_capacity(slot, lvl, cfg)
             items = by_slot.get(slot, [])
@@ -947,25 +1037,20 @@ class Inventory:
                 if acq and acq.get("label"):
                     lines.append((f"   ↳ {acq['label']}", GOLD if acq.get("master") else MUTED))
                 if gov.get(p["symbol"]):
-                    lines.append((f"   ⚙ {gov[p['symbol']]}", TEXT))
-            y = top0 + row * rowh
-            if row == 3:                                   # armor sits just above the backpack
-                n_bp = 3 + len(by_slot.get("backpack", []))
-                bp_h = self.lh * (n_bp + 1) + round(8 * k)
-                y = self.H - M - bp_h - round(8 * k) - (self.lh * (1 + max(1, len(lines))) + round(8 * k))
+                    lines.append((f"   ⚙ {gov[p['symbol']]}", TEXT, (govk.get(p["symbol"], "classic"), p["symbol"])))
+            y = max(top0 + row * rowh, bottom[col] + gap) if row < 3 else bottom[col] + gap
             enc = cap is not None and len(items) > cap
-            self._box(xs[col], y, BW, f"{meta['label']} {len(items)}/{cap}"
+            bottom[col] = y + self._box(xs[col], y, BW, f"{meta['label']} {len(items)}/{cap}"
                       + ("  ⚠ ENCUMBERED" if enc else "  (full)" if cap is not None and len(items) == cap and cap else "")
                       + ("  🔒" if locked else ""),
                       lines, locked, meta.get("role", ""))
         if active:                                       # which strategies are at work, and on which tickers
             alines = []
-            fit = max(12, int((BW - 12 * k) / max(1, tkfont.Font(font=self.F(10, "bold")).measure("0"))))
-            cut = lambda t, n: t if len(t) <= n else t[:n - 1] + "…"
-            for name, tick in active[:9]:
-                alines.append((cut(f"• {name}", fit), GOLD))
-                alines.append((cut(f"   {tick}", fit), MUTED))
-            self._box(xs[0], top0 + 2 * rowh, BW, "Active strategies", alines, False, "")
+            for name, tick, key in active:               # full names: long ones wrap inside the box
+                alines.append((f"• {name}", GOLD, (key, None)) if key else (f"• {name}", GOLD))
+                alines.append((f"   {tick}", MUTED))
+            y = max(top0 + 2 * rowh, bottom[0] + gap)
+            bottom[0] = y + self._box(xs[0], y, BW, "Active strategies", alines, False, "")
         # backpack + potions along the bottom
         watch = [t for t in out["limits"]["allowlist"] if t not in held]
         mana = acct.get("buying_power")
@@ -978,6 +1063,8 @@ class Inventory:
         ip = cfg.get("iron_purse", {})
         bp.append((("⚜ " + ip.get("label", "Iron Purse") + ": sworn (never sells at a loss)") if ip.get("enabled")
                    else "🩸 Blood Price: classic stop below cost", GOLD if ip.get("enabled") else BAR["red"]))
-        self._box(M, self.H - (self.lh * (len(bp) + 1) + round(8 * k)) - M, W - 2 * M, "Backpack", bp, False, "")
+        bp_y = max(self.H - (self.lh * (len(bp) + 1) + round(8 * k)) - M, max(bottom.values()) + gap)
+        bp_h = self._box(M, bp_y, W - 2 * M, "Backpack", bp, False, "")
+        self.cv.configure(scrollregion=(0, 0, W, max(self.H, bp_y + bp_h + M)))
         if schedule:                                     # one refresh loop (resizes redraw without scheduling)
             self.top.after(5000, self.draw)

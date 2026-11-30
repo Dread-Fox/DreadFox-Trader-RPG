@@ -96,7 +96,8 @@ def set_state(state: str, message: str = "") -> None:
                                        "ts": datetime.now(timezone.utc).isoformat(timespec="seconds")}))
 
 
-def load_frames(path: Path, height: int, bg=BG):
+def prepare_frames(path: Path, height: int, bg=BG):
+    """The slow part (decode + scale + composite): plain PIL work, safe off the window's thread."""
     im = Image.open(path)
     frames, durs = [], []
     for f in ImageSequence.Iterator(im):
@@ -105,9 +106,19 @@ def load_frames(path: Path, height: int, bg=BG):
         f = f.resize((w, height), Image.LANCZOS)
         base = Image.new("RGBA", f.size, bg)
         base.alpha_composite(f)
-        frames.append(ImageTk.PhotoImage(base.convert("RGB")))
+        frames.append(base.convert("RGB"))
         durs.append(max(30, f.info.get("duration", 90)))
     return frames, durs
+
+
+def to_photos(prepared):
+    """The quick part: Tk images (must run on the window's thread)."""
+    frames, durs = prepared
+    return [ImageTk.PhotoImage(f) for f in frames], durs
+
+
+def load_frames(path: Path, height: int, bg=BG):
+    return to_photos(prepare_frames(path, height, bg))
 
 
 class Widget:
