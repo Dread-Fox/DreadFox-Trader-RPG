@@ -159,7 +159,17 @@ def live_account() -> dict:
             sym = rh.get_symbol_by_url(p_["instrument"])
             pos.append({"symbol": sym, "qty": qty, "avg_cost": float(p_.get("average_buy_price") or 0),
                         "price": price(sym)})
+    # the Robinhood app's buying power (with margin) is 4x its "without margin" figure; robin_stocks' closest live
+    # field for the latter is the portfolio's excess maintenance incl. uncleared deposits. For DISPLAY only.
+    try:
+        port = rh.load_portfolio_profile(account_number=acct) or {}
+        unlev = float(port.get("excess_maintenance_with_uncleared_deposits"))
+        est = round(max(0.0, 4 * unlev), 2)
+    except (TypeError, ValueError):
+        unlev = est = None
     return {"account": acct, "cash": round(cash, 2), "buying_power": float(prof.get("buying_power") or 0),
+            "buying_power_est": est, "unleveraged_est": round(unlev, 2) if unlev is not None else None,
+            "pending_deposits": float(prof.get("uncleared_deposits") or 0),
             "total_value": round(cash + sum(x["qty"] * x["price"] for x in pos), 2), "positions": pos}
 
 
@@ -212,6 +222,22 @@ def _oath(symbol: str, worst_price: float, what: str) -> None:
     if cost and worst_price < cost:
         raise GuardError(f"Oath of the Iron Purse: {what} at {worst_price:.2f} is below cost {cost:.2f} "
                          f"for {symbol.upper()}; the Fox never sells at a loss (the user can, by hand)")
+
+
+def oath_floor(symbol: str) -> float | None:
+    """The lowest price a sell may fill at under the Oath: average cost + iron_purse.min_lock_pct (as in the
+    backtests and the trailing-width rule), or None when the Oath is off / not held."""
+    if not limits().get("iron_purse") or ALLOW_LOSS:
+        return None
+    cost = avg_cost(symbol)
+    if not cost:
+        return None
+    try:
+        lock = float(json.loads((HERE.parent / "dreadfox" / "config.json").read_text())
+                     .get("iron_purse", {}).get("min_lock_pct", 0.5))
+    except (OSError, ValueError):
+        lock = 0.5
+    return round(cost * (1 + lock / 100), 4)
 
 
 def positions() -> dict:
@@ -440,21 +466,47 @@ def _cancel_stops(symbol: str) -> list:
     return ids
 
 
+def trail_amount(px: float, trail_pct: float) -> float:
+    """The trail in dollars for Robinhood (trailing_peg type "price"). Percent pegs must be whole numbers ("Trailing
+    peg must be an integer", 2026-12-01), which would round 1.34% to 1% or 0.61% up to Robinhood's 1% minimum and
+    could break the Oath; a dollar peg keeps the exact width, to the cent."""
+    return max(0.01, round(float(px) * float(trail_pct) / 100, 2))
+
+
 def place_trailing_stop(symbol: str, qty: int, trail_pct: float, reason: str = ""):
-    """Robinhood-native trailing stop (follows the price up continuously, never down)."""
+    """Robinhood-native trailing stop (follows the price up continuously, never down), sent as a dollar trail of
+    trail_pct % of the current price. Raises GuardError when Robinhood refuses it, so no caller mistakes a rejection
+    for a working stop."""
     if is_overnight():
         raise GuardError("stop and trailing-stop orders do not work in the overnight session: use a virtual trailing "
                          "stop (vtrail-sell SYM QTY PCT) or sell with a limit (overnight-sell SYM QTY [PRICE])")
     from robin_stocks.robinhood import orders as rh_orders
     login()
     px = price(symbol)
+    amt = trail_amount(px, trail_pct)
     _guard(symbol, "sell", qty, px)
-    _oath(symbol, px * (1 - trail_pct / 100), f"trailing stop {trail_pct}% (could fill)")
-    desc = {"action": "place_trailing_stop", "symbol": symbol.upper(), "qty": qty,
-            "trail_pct": trail_pct, "ref_price": px, "reason": reason}
-    return _send(lambda *a, account_number=None, **k: rh_orders.order_trailing_stop(
-                     symbol.upper(), qty, "sell", trail_pct, trailType="percentage",
-                     account_number=account_number, timeInForce="gtc"), desc)
+    _oath(symbol, px - amt, f"trailing stop ${amt:.2f} ({trail_pct}%) (could fill)")
+    desc = {"action": "place_trailing_stop", "symbol": symbol.upper(), "qty": qty, "trail_pct": trail_pct,
+            "trail_amount": amt, "ref_price": px, "reason": reason}
+    res = _send(lambda *a, account_number=None, **k: rh_orders.order_trailing_stop(
+                    symbol.upper(), qty, "sell", amt, trailType="amount",
+                    account_number=account_number, timeInForce="gtc"), desc)
+    if limits().get("live", False) and not (res or {}).get("id"):
+        journal("REJECTED", action="place_trailing_stop", symbol=symbol.upper(), qty=qty, trail_amount=amt,
+                detail=json.dumps(res)[:300] if res else "no response")
+        raise GuardError(f"Robinhood refused the ${amt:.2f} trailing stop on {qty} {symbol.upper()}: "
+                         + (json.dumps(res)[:200] if res else "no response"))
+    return res
+
+
+def _restore_stops(symbol: str, old: list, why: str):
+    """Put back fixed stops cancelled just before a trailing stop Robinhood then refused: the shares never stay
+    unprotected."""
+    for o in old:
+        try:
+            place_stop(symbol, int(float(o["quantity"])), float(o["stop_price"]), f"restored: {why}")
+        except Exception as e:
+            journal("RESTORE_FAILED", symbol=symbol.upper(), stop=o.get("stop_price"), detail=str(e)[:200])
 
 
 def switch_to_trailing(symbol: str, qty: int, trail_pct: float, reason: str = ""):
@@ -470,8 +522,13 @@ def switch_to_trailing(symbol: str, qty: int, trail_pct: float, reason: str = ""
         journal("DRY_RUN", action="switch_to_trailing", symbol=symbol.upper(), qty=qty, trail_pct=trail_pct)
         return {"dry_run": True}
     _oath(symbol, price(symbol) * (1 - trail_pct / 100), f"trailing stop {trail_pct}% (could fill)")
+    old = open_stop_orders(symbol.upper())
     _cancel_stops(symbol.upper())
-    return place_trailing_stop(symbol, qty, trail_pct, reason)
+    try:
+        return place_trailing_stop(symbol, qty, trail_pct, reason)
+    except GuardError as e:
+        _restore_stops(symbol, old, f"the trailing stop was refused ({e})")
+        raise
 
 
 def auto_trail(symbol: str) -> float:
@@ -516,7 +573,11 @@ def scale_out(symbol: str, qty: int, trail_pct, reason: str = ""):
     old = open_stop_orders(symbol)
     old_stop = max((float(o["stop_price"]) for o in old), default=None)
     _cancel_stops(symbol)
-    res = place_trailing_stop(symbol, qty, trail_pct, reason)
+    try:
+        res = place_trailing_stop(symbol, qty, trail_pct, reason)
+    except GuardError as e:                             # refused: the cancelled stop goes back on every share
+        _restore_stops(symbol, old, f"scale-out's trailing stop was refused ({e})")
+        raise
     rest = held - in_trailing - qty
     if old_stop and rest >= 1 and old_stop < px:
         place_stop(symbol, rest, old_stop, f"re-placed on the {rest} shares kept after scale-out")
@@ -758,12 +819,10 @@ def overnight_sell(symbol: str, qty: int, limit_price: float | None = None, reas
     q = quote(symbol)
     _guard(symbol, "sell", qty, q["bid"])
     worst = limit_price if limit_price is not None else q["bid"]
-    floor = None
-    if limits().get("iron_purse") and not ALLOW_LOSS:
-        cost = avg_cost(symbol)
-        if cost and (limit_price if limit_price is not None else q["mid"]) < cost:
-            _oath(symbol, worst, "overnight sell")
-        floor = cost
+    floor = oath_floor(symbol)
+    if floor and (limit_price if limit_price is not None else q["mid"]) < floor:
+        raise GuardError(f"Oath of the Iron Purse: {symbol.upper()} at {(limit_price or q['mid']):.2f} is under the "
+                         f"floor {floor:.2f} (cost + the minimum lock); waiting")
     return _walk("sell", symbol, qty, q, limit_price, reason, floor=floor)
 
 

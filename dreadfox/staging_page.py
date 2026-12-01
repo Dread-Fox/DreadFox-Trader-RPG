@@ -129,9 +129,6 @@ class StagingPage:                                           # kept name: the ap
             tv.tag_configure("item", foreground=GOLD)
             tv.tag_configure("muted", foreground=MUTED)
             cell_tooltips(tv, F)
-        from dreadfox.theme import flow
-        for fr_ in (head, tbar, bbar):                       # web copy: toolbars wrap instead of losing buttons
-            flow(fr_)
         self.champ_rows, self.ch_rows, self.filter, self._seen = {}, {}, None, None
         self.tick()
 
@@ -270,8 +267,9 @@ class StagingPage:                                           # kept name: the ap
         self.msg.config(text="checking the evidence again…", fg=MUTED)
         self.app.root.update_idletasks()
         try:
-            self.msg.config(text=workshop.crown(x["src"], x["symbol"], why.strip() or "crowned by the user", by="user"),
-                            fg=GOLD)
+            self.msg.config(text=workshop.crown_user(
+                x["src"], x["symbol"], why.strip() or "crowned by the user",
+                confirm=lambda q: messagebox.askyesno("Crown anyway?", q, parent=self.app.root)), fg=GOLD)
         except ValueError as e:
             self.msg.config(text=str(e), fg=WARN)
         self.load(force=True)

@@ -121,6 +121,8 @@ FIELDS = [
     ("Warden", "warden.xp_wrong_veto", "Warden XP for a veto that proved wrong", "int", None),
 
     ("Risk", "brink_ward.enabled", "🛡 Brink Ward: guard against margin calls", "bool", None),
+    ("Risk", "brink_ward.overrides_patience", "Brink Ward may sell winners Hunter's Patience protects (off = Patience wins)", "bool", None),
+    ("Risk", "brink_ward.last_resort_step_pct", "Brink Ward last resort: slice of the largest winner per check (%)", "num", None),
     ("Risk", "slots.weapon.max_item_pct_of_ceiling", "Weapons weight: one stock at most (% of the exposure ceiling)", "num", None),
     ("Risk", "slots.weapon.max_total_pct_of_ceiling", "Weapons weight: all stocks together at most (% of the exposure ceiling)", "num", None),
     ("Risk", "app.live_refresh_s", "Overview: read the account from Robinhood every (seconds, min 5)", "int", None),
@@ -193,7 +195,7 @@ NOT_ENFORCED = ("daily_loss_limit.scope", "daily_loss_limit.on_hit", "leveraged_
                 "loss_review", "skills", "skills_control", "dividends", "starting_grounds", "exposure.mode",
                 "sessions.premarket.time_mt", "sessions.open.time_mt", "sessions.preclose.time_mt", "sessions.close.time_mt",
                 "notifications.reply_method", "notifications.ntfy_reply_topic", "notifications.pushover_user",
-                "notifications.telegram_chat", "sizing.margin_borrow_limit", "brink_ward.overrides_patience",
+                "notifications.telegram_chat", "sizing.margin_borrow_limit",
                 "sector_weights.mode", "scale_out", "dividend_capture.budget", "dividend_capture.sell_rule",
                 "scalping.tuned_by", "scalping.bounds")
 
@@ -329,8 +331,6 @@ class VTabs(tk.Frame):
     def __init__(self, master, F):
         super().__init__(master, bg=BG)
         self.F = F
-        from dreadfox.theme import REMOTE
-        self.remote = REMOTE
         self.side = tk.Frame(self, bg=PANEL)
         self.side.pack(side="left", fill="y")                # the tab list on the left (also in the web copy)
         self.btns, self.texts, self.cur = {}, {}, None
@@ -344,10 +344,6 @@ class VTabs(tk.Frame):
         self.btns[str(fr)], self.texts[str(fr)] = b, text
         if self.cur is None:
             self.select(fr)
-
-    def _flow_tabs(self):
-        from dreadfox.theme import flow
-        flow(self.side, gap=1)
 
     def select(self, fr=None):
         if fr is None:
@@ -414,16 +410,10 @@ class ControlPanel:
 
     # ---------- generic fields ----------
     def _row(self, parent, label, unconfirmed):
-        from dreadfox.theme import REMOTE
         row = tk.Frame(parent, bg=BG)
         row.pack(fill="x", padx=10, pady=2)
-        lbl = tk.Label(row, text=("⚠ " if unconfirmed else "") + label, bg=BG, fg=WARN if unconfirmed else TEXT,
-                       font=self.F(10), anchor="w", justify="left", width=0 if REMOTE else 62)
-        if REMOTE:                                           # web copy (phone): the label above its control
-            lbl.pack(side="top", anchor="w", fill="x")
-            row.bind("<Configure>", lambda e, l=lbl: l.config(wraplength=max(120, e.width - 10)), add="+")
-        else:
-            lbl.pack(side="left")
+        tk.Label(row, text=("⚠ " if unconfirmed else "") + label, bg=BG, fg=WARN if unconfirmed else TEXT,
+                 font=self.F(10), anchor="w", width=62).pack(side="left")
         return row
 
     def _field(self, parent, path, label, kind, opts):
@@ -805,8 +795,6 @@ class ControlPanel:
             threading.Thread(target=work, daemon=True).start()
         tk.Button(add, text="Add", command=do_add, bg=GOLD, fg=BG, font=self.F(10, "bold")).pack(side="left")
         add_msg.pack(side="left", padx=8)
-        from dreadfox.theme import flow
-        flow(add)                                            # web copy: the Add button wraps instead of vanishing
         tk.Label(fr, text="Universe · tick what the Fox may trade; the item type decides the equipment slot",
                  bg=BG, fg=GOLD, font=self.F(10, "bold")).pack(anchor="w", padx=10, pady=(10, 2))
         box = tk.Frame(fr, bg=BG)
@@ -964,8 +952,7 @@ class Inventory:
             self.portrait = self.portrait_loader(max(40, round(self.H * 0.45)))
 
     def _on_resize(self, e):
-        from dreadfox.theme import REMOTE
-        k = max(0.3, e.width / 760 if REMOTE else min(e.width / 760, e.height / 660))   # web copy: fill the width
+        k = max(0.3, min(e.width / 760, e.height / 660))
         if abs(k - self.k) / self.k < 0.04:
             return
         if getattr(self, "_rs", None):
@@ -1144,7 +1131,7 @@ class Inventory:
             bottom[0] = y + self._box(xs[0], y, BW, "Active strategies", alines, False, "")
         # backpack + potions along the bottom
         watch = [t for t in out["limits"]["allowlist"] if t not in held]
-        mana = acct.get("buying_power")
+        mana = game.mana_of(acct)[0]
         bp = [(f"🧪 Mana (buying power)  ${mana:,.0f}" if mana is not None else "🧪 Mana: awaiting next run",
                BAR["mana"]),
               (f"💰 Cash  ${acct['cash']:,.0f}   ·   Scouting {len(watch)} tickers in "

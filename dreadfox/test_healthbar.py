@@ -67,3 +67,17 @@ def test_mana_nearly_empty_when_margin_is_used_up():
     hb = health_bar(s, 2000, color=False)
     assert hb["mana_segments"] == 1                                       # ~1% left: one sliver
     assert hb["borrowed"] == 7865.73
+
+
+def test_a_damaged_account_file_heals_on_the_next_write(tmp_path, monkeypatch):
+    import json
+    from dreadfox import game
+    monkeypatch.setattr(game, "STATE", tmp_path)
+    monkeypatch.setattr(game, "ACCOUNT", tmp_path / "account.json")
+    pos = [P("LHX", 2, 262.5, 261.0)]
+    game.write_account({"cash": 100.0, "positions": pos, "buying_power": 500.0})
+    # 2026-12-01: two writers at once left an older copy's tail after the end ("Extra data"); every page broke
+    game.ACCOUNT.write_text(game.ACCOUNT.read_text() + '"buying_power_live": 705.05,\n  "pending_deposits": 845.0\n}')
+    snap = game.write_account({"cash": 120.0, "positions": pos})
+    assert json.loads(game.ACCOUNT.read_text())["cash"] == 120.0 and snap["buying_power"] == 500.0
+    assert not list(tmp_path.glob(".account.json.*.tmp"))                # the temp file was renamed into place

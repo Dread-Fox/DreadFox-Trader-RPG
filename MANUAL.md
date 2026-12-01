@@ -418,7 +418,7 @@ margin). Above it nothing new is bought, and the War Council trims gains back to
 
 **🛡 Brink Ward** (margin-call guard). Cushion = equity − Robinhood's maintenance requirement (their per-stock
 ratio, e.g. 30% on MU, 25% on income ETFs). Below **10%** of equity: no new buys + an alert. Below **3%**: it sells
-holdings **in gain** by trailing stop, biggest gains first (even protected winners) until back at 10%. It cannot
+holdings **in gain** by trailing stop, biggest gains first, until back at 10%. **Hunter's Patience overrides it:** winners in a strong uptrend are not sold; if only those are left in gain, it sells a small slice (`last_resort_step_pct`, 10%, at least 1 share) of the largest winner per check. It cannot
 sell at a loss, so with no gains it can only warn you. The Overview shows a red banner while it warns.
 
 **Daily loss limit:** equity down 5% since the day's first watcher check → no new buys until tomorrow (exits and
@@ -506,7 +506,7 @@ window with the new size (saved in `dreadfox/state/app_window.json`, not in `con
 | Setting | Meaning |
 |---|---|
 | `brink_ward.enabled`, `block_pct`, `sell_pct` | Margin-call guard: block buys + alert below 10% cushion; sell gains below 3% (§9). |
-| `brink_ward.overrides_patience` | *(not enforced yet — it always overrides)* |
+| `brink_ward.overrides_patience`, `last_resort_step_pct` | false: Hunter's Patience protects strong-uptrend winners from the ward; last resort = a 10% slice of the largest winner per check |
 | `windfall.enabled`, `min_room_dollars` | Wake the Fox when ≥ $150 of room opens under the ceiling. |
 | `sizing.allow_margin` | Buys may use margin buying power. |
 | `daily_loss_limit.pct_of_hp` | No new buys after an equity drop of this % in a day (5). |
@@ -691,27 +691,33 @@ journalctl --user -u dreadfox-watcher -f                      # watcher log
 | Chat says "thinking…" for long | Replies time out after 10 min; see `dreadfox/logs/chat-DATE.log`. |
 | A setting has no effect | Check its status in `docs/SETTINGS_INDEX.md` (*not enforced yet*). |
 
-## Remote access (browser, through a Cloudflare tunnel)
+## Dread Fox in the browser (through a Cloudflare tunnel)
 
-The app can be used from any browser at `https://zenkoagent.dreadfoxtrader.com/vnc.html?autoconnect=1&resize=scale&reconnect=1&reconnect_delay=2000`:
-a **web copy** of the app runs on its own virtual screen (TigerVNC `:7`, localhost only) next to your desktop window,
-shown by noVNC (`127.0.0.1:6080`) and published by the tunnel (`dreadfox-tunnel.service`). Both copies use the same
-files, so actions in one show in the other within seconds; while the desktop window is open only it polls Robinhood.
-Protection: **Cloudflare Access** (one-time code to the emails in the Access policy) and the **VNC password**
-(`~/.config/dreadfox/vnc_password.txt`, readable only by you). `dreadfox/remote_mode.sh on|off|status` starts or
-stops the web copy (and whether it starts at boot).
-On a phone the web copy uses a portrait one-column layout with its own zoom and text size: tap = click,
-one-finger drag scrolls lists, chat and pages, the menu is a bar across the top; noVNC's side panel (the tab on
-the left edge) has a keyboard button for typing. Works only while this PC is on and online.
+`https://zenkoagent.dreadfoxtrader.com/` is a browser version of the desktop app, page for page: **Overview** (the
+Fox and the owl, HP, cash, margin and the Brink Ward, pending virtual trailing orders with charts and Cancel,
+holdings, the sector picture, and the Fox's chat beside them), **Chat**, **Scanner** (all sectors on four timeframes,
+setups, quick strikes, Rescan), **Battlefield** (the order book for any ticker, every 10 s), **Warden** (hunt and
+forge status, the owl's notes, every enchanted item with Crown / Deploy / Recall / Hand to Fox / Retire, the last
+hunt's blueprints), **Champions** (the champion per ticker and every waiting challenger), **Workshop** (Evolve, Tune,
+Hand in, the lab runs and the log), **Inventory** (the equipment slots and weights, what governs each holding, the
+active strategies) and **Control** (Pause / Resume, Run trading loop, Run session, Forge now, Hunt now, and every
+setting from the desktop's Control page). Clicking a strategy opens its **Trades & results** (stats, the price chart
+with every buy and sell, strategy vs buy & hold, every trade). The menu is a column on the left on every screen size.
+Open a page directly with `/#scanner`, `/#warden`, `/#control/Brain`, etc.; old `/m/` links still work.
 
-## The mobile web app (phone)
+It is served by `dreadfox.web` (`dreadfox-web.service`, 127.0.0.1:6090) and published by `dreadfox-tunnel.service`,
+reads the same files and calls the same functions as the desktop app, so the two always agree. **Cloudflare Access**
+decides who reaches it (the policies on the *zenkoagent* Access application: e.g. an IP allow/bypass rule for your
+own connection, or the email one-time code); the app itself asks for nothing more. Actions need a header that other
+websites cannot send, so a link or form elsewhere can't trigger one. Works only while this PC is on and online.
 
-`https://zenkoagent.dreadfoxtrader.com/m/` is a real phone web page (native scrolling, the phone keyboard), behind
-the same Cloudflare Access login, served by `dreadfox.mobile` (`dreadfox-mobile.service`, 127.0.0.1:6090; the
-tunnel routes `/m/` there and everything else to the VNC view). Tabs: **Overview** (HP, cash, margin and the Brink
-Ward, the Fox's status, pending virtual trailing orders with charts and Cancel, holdings), **Chat** (talk to the Fox,
-Run trading loop, Clear), **Champions** and **Inventory** (tap a strategy to see how it trades), **Controls** (Pause /
-Resume, Run trading loop, Forge now, Hunt now). It reads the same files and calls the same functions as the
-desktop app. It refuses any request that did not come through Cloudflare Access, and actions need a header other
-websites cannot send. Open a tab directly with `/m/#chat`, `/m/#champions`, etc.
+## Sector picture and the Fox's preferred balance
+
+The scanner measures **every sector on four timeframes**: today (vs the prior close), 1 week, 1 month and 3 months,
+each as the return vs SPY and the sector's rank, plus a **combined** rank (the average of the four). The Fox keeps a
+**preferred balance**, the sector mix he would like (`dreadfox.balance set "Sector=%,..." "why"`, normalised to
+100%, a reason required). Every trading loop and the forge show the sector picture with the preferred and the
+actual mix and the gaps (Scanner page, the browser app's Overview, and his prompt). It is **guidance, one input among many**
+(news, holdings, technicals, his enchanted items, the plan's orders): it never places or blocks an order, and the
+War Council budgets stay the limits. He updates it in any loop when he has a reason, and reviews it each evening.
 

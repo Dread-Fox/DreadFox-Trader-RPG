@@ -417,6 +417,30 @@ def test_manual_rehunt_gives_fresh_blueprints_and_keeps_used_ones(sandbox, tmp_p
     assert workshop.blueprints("ABC")[0]["status"] == "forged"                # the used one is kept
 
 
+def test_a_new_ticker_without_history_is_deferred_not_hunted_every_hour(sandbox, tmp_path, monkeypatch):
+    from dreadfox import warden_study as ws, bars as archive
+    from datetime import timedelta
+    monkeypatch.setattr(workshop, "BLUEPRINTS", tmp_path / "bp.json")
+    monkeypatch.setattr(ws, "DIR", tmp_path / "w")
+    monkeypatch.setattr(ws, "STATUS", tmp_path / "w" / "status.json")
+    monkeypatch.setattr(ws, "LOGS", tmp_path / "logs")
+    monkeypatch.setattr(ws, "market_clock", lambda now=None: {"open_now": False, "next_day": "2030-01-02",
+                                                              "next_open": None})
+    monkeypatch.setattr(archive, "collect", lambda syms=None, tfs=None: {})
+    monkeypatch.setattr(archive, "DIR", tmp_path / "bars")
+    import dreadfox.chat as chat
+    monkeypatch.setattr(chat, "append", lambda *a, **k: None)
+    real = backtest.data_for
+    monkeypatch.setattr(backtest, "data_for", lambda sym, tfs=None: {} if sym == "NEWB" else real(sym, tfs))
+    tried = []
+    real_auto = ws.auto_hunt
+    monkeypatch.setattr(ws, "auto_hunt", lambda day, sym, log: tried.append(sym) or real_auto(day, sym, log))
+    r = ws.hunt(tickers=["ABC", "NEWB"], use_model=False, forge=False)
+    assert r["done"] == 1 and tried == ["ABC"]                          # NEWB: no usable history, deferred
+    r = ws.hunt(tickers=["ABC", "NEWB"], use_model=False, forge=False)  # the next hourly run
+    assert r == {"skipped": "quota met for 2030-01-02", "deferred": ["NEWB"]} and tried == ["ABC"]
+
+
 def test_forge_now_launches_once(tmp_path, monkeypatch):
     from dreadfox import warden_study as ws
     monkeypatch.setattr(ws, "FORGE_STATUS", tmp_path / "forge.json")
@@ -524,6 +548,8 @@ def test_a_later_hunt_with_new_strategies_starts_another_forge(tmp_path, monkeyp
     monkeypatch.setattr(chat, "append", lambda *a, **k: None)
     bps = [{"day": "2030-01-02", "id": f"B-{i}"} for i in range(3)]
     monkeypatch.setattr(workshop, "blueprints", lambda sym=None: bps)
+    monkeypatch.setattr(ws, "FORGE_STATUS", tmp_path / "forge.json")
+    monkeypatch.setattr(ws.brain, "forge_waits_for_claude", lambda: False)
     started = []
     monkeypatch.setattr(ws, "launch_forge", lambda why, log=None: started.append(why) or True)
     assert ws.start_forge("2030-01-02", print) and "complete" in started[-1]
@@ -531,6 +557,39 @@ def test_a_later_hunt_with_new_strategies_starts_another_forge(tmp_path, monkeyp
     bps.append({"day": "2030-01-02", "id": "B-new"})                    # e.g. a ticker added later that night
     assert ws.start_forge("2030-01-02", print) and "added 1 new strategy" in started[-1]
     assert len(started) == 2
+
+
+def _forge_sandbox(tmp_path, monkeypatch):
+    from dreadfox import warden_study as ws
+    import dreadfox.chat as chat
+    monkeypatch.setattr(workshop, "DIR", tmp_path / "hunts")
+    monkeypatch.setattr(chat, "append", lambda *a, **k: None)
+    monkeypatch.setattr(workshop, "blueprints", lambda sym=None: [{"day": "2030-01-02", "id": "B-0"}])
+    monkeypatch.setattr(ws, "FORGE_STATUS", tmp_path / "forge.json")
+    started = []
+    monkeypatch.setattr(ws, "launch_forge", lambda why, log=None: started.append(why) or True)
+    return ws, started
+
+
+def test_a_failed_forge_is_started_again_by_the_next_hourly_run_a_few_times_at_most(tmp_path, monkeypatch):
+    ws, started = _forge_sandbox(tmp_path, monkeypatch)
+    monkeypatch.setattr(ws.brain, "forge_waits_for_claude", lambda: False)
+    assert ws.start_forge("2030-01-02", print)
+    for _ in range(5):                                                  # each forge times out (exit 124)
+        ws.FORGE_STATUS.write_text(json.dumps({"state": "failed", "exit": 124}))
+        ws.start_forge("2030-01-02", print)
+    assert len(started) == ws.FORGE_TRIES and "trying again" in started[-1]
+    ws.FORGE_STATUS.write_text(json.dumps({"state": "done", "exit": 0}))
+    assert not ws.start_forge("2030-01-02", print)
+
+
+def test_the_forge_waits_for_claude_instead_of_running_on_the_local_backup(tmp_path, monkeypatch):
+    ws, started = _forge_sandbox(tmp_path, monkeypatch)
+    down = {"v": True}
+    monkeypatch.setattr(ws.brain, "forge_waits_for_claude", lambda: down["v"])
+    assert not ws.start_forge("2030-01-02", print) and started == []    # Claude at its usage limit: wait
+    down["v"] = False                                                   # an hour later Claude answers again
+    assert ws.start_forge("2030-01-02", print) and "complete" in started[-1]
 
 
 def test_a_deep_open_loss_cannot_be_crowned_and_a_champion_with_one_steps_down(sandbox, monkeypatch):
@@ -555,3 +614,58 @@ def test_a_deep_open_loss_cannot_be_crowned_and_a_champion_with_one_steps_down(s
 def test_an_open_loss_counts_in_full_in_the_score(monkeypatch):
     monkeypatch.setattr(backtest, "_STUCK_W", 1.0)
     assert backtest.score({"total_return_pct": 50, "max_drawdown_pct": 10, "open": {"unrealized_pct": -40}}) == 5.0
+
+
+def test_takeover_recalls_the_item_and_hands_its_open_trade_to_the_fox(sandbox, tmp_path, monkeypatch):
+    journal = sandbox
+    monkeypatch.setattr(gadget_exec, "STATE_F", tmp_path / "exec.json")
+    import dreadfox.chat as chat
+    monkeypatch.setattr(chat, "append", lambda *a, **k: None)
+    g = gadgets.add_recipe({**R, "title": "Kratos Lance", "kind": "item"})
+    res = {"challenger": {"full": {"score": 20, "trades": 12}, "out_of_sample": {"score": 3, "trades": 4}},
+           "champion": {"full": {"score": 8}, "out_of_sample": {"score": 1}}, "beats": True}
+    gadgets.add_candidate(g, "KTOS", res, "test")
+    monkeypatch.setattr(gadgets, "duel", lambda *a, **k: res)
+    gadgets.crown_challenger(g, "KTOS", "test")
+    (tmp_path / "exec.json").write_text(json.dumps({gadgets.key(g, "KTOS"): {"trade": {"qty": 6, "entry": 31.0}}}))
+    assert [t["symbol"] for t in gadget_exec.open_trades()] == ["KTOS"]
+    msg = gadget_exec.takeover(g, "KTOS", "the user: manage KTOS yourself", by="fox")
+    assert "recalled" in msg and "6 shares" in msg
+    assert not gadgets.deployed() and gadget_exec.open_trades() == []          # the watcher no longer manages it
+    assert any(e == "gadget_released" and k["qty"] == 6 for e, k in journal)
+    assert gadget_exec.release(g, "KTOS") is None                             # nothing left to release
+
+
+def test_the_user_can_crown_below_the_bar_and_the_pin_holds(sandbox, monkeypatch):
+    monkeypatch.setattr(workshop, "BLUEPRINTS", workshop.DIR.parent / "bp.json")
+    strong = gadgets.add_recipe({**R, "title": "Strong Blade", "kind": "item"})
+    weak = gadgets.add_recipe({**R, "title": "Guarded Blade", "kind": "item", "exit": {"time_stop_bars": 7}})
+    scores = {strong: 50.0, weak: 20.0}
+    by_title = {"Strong Blade": strong, "Guarded Blade": weak}
+
+    def duel(r, sym, data=None, st=None, champ_cache=None):
+        me = scores[by_title[r["title"]]]
+        champ = scores.get(gadgets.champion(sym)["gid"], 8.0)
+        return {**_duel(me >= champ + 5, score=me, champ=champ)(None, sym), "margin": me - champ}
+    monkeypatch.setattr(gadgets, "duel", duel)
+    workshop.crown(strong, "ABC", "the rule", by="fox")
+    with pytest.raises(ValueError, match="does not qualify"):                    # the normal crown still refuses
+        workshop.crown(weak, "ABC", "mine", by="user")
+    with pytest.raises(ValueError, match="only the user"):                       # the Fox can't force it
+        gadgets.crown_challenger(weak, "ABC", "x", by="fox", force=True)
+    asked = []
+    msg = workshop.crown_user(weak, "ABC", "my choice", confirm=lambda q: asked.append(q) or True)
+    assert asked and "PINNED" in asked[0] and "now ABC's champion" in msg
+    assert gadgets.champion("ABC")["gid"] == weak and gadgets.pinned("ABC")["why"] == "my choice"
+    assert [a["gid"] for a in gadgets.deployed()] == [weak]
+    gadgets.add_candidate(strong, "ABC", duel(gadgets.load()["recipes"][strong]["recipe"], "ABC"), "former")
+    assert workshop.crown_qualifying(by="fox") == []                              # the forge leaves it alone
+    assert gadgets.champion("ABC")["gid"] == weak
+    for fn in (gadgets.recall, gadgets.retire):                                   # the Fox may not undo it
+        with pytest.raises(ValueError, match="pinned"):
+            fn(weak, "ABC", "no", by="fox")
+    with pytest.raises(ValueError, match="pinned"):
+        gadgets.crown_challenger(strong, "ABC", "beats it", by="fox")
+    workshop.crown(strong, "ABC", "back to the strong one", by="user")            # the user can change it any time
+    assert gadgets.champion("ABC")["gid"] == strong and gadgets.pinned("ABC")
+    gadgets.recall(strong, "ABC", "user recall", by="user")                       # and recall their own pick

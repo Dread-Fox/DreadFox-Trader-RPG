@@ -34,6 +34,8 @@ STATE = b.HERE.parent / "dreadfox" / "state" / "vtrails.json"
 INTERVAL_S = 10
 HIST_MAX = 1440                                             # 4 hours of 10-second checks
 CHART_BARS = 144                                            # the app's chart context: 12 trading hours of 5-min bars
+MAX_ATTEMPTS = 5                                            # Robinhood rejects a fired order: retry, at most this often
+RETRY_AFTER_S = 300                                         # ... and at least this long apart
 
 
 def _now() -> str:
@@ -133,12 +135,21 @@ def _fire(v: dict, ph: str, q: dict) -> dict:
     """Send the limit order for a triggered trail in the current session; returns the broker's result."""
     sym, qty = v["symbol"], v["qty"]
     why = f"virtual trailing {v['side']} {v['trail_pct']}% ({v['id']}) fired: {v.get('reason', '')}"
+    if ph == "overnight":                               # e.g. BITO: "untradable for 24 hour trading"
+        try:
+            b._all_day_ok(sym)
+        except b.GuardError:
+            raise b.GuardError(f"{sym} does not trade in Robinhood's overnight session; waiting for pre-market")
     if v["side"] == "sell":
         b._guard(sym, "sell", qty, q["bid"])
-        cost = b.avg_cost(sym) if b.limits().get("iron_purse") and not b.ALLOW_LOSS else None
-        if cost and q["mid"] < cost:
-            raise b.GuardError(f"Oath of the Iron Purse: {sym} mid {q['mid']:.2f} is below cost {cost:.2f}; waiting")
-        return b._walk("sell", sym, qty, q, None, why, floor=cost, hours=b.HOURS[ph])
+        floor = b.oath_floor(sym)                       # cost + the Oath's minimum lock (never at cost)
+        if floor and q["mid"] < floor:
+            raise b.GuardError(f"Oath of the Iron Purse: {sym} mid {q['mid']:.2f} is under the floor {floor:.2f} "
+                               "(cost + the minimum lock); waiting")
+        if ph != "regular" and q["spread_pct"] > b.overnight_cfg()["max_spread_pct"]:
+            raise b.GuardError(f"{sym} spread {q['spread_pct']}% is too wide outside regular hours; waiting for a "
+                               "tighter market")
+        return b._walk("sell", sym, qty, q, None, why, floor=floor, hours=b.HOURS[ph])
     lim = b._guard(sym, "buy", qty, q["ask"])
     if ph == "overnight":
         cap = lim["max_dollars_per_order"] * b.overnight_cfg()["size_pct"] / 100
@@ -203,8 +214,21 @@ def handover(v: dict) -> dict:
     lvl = level(v)
     pct = round(max(0.1, (1 - lvl / px) * 100), 2) if px > lvl else v["trail_pct"]
     res = b.place_trailing_stop(v["symbol"], v["qty"], pct, f"hand-over of virtual trail {v['id']} at the open")
-    v.update(status="handed_over", rh_order=(res or {}).get("id"), handed_at=_now(), handed_pct=pct)
+    oid = (res or {}).get("id")
+    if not oid and not (res or {}).get("dry_run"):
+        raise b.GuardError(f"Robinhood returned no order for the hand-over: {json.dumps(res)[:200] if res else 'none'}")
+    v.update(status="handed_over", rh_order=oid, handed_at=_now(), handed_pct=pct,
+             handed_amount=b.trail_amount(px, pct))
     return v
+
+
+def _keep_virtual(v: dict, why: str):
+    """The hand-over failed (e.g. Robinhood refused the stop): the trail stays with this app for the regular
+    session too, priced like any fired trail (a limit at the mid, walked to the bid)."""
+    v.update(status="active", stay_virtual=why[:300], rh_order=None)
+    v["waiting"] = f"kept virtual today: Robinhood refused the trailing stop ({why[:160]})"
+    _notify(f"⚠ {v['symbol']}: Robinhood refused the trailing stop for virtual trail {v['id']} ({why[:160]}). "
+            "This app keeps trailing it during regular hours instead (it protects only while this PC is on).")
 
 
 def take_back(v: dict) -> dict:
@@ -243,6 +267,39 @@ def reconcile_holdings(items: list, held: dict) -> list:
     return events
 
 
+def rejection(res: dict | None) -> str | None:
+    """Why Robinhood refused a fired order (no order was placed), or None when an order exists (or a dry run)."""
+    res = res or {}
+    inner = res.get("result") or {}
+    if res.get("order_id") or res.get("state") == "filled" or inner.get("dry_run"):
+        return None
+    if any(st.get("order_id") for st in res.get("steps") or []):
+        return None
+    msg = inner.get("detail") or "; ".join(str(m) for m in inner.get("non_field_errors") or []) or \
+        (json.dumps(inner)[:200] if inner else "no order id returned")
+    return str(msg)[:300]
+
+
+def _retry_or_fail(v: dict, why: str) -> tuple:
+    """A fired order did not become a working order: the trail goes back to watching and fires again after
+    RETRY_AFTER_S (if the price is still past the level), up to MAX_ATTEMPTS; then it stops and tells the user."""
+    n = v.get("attempts", 0) + 1
+    v.update(status="active", attempts=n, last_reject=why, result=None)
+    if n >= MAX_ATTEMPTS:
+        v.update(status="failed", ended=_now(), end_reason=f"Robinhood rejected the order {n} times: {why}")
+        v.pop("retry_at", None)
+        _notify(f"⚠ {v['symbol']}: the virtual trailing {v['side']} {v['id']} stopped after {n} rejected orders "
+                f"({why}). Nothing was sold or bought; place it again or handle it by hand.")
+        return ("failed", v["id"], why)
+    v["retry_at"] = time.time() + RETRY_AFTER_S
+    v["waiting"] = f"Robinhood rejected the order ({why}); retry {n + 1}/{MAX_ATTEMPTS} in {RETRY_AFTER_S // 60} min"
+    if n == 1:
+        _notify(f"⚠ {v['symbol']}: Robinhood rejected the {v['side']} order from virtual trail {v['id']} ({why}). "
+                f"It retries up to {MAX_ATTEMPTS} times, {RETRY_AFTER_S // 60} min apart, while the price is past "
+                "the trigger.")
+    return ("rejected", v["id"], why)
+
+
 def step(now_phase: str | None = None) -> list:
     """One pass over the active trails; returns what happened (for logs/tests)."""
     ph = now_phase or b.phase()
@@ -268,17 +325,30 @@ def step(now_phase: str | None = None) -> list:
         try:
             if v["status"] == "triggered":                  # fired: follow its limit order until it fills
                 oid = (v.get("result") or {}).get("order_id")
-                if v.get("filled") or not oid:
+                if v.get("filled"):
+                    continue
+                if not oid:                                 # fired, but Robinhood never took the order
+                    why = rejection(v.get("result"))
+                    if why:
+                        b.journal("VTRAIL_REJECTED", id=v["id"], symbol=v["symbol"], detail=why)
+                        events.append(_retry_or_fail(v, why))
                     continue
                 st = b.order_status(oid).get("state")
                 if st == "filled":
                     v["filled"] = _now()
                     events.append(("filled", v["id"]))
                     _on_filled(v)
-                elif st in ("cancelled", "rejected", "failed"):
+                elif st in ("rejected", "failed"):         # taken, then refused: an attempt
+                    b.journal("VTRAIL_REJECTED", id=v["id"], symbol=v["symbol"], detail=f"order {oid} {st}")
+                    events.append(_retry_or_fail(v, f"order {st}"))
+                elif st == "cancelled":                     # cancelled (e.g. by hand in the app): trail again
                     v.update(status="active", anchor=b.price(v["symbol"]), result=None)
                     v["level"] = round(level(v), 4)
                     events.append(("reset", v["id"], st))
+                continue
+            if v["status"] == "handed_over" and not v.get("rh_order") and ph == "regular":
+                _keep_virtual(v, "the hand-over left no Robinhood order")   # e.g. 2026-12-01 WPM (0.1% refused)
+                events.append(("kept_virtual", v["id"]))
                 continue
             if v["status"] == "handed_over":
                 if ph == "regular" and v.get("rh_order"):     # the Robinhood trailing stop may fill any time
@@ -294,8 +364,17 @@ def step(now_phase: str | None = None) -> list:
                 continue
             if ph == "closed":
                 continue                                    # no market to trade in (e.g. weekend before Sunday 8pm ET)
-            if ph == "regular" and v["side"] == "sell" and not b.limits().get("vtrail_regular_virtual"):
-                handover(v)
+            if ph != "regular":
+                v.pop("stay_virtual", None)                 # a new regular session tries the hand-over again
+            if (ph == "regular" and v["side"] == "sell" and not b.limits().get("vtrail_regular_virtual")
+                    and not v.get("stay_virtual")):
+                try:
+                    handover(v)
+                except Exception as e:                      # refused: keep trailing here, don't retry every 10 s
+                    b.journal("VTRAIL_HANDOVER_FAILED", id=v["id"], symbol=v["symbol"], detail=str(e)[:300])
+                    _keep_virtual(v, str(e))
+                    events.append(("kept_virtual", v["id"], str(e)))
+                    continue
                 events.append(("handed_over", v["id"]))
                 _notify(f"🛡 {v['symbol']}: the virtual trailing stop {v['id']} is now a Robinhood trailing stop "
                         f"({v['handed_pct']}%) for the regular session.")
@@ -317,6 +396,9 @@ def step(now_phase: str | None = None) -> list:
             del hist[:-HIST_MAX]
             if not hit:
                 v.pop("waiting", None)                      # not triggered now: no stale "held" reason
+                v.pop("retry_at", None)                     # (a later trigger fires right away)
+                continue
+            if v.get("retry_at", 0) > time.time():          # after a rejected order: wait before the next try
                 continue
             try:
                 res = _fire(v, ph, q)
@@ -324,8 +406,15 @@ def step(now_phase: str | None = None) -> list:
                 v["waiting"] = str(e)
                 events.append(("blocked", v["id"], str(e)))
                 continue
+            why = rejection(res)
+            if why:                                         # Robinhood refused it: no order is working
+                b.journal("VTRAIL_REJECTED", id=v["id"], symbol=v["symbol"], side=v["side"], qty=v["qty"],
+                          price=px, phase=ph, detail=why)
+                events.append(_retry_or_fail(v, why))
+                continue
             v.update(status="triggered", fired_at=_now(), fired_price=px, result=res)
             v.pop("waiting", None)
+            v.pop("retry_at", None)
             if (res or {}).get("state") == "filled":
                 v["filled"] = _now()
                 _on_filled(v)

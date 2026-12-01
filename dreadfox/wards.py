@@ -60,14 +60,20 @@ def brink_level(c: dict, cush_pct: float) -> str:
     return "ok"
 
 
-def sell_plan(c: dict, cu: dict, positions: dict, prices: dict, ratios: dict, committed: dict) -> list:
+def sell_plan(c: dict, cu: dict, positions: dict, prices: dict, ratios: dict, committed: dict,
+              protected: frozenset | set = frozenset()) -> list:
     """Pure: which gains to sell (whole shares) to lift the cushion back to block_pct.
-    Selling V of a position lowers the requirement by ratio x V (equity unchanged, loan repaid)."""
-    target = c.get("brink_ward", {}).get("block_pct", 10.0) / 100 * cu["equity"]
+    Selling V of a position lowers the requirement by ratio x V (equity unchanged, loan repaid).
+    Hunter's Patience overrides the ward (the user's rule, 2026-11-30): `protected` winners (strong uptrend) are
+    not sold for the cushion. Last resort, when no unprotected gain is left: a small slice (last_resort_step_pct
+    of the position, at least 1 share) of the LARGEST position in profit, one slice per check."""
+    bw = c.get("brink_ward", {})
+    target = bw.get("block_pct", 10.0) / 100 * cu["equity"]
     need = target - cu["cushion"]
     if need <= 0:
         return []
     min_gain = c.get("iron_purse", {}).get("min_lock_pct", 0.5)
+    patience_wins = not bw.get("overrides_patience", False)
     gains = []
     for s, p in positions.items():
         px, cost = prices.get(s, 0.0), float(p.get("avg_cost") or 0)
@@ -77,12 +83,21 @@ def sell_plan(c: dict, cu: dict, positions: dict, prices: dict, ratios: dict, co
         gains.append((free * (px - cost), s, px, free))
     out = []
     for _, s, px, free in sorted(gains, reverse=True):
+        if patience_wins and s in protected:
+            continue
         r = max(ratios.get(s, 0.3), 0.05)
         qty = min(free, math.ceil(need / (r * px)))
         out.append({"symbol": s, "qty": qty, "price": px})
         need -= qty * px * r
         if need <= 0:
             break
+    if need > 0 and patience_wins and not out:                 # only protected winners left: a small slice
+        largest = max(((free * px, s, px, free) for _, s, px, free in gains), default=None)
+        if largest:
+            _, s, px, free = largest
+            step = float(bw.get("last_resort_step_pct", 10.0))
+            out.append({"symbol": s, "qty": max(1, min(free, math.floor(free * step / 100))), "price": px,
+                        "last_resort": True})
     return out
 
 
@@ -203,12 +218,24 @@ def run(broker, cash: float, positions: dict, quotes: dict, log=print) -> list:
             if o.get("side") == "sell":
                 s_ = broker._symbol(o["instrument"])
                 committed[s_] = committed.get(s_, 0) + int(float(o["quantity"]))
-        for row in sell_plan(c, cu, positions, prices, ratios, committed):
+        protected = set()
+        if c.get("patience", {}).get("enabled"):                 # Hunter's Patience: strong uptrends are protected
             try:
-                broker.scale_out(row["symbol"], row["qty"], "auto", "Brink Ward: restore the margin cushion")
-                log(f"brink ward: selling {row['qty']} {row['symbol']} by trailing stop")
+                from dreadfox import indicators
+                th = indicators.health_for(sorted(positions), live=prices)
+                protected = {k for k, v in th.items() if v and v.get("trend") in ("up", "strong_up")}
+            except Exception as e:
+                log(f"brink ward: trend check failed ({e}); nothing counts as protected this time")
+        for row in sell_plan(c, cu, positions, prices, ratios, committed, protected):
+            try:
+                why = ("Brink Ward (last resort, a small slice of the largest winner)" if row.get("last_resort")
+                       else "Brink Ward: restore the margin cushion")
+                broker.scale_out(row["symbol"], row["qty"], "auto", why)
+                log(f"brink ward: selling {row['qty']} {row['symbol']} by trailing stop"
+                    + (" (last resort)" if row.get("last_resort") else ""))
                 notify.send("Brink Ward", f"selling {row['qty']} {row['symbol']} (in gain) by trailing stop to "
-                                          "restore the margin cushion.", "high", "rotating_light")
+                            "restore the margin cushion" + (": only protected winners were left, so a small slice "
+                            "of the largest" if row.get("last_resort") else "") + ".", "high", "rotating_light")
             except Exception as e:
                 log(f"brink ward: {row['symbol']} not sold: {e}")
         st["brink_sell_t"] = now

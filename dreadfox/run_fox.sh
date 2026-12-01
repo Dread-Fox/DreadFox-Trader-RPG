@@ -3,6 +3,9 @@
 # Usage: run_fox.sh <premarket|open|preclose|close|event> [trigger.json]
 set -uo pipefail
 cd "$HOME/Zenko_Agent"
+# claude lives in ~/.local/bin. Services started at boot, before the desktop session sets PATH (the watcher),
+# don't have it, and every run failed with exit 127 (command not found).
+case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac
 SESSION="${1:-preclose}"
 TRIGGER="${2:-}"
 LOG="dreadfox/logs/raid-$(date +%F).log"
@@ -17,6 +20,9 @@ PROMPT="$($PY -c 'import sys,json; l=json.load(open("local.json")); print(open(s
 
 ## Your enchanted items at work (automated: the item watcher places their orders)
 $($PY -m dreadfox.items status 2>/dev/null || echo "- (could not read the item watcher's state)")
+
+## Sector picture: every sector on every timeframe, and your preferred balance (guidance, one input among many)
+$($PY -m dreadfox.balance show 2>/dev/null | grep -v "login process" || echo "- (could not build the sector picture)")
 
 ## The Warden's notes (supporting advice from his research; weigh it, you may disagree)
 $($PY -m dreadfox.items notes-md 2>/dev/null || echo "_No notes from the Warden tonight._")
@@ -56,6 +62,12 @@ if { [ "$SESSION" = event ] || [ "$SESSION" = manual ]; } && [ "$($PY -c 'import
   export DREADFOX_SESSION=overnight                # an event in the 24 Hour Market: overnight orders only
 fi
 if [ "$SESSION" = forge ]; then                    # the evening forge: workshop, enchanted items, settings; no orders
+  if $PY -m dreadfox.brain forge-waits 2>>"$LOG"; then   # Claude unavailable: wait for it, not the local backup
+    echo "forge: Claude is unavailable; waiting for it (the warden's hourly run starts the forge when it is back)" >> "$LOG"
+    printf '{"state": "waiting", "ts": "%s", "why": "Claude unavailable"}' "$(date -u +%FT%TZ)" > dreadfox/state/forge_status.json
+    $PY -c 'from dreadfox import chat; chat.append("system", "⚒ The forge is waiting for Claude (unavailable now); it starts on the next hourly check once Claude answers again.", note=True)' 2>>"$LOG"
+    exit 0
+  fi
   printf '{"state": "running", "ts": "%s"}' "$(date -u +%FT%TZ)" > dreadfox/state/forge_status.json
   CROWNED="$($PY -m dreadfox.workshop crown-qualifying 2>>"$LOG")"     # the user's rule: trust the backtest
   echo "$CROWNED" >> "$LOG"
@@ -69,7 +81,7 @@ ${FENCE}"
   forge_once() {
   timeout --kill-after=60 40m claude -p "$PROMPT" "${BRAIN_ARGS[@]}" \
     --allowedTools \
-      "Bash(.venv/bin/python -m dreadfox.universe add:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.universe add:*)" "Bash(.venv/bin/python -m dreadfox.workshop:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.workshop:*)" "Bash(.venv/bin/python -m dreadfox.items:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.items:*)" "Bash(.venv/bin/python -m dreadfox.items status)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.items status)" \
+      "Bash(.venv/bin/python -m dreadfox.universe add:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.universe add:*)" "Bash(.venv/bin/python -m dreadfox.workshop:*)" "Bash(.venv/bin/python -m dreadfox.balance:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.balance:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.workshop:*)" "Bash(.venv/bin/python -m dreadfox.items:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.items:*)" "Bash(.venv/bin/python -m dreadfox.items status)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.items status)" \
       "Bash(.venv/bin/python -m dreadfox.settings get:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.settings get:*)" "Bash(.venv/bin/python -m dreadfox.settings set:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.settings set:*)" \
       "Bash(.venv/bin/python -m dreadfox.settings propose:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.settings propose:*)" "Bash(.venv/bin/python -m dreadfox.settings changes)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.settings changes)" \
       "Bash(.venv/bin/python -m dreadfox.memory:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.memory:*)" "Bash(.venv/bin/python -m dreadfox.game status)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.game status)" \
@@ -79,13 +91,9 @@ ${FENCE}"
   }
   forge_once > dreadfox/state/forge_report.md 2>> "$LOG"
   STATUS=$?
-  if [ $STATUS -ne 0 ] && $PY -m dreadfox.brain claude-failed run forge dreadfox/state/forge_report.md >> "$LOG" 2>&1; then
-    eval "$($PY -m dreadfox.brain shell run forge 2>>"$LOG")"     # Claude unavailable: once more on the local backup
-    [ "$BRAIN_LOCAL" = 1 ] && PROMPT="$PROMPT$($PY -m dreadfox.brain local-note)"
-    echo "=== retry on the local backup: brain=$BRAIN_DESC ===" >> "$LOG"
-    forge_once > dreadfox/state/forge_report.md 2>> "$LOG"
-    STATUS=$?
-  fi
+  # Claude went unavailable mid-forge: mark it down (so the next runs know) but don't retry on the local backup;
+  # the forge ends "failed" and the warden's hourly run starts it again once Claude is back.
+  [ $STATUS -ne 0 ] && $PY -m dreadfox.brain claude-failed run forge dreadfox/state/forge_report.md >/dev/null 2>&1
   cat dreadfox/state/forge_report.md >> "$LOG"
   if [ $STATUS -eq 0 ] && [ -s dreadfox/state/forge_report.md ]; then   # the user reads the forge report in chat
     $PY -c 'import sys; from dreadfox import chat; chat.append("fox", "🦊 " + open(sys.argv[1]).read().strip())' \
@@ -105,14 +113,14 @@ fi
 run_once() {
 timeout --kill-after=60 40m claude -p "$PROMPT" "${BRAIN_ARGS[@]}" \
   --allowedTools \
-    "Bash(.venv/bin/python -m dreadfox.raid:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.raid:*)" "Bash(.venv/bin/python -m dreadfox.scanner board)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.scanner board)" \
+    "Bash(.venv/bin/python -m dreadfox.raid:*)" "Bash(.venv/bin/python -m dreadfox.balance:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.balance:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.raid:*)" "Bash(.venv/bin/python -m dreadfox.scanner board)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.scanner board)" \
     "Bash(.venv/bin/python -m dreadfox.memory:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.memory:*)" \
     "Bash(.venv/bin/python -m dreadfox.widget set-state:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.widget set-state:*)" \
     "Bash(.venv/bin/python -m dreadfox.chat tell:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.chat tell:*)" "Bash(.venv/bin/python -m dreadfox.chat warden:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.chat warden:*)" \
     "Bash(.venv/bin/python -m dreadfox.settings standing)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.settings standing)" \
     "Bash(.venv/bin/python -m dreadfox.game status)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.game status)" \
     "Bash(.venv/bin/python -m dreadfox.universe add:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.universe add:*)" "Bash(.venv/bin/python -m dreadfox.items list:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.items list:*)" "Bash(.venv/bin/python -m dreadfox.items status)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.items status)" "Bash(.venv/bin/python -m dreadfox.items show:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.items show:*)" \
-    "Bash(.venv/bin/python -m dreadfox.items champions)" "Bash(.venv/bin/python -m dreadfox.items skills)" "Bash(.venv/bin/python -m dreadfox.items use:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.items use:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.items champions)" "Bash(.venv/bin/python -m dreadfox.items deploy:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.items deploy:*)" \
+    "Bash(.venv/bin/python -m dreadfox.items champions)" "Bash(.venv/bin/python -m dreadfox.items takeover:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.items takeover:*)" "Bash(.venv/bin/python -m dreadfox.items release:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.items release:*)" "Bash(.venv/bin/python -m dreadfox.items skills)" "Bash(.venv/bin/python -m dreadfox.items use:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.items use:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.items champions)" "Bash(.venv/bin/python -m dreadfox.items deploy:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.items deploy:*)" \
     "Bash(.venv/bin/python -m dreadfox.items recall:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.items recall:*)" "Bash(.venv/bin/python -m dreadfox.items retire:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.items retire:*)" \
     "Bash(.venv/bin/python -m dreadfox.settings get:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.settings get:*)" "Bash(.venv/bin/python -m dreadfox.settings set:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.settings set:*)" \
     "Bash(.venv/bin/python -m dreadfox.settings propose:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.settings propose:*)" \

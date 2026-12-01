@@ -1,0 +1,12 @@
+[Unit]
+Description=Dread Fox in the browser (127.0.0.1:6090, published by the Cloudflare tunnel behind Cloudflare Access)
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/Zenko_Agent
+ExecStart=%h/Zenko_Agent/.venv/bin/python -m dreadfox.web --port 6090
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

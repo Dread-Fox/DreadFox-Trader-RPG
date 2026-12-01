@@ -12,7 +12,9 @@ Journal events (append-only, written only through the functions below):
   level_up      {level, add_grounds: {sector: [tickers]}, approved_by: "user"}
 """
 import argparse
+import fcntl
 import json
+import os
 import sys
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -338,8 +340,9 @@ def health_bar(sheet: dict, start_hp: float, prices: dict | None = None,
            "#" * n_cash + "+" * n_gold + "-" * n_red + "." * n_dmg)
     mana = peak_mana = None
     n_mana = 0
-    if acct is not None and acct.get("buying_power") is not None:
-        mana = max(0.0, float(acct["buying_power"]))
+    m_val, m_ts, m_est = mana_of(acct)
+    if m_val is not None:
+        mana = m_val
         # mana capacity = spending power still free + what is already spent in positions,
         # so the bar empties as cash and margin get used (full = nothing invested)
         peak_mana = max(mana + mkt, 1e-9)
@@ -353,8 +356,22 @@ def health_bar(sheet: dict, start_hp: float, prices: dict | None = None,
             "loss_value": round(loss_val, 2), "loss_pnl": round(loss_pnl, 2),
             "unrealized": round(gain_pnl + loss_pnl, 2), "equity": round(equity, 2),
             "mana": mana, "peak_mana": round(peak_mana, 2) if peak_mana else None, "mana_segments": n_mana,
-            "mana_ts": (acct or {}).get("buying_power_ts"),
+            "mana_ts": m_ts, "mana_estimate": m_est,
             "borrowed": round(max(0.0, -cash), 2)}
+
+
+def mana_of(acct: dict | None) -> tuple:
+    """What the screens show as mana: (value, as-of ts, is_estimate). The live poller's estimate of the Robinhood
+    app's buying power when it is newer than the Fox's last exact connector reading, else that reading."""
+    if not acct:
+        return None, None, False
+    exact, ets = acct.get("buying_power"), acct.get("buying_power_ts") or ""
+    live, lts = acct.get("buying_power_live"), acct.get("buying_power_live_ts") or ""
+    if live is not None and lts > ets:
+        return max(0.0, float(live)), lts, True
+    if exact is not None:
+        return max(0.0, float(exact)), ets or None, False
+    return None, None, False
 
 
 def status_line(sheet: dict, start_hp: float = 1000, prices: dict | None = None, color: bool = True) -> str:
@@ -376,6 +393,14 @@ ACCOUNT = STATE / "account.json"
 PEAK = STATE / "peak.json"
 
 
+def write_atomic(path: Path, text: str):
+    """Replace a file in one step (temp file + rename): a reader never sees half a write, and two writers can't
+    leave one's tail after the other's end (on 2026-12-01 that broke account.json and five pages of the app)."""
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(text)
+    os.replace(tmp, path)
+
+
 def write_account(snapshot: dict) -> dict:
     """Validate and store a live account snapshot (from the Robinhood connector)."""
     pos = snapshot.get("positions", [])
@@ -389,20 +414,32 @@ def write_account(snapshot: dict) -> dict:
             "positions": pos, "total_value": round(total, 2)}
     # buying power (mana) comes only from the Robinhood connector; keep the last
     # connector value when a refresh (e.g. the watcher) doesn't supply one
-    prev = json.loads(ACCOUNT.read_text()) if ACCOUNT.exists() else {}
-    for k in ("buying_power", "buying_power_futures", "buying_power_ts", "other_accounts"):
-        if k in snapshot:
-            snap[k] = snapshot[k]
-        elif k in prev:
-            snap[k] = prev[k]
-    if "buying_power" in snapshot and "buying_power_ts" not in snapshot:
-        snap["buying_power_ts"] = snap["ts"]
     STATE.mkdir(exist_ok=True)
-    ACCOUNT.write_text(json.dumps(snap, indent=2))
-    prices_f = STATE / "prices.json"
-    prices = json.loads(prices_f.read_text()) if prices_f.exists() else {}
-    prices.update({p["symbol"]: float(p["price"]) for p in pos})
-    prices_f.write_text(json.dumps(prices, indent=2))
+    with open(STATE / "account.lock", "w") as lock:      # the watcher, the live poller and the Fox all write here
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            prev = json.loads(ACCOUNT.read_text()) if ACCOUNT.exists() else {}
+        except ValueError:                               # a damaged file: keep what can be read
+            try:
+                prev = json.JSONDecoder().raw_decode(ACCOUNT.read_text())[0]
+            except ValueError:
+                prev = {}
+        for k in ("buying_power", "buying_power_futures", "buying_power_ts", "other_accounts", "buying_power_live",
+                  "buying_power_live_ts", "pending_deposits"):
+            if k in snapshot:
+                snap[k] = snapshot[k]
+            elif k in prev:
+                snap[k] = prev[k]
+        if "buying_power" in snapshot and "buying_power_ts" not in snapshot:
+            snap["buying_power_ts"] = snap["ts"]
+        write_atomic(ACCOUNT, json.dumps(snap, indent=2))
+        prices_f = STATE / "prices.json"
+        try:
+            prices = json.loads(prices_f.read_text()) if prices_f.exists() else {}
+        except ValueError:
+            prices = {}
+        prices.update({p["symbol"]: float(p["price"]) for p in pos})
+        write_atomic(prices_f, json.dumps(prices, indent=2))
     return snap
 
 
@@ -412,14 +449,14 @@ def load_account(c: dict):
     acct = json.loads(ACCOUNT.read_text())
     peak = json.loads(PEAK.read_text())["peak"] if PEAK.exists() else 0
     if acct["total_value"] > peak:
-        PEAK.write_text(json.dumps({"peak": acct["total_value"], "ts": acct["ts"]}))
+        write_atomic(PEAK, json.dumps({"peak": acct["total_value"], "ts": acct["ts"]}))
         peak = acct["total_value"]
     pm_f = STATE / "peak_mana.json"
     pm = json.loads(pm_f.read_text())["peak"] if pm_f.exists() else 0.0
     bp = acct.get("buying_power")
     if bp is not None and float(bp) > pm:
         pm = float(bp)
-        pm_f.write_text(json.dumps({"peak": pm, "ts": acct.get("buying_power_ts", acct["ts"])}))
+        write_atomic(pm_f, json.dumps({"peak": pm, "ts": acct.get("buying_power_ts", acct["ts"])}))
     acct["peak_mana"] = pm or None
     return acct, peak
 

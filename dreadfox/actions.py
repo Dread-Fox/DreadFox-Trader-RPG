@@ -1,4 +1,4 @@
-"""Actions the user can take from any screen (the desktop app, the mobile web app): no Tk here.
+"""Actions the user can take from any screen (the desktop app, the browser app): no Tk here.
 
   running_session()      (session, since HH:MM) of the Fox's run in progress, else None
   start_manual_loop()    the ▶ Run trading loop button: a full Fox trading loop (session "manual") now

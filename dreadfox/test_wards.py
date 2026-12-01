@@ -85,3 +85,18 @@ def test_a_stale_brink_reading_is_refreshed_from_robinhood(tmp_path, monkeypatch
         return st
     monkeypatch.setattr(wards, "live_status", live)
     assert wards.blocking() is None and calls                       # the old 5.91% no longer blocks
+
+
+def test_hunters_patience_overrides_the_brink_ward():
+    c = {"brink_ward": {"block_pct": 10, "overrides_patience": False, "last_resort_step_pct": 10},
+         "iron_purse": {"min_lock_pct": 0.5}}
+    cu = {"equity": 4000.0, "cushion": 80.0}                           # needs 320 more cushion
+    pos = {"MU": {"qty": 8, "avg_cost": 650}, "NVDA": {"qty": 30, "avg_cost": 140}, "SPCX": {"qty": 10, "avg_cost": 100}}
+    px = {"MU": 700.0, "NVDA": 150.0, "SPCX": 104.0}
+    ratios = {"MU": 0.3, "NVDA": 0.3, "SPCX": 0.3}
+    rows = wards.sell_plan(c, cu, pos, px, ratios, {}, protected={"MU", "NVDA"})
+    assert [r["symbol"] for r in rows] == ["SPCX"]                     # protected winners are left alone
+    rows = wards.sell_plan(c, cu, pos, px, ratios, {}, protected={"MU", "NVDA", "SPCX"})
+    assert rows == [{"symbol": "MU", "qty": 1, "price": 700.0, "last_resort": True}]   # largest by value; 10%, min 1
+    c["brink_ward"]["overrides_patience"] = True                       # the old behaviour, if switched back
+    assert wards.sell_plan(c, cu, pos, px, ratios, {}, protected={"MU", "NVDA"})[0]["symbol"] == "MU"   # biggest gain

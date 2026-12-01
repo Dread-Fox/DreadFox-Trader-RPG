@@ -100,7 +100,28 @@ def _patience_level(rec: dict, sym: str, tr: dict, floor: float, ts: float, cach
     return max(tr["peak"] - k * a, floor or 0)
 
 
+import contextlib
+import fcntl
+
+
+@contextlib.contextmanager
+def _locked():
+    """One writer of the item watcher's state at a time (a takeover must not be undone by a pass in progress)."""
+    game.STATE.mkdir(exist_ok=True)
+    with open(STATE_F.with_suffix(".lock"), "w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lk, fcntl.LOCK_UN)
+
+
 def tick(broker, positions: dict, quotes: dict, log=print, now: datetime | None = None):
+    with _locked():
+        return _tick(broker, positions, quotes, log, now)
+
+
+def _tick(broker, positions: dict, quotes: dict, log=print, now: datetime | None = None):
     dep = gadgets.deployed()
     st = _load()
     if not dep and not any(v.get("trade") for v in st.values()):
@@ -225,6 +246,42 @@ def tick(broker, positions: dict, quotes: dict, log=print, now: datetime | None 
 
 
 # ---------------- what the Fox must know about his gadgets at work ----------------
+
+def release(g: str, sym: str, why: str = "", by: str = "fox") -> dict | None:
+    """Hand an item's open trade over to the Fox: the item watcher stops managing those shares (no exits by the
+    item's rules any more); the Fox manages them like his own holdings. Returns the released trade, or None."""
+    with _locked():
+        st = _load()
+        k = gadgets.key(g, sym)
+        tr = (st.get(k) or {}).get("trade")
+        if not tr:
+            return None
+        st[k].pop("trade", None)
+        st[k].pop("pending_exit", None)
+        _save(st)
+    game.append("gadget_released", gadget=g, symbol=sym.upper(), qty=tr["qty"], entry=tr["entry"], why=why, by=by)
+    return tr
+
+
+def takeover(g: str, sym: str, why: str = "", by: str = "fox") -> str:
+    """Recall the item from the ticker (if deployed) and release its open trade to the Fox."""
+    out = []
+    try:
+        gadgets.recall(g, sym, why or "taken over by the Fox", by)
+        out.append(f"{gadgets.title(g)} recalled from {sym.upper()}")
+    except ValueError:
+        out.append(f"{gadgets.title(g)} was not deployed on {sym.upper()}")
+    tr = release(g, sym, why, by)
+    out.append(f"its open trade ({tr['qty']:g} shares from {tr['entry']:.2f}) is now the Fox's to manage" if tr
+               else "it had no open trade")
+    msg = "; ".join(out)
+    try:
+        from dreadfox import chat
+        chat.append("system", f"🛡 {msg}.", note=True)
+    except Exception:
+        pass
+    return msg
+
 
 def open_trades() -> list:
     """Open gadget trades: [{gid, symbol, qty, entry, opened, bars, pending_exit, deployed}]."""

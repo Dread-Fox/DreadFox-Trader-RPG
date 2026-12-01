@@ -1,8 +1,8 @@
 """The app's live poller: the account straight from Robinhood every few seconds, so the Overview is current
 between the Fox's runs (positions, cash, live prices incl. extended/overnight, the Brink Ward).
 
-Buying power (mana) is left as the Fox's last Robinhood connector reading: robin_stocks reports a different
-buying-power figure than the Robinhood app, so mixing them would make mana jump.
+Mana on screen is a LIVE ESTIMATE of the Robinhood app's buying power (with margin): 4x the live "without margin"
+figure (buying_power_live). The Fox's own sizing keeps using the exact connector reading from his runs (buying_power).
 
   .venv/bin/python -m dreadfox.live          (one poll, prints the result)
 """
@@ -14,7 +14,13 @@ from dreadfox import game
 def poll() -> dict:
     import rh_individual.broker as broker
     a = broker.live_account()
-    game.write_account({"account": a["account"], "cash": a["cash"], "positions": a["positions"]})
+    from datetime import datetime, timezone
+    extra = {}
+    if a.get("buying_power_est") is not None:            # display only: the Fox's sizing keeps the connector figure
+        extra = {"buying_power_live": a["buying_power_est"],
+                 "buying_power_live_ts": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    game.write_account({"account": a["account"], "cash": a["cash"], "positions": a["positions"],
+                        "pending_deposits": a.get("pending_deposits", 0.0), **extra})
     try:
         from dreadfox import wards
         wards.live_status(a)

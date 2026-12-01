@@ -26,8 +26,7 @@ from dreadfox.widget import (AGENT_STATE, ANIM, BAR, BG, GOLD_T, MUTED, PANEL, P
                              _text_factor, load_frames)
 
 HERE = Path(__file__).resolve().parent
-PREFS = game.STATE / ("app_window_remote.json" if os.environ.get("DREADFOX_REMOTE") == "1"   # the web copy keeps
-                      else "app_window.json")                                            # its own zoom/text size
+PREFS = game.STATE / "app_window.json"
 KILL = HERE / "KILL"
 ICON = HERE / "assets" / "icon.png"
 PAGES = [("overview", "🦊", "Overview"), ("chat", "💬", "Chat"), ("scanner", "📡", "Scanner"),
@@ -48,27 +47,7 @@ def _prefs() -> dict:
         return {}
 
 
-REMOTE = os.environ.get("DREADFOX_REMOTE") == "1"   # running in the virtual screen for the tunnel (remote_mode.sh)
-
-
-def desktop_copy_running() -> bool:
-    """Is the desktop window's copy of the app open? (its lock name is taken)"""
-    import socket
-    t = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    try:
-        t.bind("\0dreadfox-app")
-        return False
-    except OSError:
-        return True
-    finally:
-        t.close()
-
-
 def _save_prefs(**kw):
-    if REMOTE:                                        # the remote view fills its screen; keep the desk's window size
-        kw.pop("geometry", None)
-        if not kw:
-            return
     game.STATE.mkdir(exist_ok=True)
     PREFS.write_text(json.dumps({**_prefs(), **kw}))
 
@@ -122,7 +101,7 @@ class ChatView:
         self.status.pack(side="right", padx=(0, px(6)))
         self.log = tk.Text(self.box, width=1, height=lines, wrap="word", bg=PANEL, fg=TEXT, relief="flat",
                            font=F(10), padx=px(6), pady=px(4), highlightthickness=0,
-                           cursor="none" if REMOTE else "arrow")
+                           cursor="arrow")
         self.log.pack(fill="both", expand=True, pady=(px(2), px(4)))
         for tag, col in (("user", "#9fd0f0"), ("fox", TEXT), ("system", MUTED), ("warden", WARDEN_C)):
             self.log.tag_configure(tag, foreground=col)
@@ -130,9 +109,8 @@ class ChatView:
             self.log.tag_configure(tag, foreground=col, font=F(10, "bold"))
         self.log.tag_configure("showall", foreground="#9fd0f0", underline=True)
         self.log.tag_bind("showall", "<Button-1>", lambda e: self._show_all())
-        if not REMOTE:
-            self.log.tag_bind("showall", "<Enter>", lambda e: self.log.config(cursor="hand2"))
-            self.log.tag_bind("showall", "<Leave>", lambda e: self.log.config(cursor="arrow"))
+        self.log.tag_bind("showall", "<Enter>", lambda e: self.log.config(cursor="hand2"))
+        self.log.tag_bind("showall", "<Leave>", lambda e: self.log.config(cursor="arrow"))
         self.log.config(state="disabled")
         self.pending = tk.Frame(self.box, bg=BG)
         self.pending.pack(fill="x")
@@ -261,10 +239,7 @@ class App:
         self.F = lambda size, *st: ("DejaVu Sans Mono", -max(6, round(size * S * T * tf / fscale)), *st)
         self.F.scale = S * T * tf
         p = _prefs()
-        if REMOTE:                                    # fill the virtual screen (no window manager there)
-            self.root.geometry(f"{self.root.winfo_screenwidth()}x{self.root.winfo_screenheight()}+0+0")
-        else:
-            self.root.geometry(p.get("geometry") or f"{round(1050 * S)}x{round(720 * S)}")
+        self.root.geometry(p.get("geometry") or f"{round(1050 * S)}x{round(720 * S)}")
         self.root.minsize(round(380 * S), round(340 * S))
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         for seq, z in (("<Control-plus>", 1.15), ("<Control-equal>", 1.15), ("<Control-minus>", 1 / 1.15),
@@ -274,7 +249,6 @@ class App:
                        ("<Control-backslash>", None)):
             self.root.bind(seq, lambda e, d=d: self.set_text_scale(1.0 if d is None else self.text_scale + d))
         self._style()
-        theme.touch(self.root, self.px)                # web copy (phone): drag to scroll, no cursor
 
         self.root.grid_columnconfigure(1, weight=1)
         self.root.grid_rowconfigure(0, weight=1)
@@ -379,11 +353,11 @@ class App:
     def _on_root_resize(self, e):
         if e.widget is not self.root:
             return
-        compact = REMOTE or e.width < self.px(760)          # the web copy (phone view): always one column
+        compact = e.width < self.px(760)
         if compact != self.compact:
             self.compact = compact
             for k, (b, icon, label) in self.nav.items():
-                b.btn.config(text=label if REMOTE else icon if compact else f"{icon}  {label}")   # no emoji font there
+                b.btn.config(text=icon if compact else f"{icon}  {label}")
             self._sync_pause()
             self._rh_show(self.rh)
             self._layout_overview()
@@ -794,9 +768,12 @@ class App:
                 asof = datetime.fromisoformat(hb["mana_ts"]).astimezone().strftime("%a %H:%M")
             except (TypeError, ValueError):
                 asof = "?"
-            self.mana_lbl.config(text=f"mana ${hb['mana']:,.0f} free of ${hb['peak_mana']:,.0f} · {asof}\n"
+            pend = float((s.get("account") or {}).get("pending_deposits") or 0)
+            self.mana_lbl.config(text=f"mana ${hb['mana']:,.0f} free of ${hb['peak_mana']:,.0f} · "
+                                      + (f"live estimate {asof}" if hb.get("mana_estimate") else f"as of {asof}") + "\n"
                                       + (f"borrowed on margin ${hb['borrowed']:,.0f}" if hb["borrowed"] > 0
-                                         else f"cash ${hb['cash']:,.0f}, no margin used"))
+                                         else f"cash ${hb['cash']:,.0f}, no margin used")
+                                      + (f" · deposit pending ${pend:,.0f}" if pend > 0 else ""))
         else:
             self.mana_lbl.config(text="mana: waiting for the Fox's next run")
         oth = (s.get("account") or {}).get("other_accounts") or []
@@ -939,7 +916,6 @@ class App:
         self.scan_btn = tk.Button(head, text="Rescan now", bg=PANEL, fg=TEXT, relief="flat", font=F(10),
                                   command=self._scanner_rescan)
         self.scan_btn.pack(side="right")
-        theme.flow(head)
         pw = tk.PanedWindow(pg, orient="vertical", bg=BG, sashwidth=px(5), bd=0)
         pw.pack(fill="both", expand=True, padx=px(10), pady=(0, px(10)))
 
@@ -956,8 +932,10 @@ class App:
             pw.add(fr, stretch="always")
             return tv
         self.tv_sec = table([("rank", "#"), ("sector", "Sector"), ("state", "State"), ("score", "Score"),
-                             ("rs20", "RS20"), ("rs60", "RS60"), ("up", "Uptrend"), ("sup", "Support"),
-                             ("weight", "Budget")], [30, 190, 120, 60, 60, 60, 70, 70, 70])
+                             ("d1", "Today"), ("w1", "1 week"), ("m1", "1 month"), ("m3", "3 months"),
+                             ("mtf", "Combined"), ("up", "Uptrend"), ("weight", "Budget"),
+                             ("pref", "Preferred"), ("act", "Actual")],
+                            [30, 190, 110, 55, 85, 85, 85, 85, 70, 65, 60, 70, 60])
         self.tv_set = table([("score", "Score"), ("sym", "Ticker"), ("sector", "Sector"), ("type", "Setup"),
                              ("reason", "Why")], [55, 80, 160, 110, 420])
         self.tv_qs = table([("sym", "⚡ Quick Strike"), ("sector", "Sector"), ("hit", "Hit rate"),
@@ -984,12 +962,18 @@ class App:
         self.scan_ts.config(text=f"updated {datetime.fromisoformat(b['ts']).astimezone():%a %H:%M} · vs {b['benchmark']}")
         for tv in (self.tv_sec, self.tv_set, self.tv_qs):
             tv.delete(*tv.get_children())
+        from dreadfox import balance as _bal
+        pref, act = _bal.load(), _bal.actual()
         for sec, r in b["sectors"].items():
             icon = c.get("elements", {}).get(sec, {}).get("icon", "·")
+            tf = r.get("tf") or {}
+            cell = lambda n: (f"{tf[n]['rs']:+.1f}% #{tf[n].get('rank', '-')}" if (tf.get(n) or {}).get("rs") is not None
+                              else "–")
+            pv = (pref.get("targets") or {}).get(sec)
             self.tv_sec.insert("", "end", tags=(r["state"],), values=(
-                r["rank"], f"{icon} {sec}", r["state"].replace("_", " "), f"{r['score']:+.1f}", f"{r['rs20']:+.1f}",
-                f"{r['rs60']:+.1f}", f"{r['uptrend_share']:.0%}", f"{r['reversal_share']:.0%}",
-                f"{w.get(sec, {}).get('weight', 0):.0%}"))
+                r["rank"], f"{icon} {sec}", r["state"].replace("_", " "), f"{r['score']:+.1f}", cell("1d"), cell("1w"),
+                cell("1m"), cell("3m"), f"#{r.get('mtf_rank', '-')}", f"{r['uptrend_share']:.0%}",
+                f"{w.get(sec, {}).get('weight', 0):.0%}", "–" if pv is None else f"{pv:g}%", f"{act.get(sec, 0):g}%"))
         for x in b["setups"][:60]:
             st_ = b["sectors"].get(x["sector"], {}).get("state", "neutral")
             self.tv_set.insert("", "end", tags=(st_,), values=(f"{x['score']:.0f}", f"{x['icon']} {x['symbol']}",
@@ -1040,7 +1024,6 @@ class App:
         self.bt_verdict.pack(side="left", padx=px(10))
         self.bt_ts = tk.Label(head, text="", bg=PANEL, fg=MUTED, font=F(9))
         self.bt_ts.pack(side="right", padx=px(8))
-        theme.flow(head)
         self.bt_cv = tk.Canvas(pg, bg=BG, highlightthickness=0)
         self.bt_cv.pack(fill="both", expand=True)
         tk.Label(pg, text="Each regiment is a price level; real levels hold ≥ the anti-spoofing share of the largest "
@@ -1258,8 +1241,6 @@ class App:
         for tag, col in (("deployed", "#7ed957"), ("live", "#b8e07a"), ("candidate", TEXT),
                          ("retired", MUTED), ("ready", "#9fd0f0"), ("champion", GOLD_T)):
             self.wd_tv.tag_configure(tag, foreground=col)
-        for fr_ in (head, bar, bbar):                    # web copy: toolbars wrap instead of losing buttons
-            theme.flow(fr_)
         self._wd_seen, self._wd_open = None, set()
         self.wd_notes.bind("<<TreeviewSelect>>", lambda e: self._warden_bp_detail())
         self.wd_tv.bind("<<TreeviewSelect>>", lambda e: self._warden_detail())
@@ -1403,8 +1384,9 @@ class App:
                                    "and the Oath apply).", parent=self.root):
             return
         try:
-            self.wd_msg.config(text=workshop.crown(sel[0], b["symbol"], "crowned by the user on the Warden page",
-                                                   by="user"), fg=GOLD_T)
+            self.wd_msg.config(text=workshop.crown_user(
+                sel[0], b["symbol"], "crowned by the user on the Warden page",
+                confirm=lambda q: messagebox.askyesno("Crown anyway?", q, parent=self.root)), fg=GOLD_T)
         except ValueError as e:
             self.wd_msg.config(text=str(e), fg="#e0904a")
         self._warden_load(force=True)
@@ -1511,7 +1493,8 @@ class App:
                                            "money; guards, wards and the Oath apply).", parent=self.root):
                     return
                 from dreadfox import workshop
-                msg = workshop.crown(g, sym, "crowned by the user in the app", by="user")
+                msg = workshop.crown_user(g, sym, "crowned by the user in the app",
+                                          confirm=lambda q: messagebox.askyesno("Crown anyway?", q, parent=self.root))
             elif what == "deploy":
                 if not messagebox.askyesno("Deploy", f"Deploy {gadgets.title(g)} on {sym}? The gadget watcher will "
                                            "trade it with real money by its rules (guards, wards and the Oath "
@@ -1552,8 +1535,8 @@ class App:
             from dreadfox import live
             while True:
                 try:
-                    if self.rh.get("status") != "needs_login" and not (REMOTE and desktop_copy_running()):
-                        live.poll()                    # the web copy polls only when the desk copy is closed
+                    if self.rh.get("status") != "needs_login":
+                        live.poll()
                 except Exception:
                     pass
                 time.sleep(live.interval_s())
@@ -1597,7 +1580,7 @@ class App:
                "connecting": "#d9a441"}.get(st["status"], MUTED)
         label = {"connected": "Robinhood", "needs_login": "Reconnect", "offline": "Offline",
                  "connecting": "Connecting…"}.get(st["status"], "Robinhood")
-        self.rh_btn.config(text=f"● {label}" if REMOTE else "●" if self.compact else f"●  {label}", fg=col)
+        self.rh_btn.config(text="●" if self.compact else f"●  {label}", fg=col)
 
     def reconnect(self):
         """Log the broker in again (saved session first, then your credentials file). If Robinhood asks
@@ -1678,7 +1661,7 @@ class App:
     def _sync_pause(self):
         paused = KILL.exists()
         icon, label = ("▶", "Resume") if paused else ("⏸", "Pause")
-        self.pause_btn.config(text=label if REMOTE else icon if self.compact else f"{icon}  {label}",
+        self.pause_btn.config(text=icon if self.compact else f"{icon}  {label}",
                               fg="#e0904a" if paused else TEXT)
 
     # ---------- loop ----------
@@ -1773,9 +1756,9 @@ def main(argv):
     import socket
     lock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
-        lock.bind("\0dreadfox-app" + ("-remote" if REMOTE else ""))   # one desktop copy + one web copy
+        lock.bind("\0dreadfox-app")
     except OSError:
-        print("Dread Fox Trader is already running" + (" (web copy)." if REMOTE else "."))
+        print("Dread Fox Trader is already running.")
         return 0
     page = next((a.split("=", 1)[1] for a in argv if a.startswith("--page=")), "overview")
     App(page).run()

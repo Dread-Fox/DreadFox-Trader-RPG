@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 from dreadfox import game, indicators as I, signals
 
 BOARD = game.STATE / "scanner.json"
+TIMEFRAMES = (("1d", 1), ("1w", 5), ("1m", 20), ("3m", 60))   # trading days (1d = today vs the prior close)
 
 
 def _ret(bars: list, n: int) -> float | None:
@@ -74,7 +75,12 @@ def ticker_scan(bars: list, bench: list, cfg: dict) -> dict | None:
                                                      f"{rsis[-1]:.0f}, higher low, back above the 10-day EMA"})
     score = 50 + max(-20, min(20, (rs.get("rs20") or 0) * 1.5)) + (10 if th["trend"] == "strong_up" else 0) \
         + (10 if (vol_ratio or 0) >= sc.get("volume_surge_mult", 2.0) else 0)
-    return {"last": round(last, 4), "trend": th["trend"], "arrow": I.ARROW[th["trend"]], "adx": th["adx"],
+    mtf = {}                                           # every timeframe: return and vs the benchmark
+    for name, n in TIMEFRAMES:
+        r_, b_ = _ret(bars, n), _ret(bench, n)
+        mtf[name] = {"ret": None if r_ is None else round(r_, 2),
+                     "rs": None if r_ is None or b_ is None else round(r_ - b_, 2)}
+    return {"last": round(last, 4), "trend": th["trend"], "arrow": I.ARROW[th["trend"]], "adx": th["adx"], "mtf": mtf,
             "rsi": th["rsi"], "atr_pct": th["atr_pct"], "ret20": _ret(bars, 20) and round(_ret(bars, 20), 2),
             "ret60": r60 and round(r60, 2), **rs, "vol_ratio": vol_ratio, "setups": setups,
             "score": round(score, 1), "sold_off": bool(sold_off)}
@@ -112,11 +118,28 @@ def sector_scan(rows: dict, cfg: dict) -> dict:
         rev_share = sum(1 for _, r in core if any(x["type"] == "reversal" for x in r["setups"])) / n
         sold_share = sum(1 for _, r in core if r["sold_off"]) / n
         score = mean("rs20") * 0.6 + mean("rs60") * 0.4 + up_share * 20
+        tf = {}
+        for name, _ in TIMEFRAMES:                       # the sector on every timeframe (leveraged members de-levered)
+            vals = [(r.get("mtf") or {}).get(name, {}) for _, r in core]
+            lev = [abs(r.get("lev") or 1) if delev else 1 for _, r in core]
+            rets = [v["ret"] / l for v, l in zip(vals, lev) if v.get("ret") is not None]
+            rss = [v["rs"] / l for v, l in zip(vals, lev) if v.get("rs") is not None]
+            tf[name] = {"ret": round(sum(rets) / len(rets), 2) if rets else None,
+                        "rs": round(sum(rss) / len(rss), 2) if rss else None}
         out[sec] = {"members": len(items), "scored_on": n, "delevered": delev, "rs20": round(mean("rs20"), 2),
                     "rs60": round(mean("rs60"), 2), "uptrend_share": round(up_share, 2),
                     "reversal_share": round(rev_share, 2), "sold_off_share": round(sold_share, 2),
-                    "score": round(score, 2)}
+                    "score": round(score, 2), "tf": tf}
     ranked = sorted(out, key=lambda s: -out[s]["score"])
+    for name, _ in TIMEFRAMES:                           # rank on each timeframe, then the combined rank
+        order = sorted((s for s in out if out[s]["tf"][name]["rs"] is not None), key=lambda s: -out[s]["tf"][name]["rs"])
+        for i, s in enumerate(order, 1):
+            out[s]["tf"][name]["rank"] = i
+    for s in out:
+        rks = [out[s]["tf"][n]["rank"] for n, _ in TIMEFRAMES if out[s]["tf"][n].get("rank")]
+        out[s]["mtf_avg_rank"] = round(sum(rks) / len(rks), 2) if rks else None
+    for i, s in enumerate(sorted(out, key=lambda s: out[s]["mtf_avg_rank"] or 99), 1):
+        out[s]["mtf_rank"] = i
     rv = sc.get("reversal", {})
     for i, sec in enumerate(ranked, 1):
         r = out[sec]
@@ -229,6 +252,10 @@ def render(b: dict, n: int = 15) -> str:
         lines.append(f" {r['rank']:2}. {icon} {sec:22} {r['state']:16} score {r['score']:+7.2f}  RS20 {r['rs20']:+6.2f}"
                      f"  RS60 {r['rs60']:+7.2f}  uptrend {r['uptrend_share']:.0%}  support {r['reversal_share']:.0%}"
                      + ("  (de-levered)" if r["delevered"] else ""))
+        if r.get("tf"):
+            lines.append("      vs " + b["benchmark"] + ": " + "  ".join(
+                f"{n} {r['tf'][n]['rs']:+.1f}% (#{r['tf'][n].get('rank', '-')})" if r["tf"][n]["rs"] is not None
+                else f"{n} -" for n, _ in TIMEFRAMES) + f"  · combined #{r.get('mtf_rank')}")
     lines += ["", f"TOP SETUPS ({len(b['setups'])} found)"]
     for x in b["setups"][:n]:
         lines.append(f"  {x['score']:5.1f}  {x['icon']} {x['symbol']:5} {x['type']:15} {x['reason']}")

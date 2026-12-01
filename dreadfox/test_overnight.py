@@ -85,9 +85,9 @@ def test_live_walk_reprices_toward_the_ask_until_filled(rh):
 
 
 def test_sell_walk_never_goes_below_cost(rh):
-    rh["state"].update(live=True, cost=99.3)
+    rh["state"].update(live=True, cost=98.8)                         # floor = 98.8 x 1.005 = 99.294
     out = b.overnight_sell("ABC", 5, reason="take profit")
-    assert [s["px"] for s in rh["sent"]] == [99.4, 99.3, 99.3]     # mid 99.4 -> 99.2 -> bid 99.0, floored at cost
+    assert [s["px"] for s in rh["sent"]] == [99.4, 99.29, 99.29]   # mid -> toward the bid, never under cost + lock
     assert out["state"] == "queued"                                # the last step stays working
 
 
@@ -355,3 +355,135 @@ def test_a_stop_on_shares_not_held_points_to_vtrail_buy(rh, monkeypatch):
     rh["state"]["held"] = {}
     with pytest.raises(b.GuardError, match="vtrail-buy"):
         b.place_stop("ABC", 10, 7.5, "dip buy")
+
+
+def test_tonights_nxe_sale_would_now_wait(vt, rh, monkeypatch):
+    """NXE: cost 7.44, after-hours bid 7.36 / ask 7.60. The walk ended at 7.44 (= cost, zero gain)."""
+    vtrail, px = vt
+    rh["state"].update(live=True, cost=7.44, held={"ABC": 10})
+    quote = {"bid": 7.36, "ask": 7.60, "mid": 7.48, "spread_pct": 3.2}
+    monkeypatch.setattr(b, "quote", lambda s, max_age_s=300: quote)
+    with pytest.raises(b.GuardError, match="too wide outside regular hours"):
+        vtrail._fire({"id": "VT-x", "symbol": "ABC", "side": "sell", "qty": 10, "trail_pct": 1.0}, "extended", quote)
+    quote.update(bid=7.47, ask=7.49, mid=7.48, spread_pct=0.27)        # a tight market
+    rh["state"]["fills_at_step"] = 2
+    vtrail._fire({"id": "VT-x", "symbol": "ABC", "side": "sell", "qty": 10, "trail_pct": 1.0}, "extended", quote)
+    assert min(s["px"] for s in rh["sent"]) >= 7.48                  # never at cost: cost + 0.5% = 7.4772 -> 7.48
+
+
+def _reject_orders(monkeypatch, rh):
+    def order(sym, qty, side, **kw):                               # what Robinhood answered for BITO overnight
+        rh["sent"].append({"side": side, "sym": sym, "qty": qty, "px": kw["limitPrice"]})
+        return {"non_field_errors": ["Invalid all day trading order (reason: instrument is untradable for 24 hour "
+                                     "trading)."]}
+    monkeypatch.setattr(b.rh, "order", order)
+
+
+def test_a_rejected_order_is_retried_a_few_times_then_the_trail_stops(vt, rh, monkeypatch):
+    vtrail, px = vt
+    _reject_orders(monkeypatch, rh)
+    clock = {"t": 1_000_000.0}
+    monkeypatch.setattr(vtrail.time, "time", lambda: clock["t"])
+    v = vtrail.create("sell", "ABC", 5, 5.0, "lock gains")
+    px["v"] = 94.0                                                    # past the trigger
+    ev = vtrail.step("extended")
+    t = vtrail.load()[0]
+    assert ev[0][0] == "rejected" and t["status"] == "active" and t["attempts"] == 1   # no fake "order working"
+    assert "untradable" in t["waiting"] and len(rh["sent"]) == 1
+    vtrail.step("extended")                                           # within the back-off: no new order
+    assert len(rh["sent"]) == 1
+    for _ in range(vtrail.MAX_ATTEMPTS):
+        clock["t"] += vtrail.RETRY_AFTER_S + 1
+        vtrail.step("extended")
+    t = vtrail.load()[0]
+    assert len(rh["sent"]) == vtrail.MAX_ATTEMPTS and t["status"] == "failed"
+    assert any("stopped after" in n[1] for n in rh["journal"] if n[0] == "NOTE")
+
+
+def test_a_ticker_that_cant_trade_overnight_waits_for_pre_market(vt, rh, monkeypatch):
+    vtrail, px = vt
+    monkeypatch.setattr(b.rh, "get_instruments_by_symbols", lambda s: [{"all_day_tradability": "untradable"}])
+    v = vtrail.create("sell", "ABC", 5, 5.0, "lock gains")
+    px["v"] = 94.0
+    ev = vtrail.step("overnight")
+    t = vtrail.load()[0]
+    assert ev[0][0] == "blocked" and "pre-market" in t["waiting"] and not rh["sent"] and not t.get("attempts")
+
+
+def test_a_trail_stuck_as_fired_without_an_order_trails_again(vt, rh):
+    vtrail, px = vt
+    v = vtrail.create("sell", "ABC", 5, 5.0, "lock gains")
+    items = vtrail.load()
+    items[0].update(status="triggered", fired_price=94.0, result={"symbol": "ABC", "steps": [
+        {"price": 94.0, "order_id": None}], "result": {"non_field_errors": ["untradable for 24 hour trading"]}})
+    vtrail.save(items)
+    ev = vtrail.step("extended")
+    t = vtrail.load()[0]
+    assert ev[0][0] == "rejected" and t["status"] == "active" and t["attempts"] == 1
+
+
+def test_trailing_stops_go_to_robinhood_as_an_exact_dollar_trail(rh, monkeypatch):
+    # 2026-12-01: percent pegs must be whole numbers ("Trailing peg must be an integer"); dollars keep the width
+    assert b.trail_amount(720.34, 1.34) == 9.65 and b.trail_amount(107.2, 0.61) == 0.65 and b.trail_amount(1, 0.1) == 0.01
+    from robin_stocks.robinhood import orders as rh_orders
+    sent = []
+    monkeypatch.setattr(rh_orders, "order_trailing_stop",
+                        lambda sym, q, side, amt, trailType=None, **k: sent.append((amt, trailType)) or {"id": "T9"})
+    monkeypatch.setattr(b, "price", lambda s: 100.0)
+    monkeypatch.setattr(b, "regular_hours_now", lambda: True)
+    monkeypatch.setenv("DREADFOX_SESSION", "open")
+    rh["state"]["live"] = True
+    assert b.place_trailing_stop("ABC", 2, 2.78)["id"] == "T9" and sent == [(2.78, "amount")]
+
+
+def test_a_refused_trailing_stop_raises_and_puts_the_old_stop_back(rh, monkeypatch):
+    from robin_stocks.robinhood import orders as rh_orders
+    monkeypatch.setattr(rh_orders, "order_trailing_stop",
+                        lambda *a, **k: {"trailing_peg": ["Trailing peg must be an integer."]})
+    monkeypatch.setattr(b, "price", lambda s: 100.0)
+    monkeypatch.setattr(b, "regular_hours_now", lambda: True)
+    monkeypatch.setattr(b, "open_trailing_orders", lambda s: [])
+    monkeypatch.setattr(b, "open_stop_orders", lambda s: [{"id": "S1", "quantity": "10", "stop_price": "92.0"}])
+    monkeypatch.setattr(b, "_cancel_stops", lambda s: ["S1"])
+    restored = []
+    monkeypatch.setattr(b, "place_stop", lambda s, q, sp, r="": restored.append((s, q, sp)))
+    monkeypatch.setenv("DREADFOX_SESSION", "open")
+    rh["state"]["live"] = True
+    with pytest.raises(b.GuardError, match="refused"):
+        b.scale_out("ABC", 3, 2.5, "trim")
+    assert restored == [("ABC", 10, 92.0)]                             # the shares never stay unprotected
+
+
+def test_a_refused_hand_over_keeps_the_trail_virtual_for_the_day(vt, rh, monkeypatch):
+    vtrail, px = vt
+    calls = []
+
+    def refuse(s, q, p, r=""):
+        calls.append(p)
+        raise b.GuardError("Robinhood refused the 1% trailing stop")
+    monkeypatch.setattr(b, "place_trailing_stop", refuse)
+    monkeypatch.setattr(vtrail, "_refresh_bars", lambda v, every_s=300: None)   # no network in tests
+    v = vtrail.create("sell", "ABC", 5, 5.0)
+    ev = vtrail.step("regular")
+    w = vtrail.load()[0]
+    assert ev[0][0] == "kept_virtual" and w["status"] == "active" and w["stay_virtual"]
+    vtrail.step("regular")
+    assert len(calls) == 1                                            # no new hand-over every 10 s
+    vtrail.step("extended")
+    assert "stay_virtual" not in vtrail.load()[0]                     # the next open tries the hand-over again
+    vtrail.step("regular")
+    assert len(calls) == 2
+    px["v"] = 94.0                                                    # and it still fires, here, in regular hours
+    vtrail.step("regular")
+    assert vtrail.load()[0]["status"] == "triggered" and rh["sent"][-1]["market_hours"] == "regular_hours"
+
+
+def test_a_trail_marked_handed_over_without_an_order_trails_here_again(vt, rh, monkeypatch):
+    vtrail, px = vt
+    monkeypatch.setattr(vtrail, "_refresh_bars", lambda v, every_s=300: None)
+    v = vtrail.create("sell", "ABC", 1, 5.0)
+    items = vtrail.load()
+    items[0].update(status="handed_over", rh_order=None, handed_pct=0.1)     # the stuck WPM trail
+    vtrail.save(items)
+    ev = vtrail.step("regular")
+    assert ev[0][0] == "kept_virtual" and vtrail.load()[0]["status"] == "active"

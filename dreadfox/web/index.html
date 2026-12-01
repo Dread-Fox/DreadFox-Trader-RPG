@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0d0a12">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Dread Fox</title>
+<link rel="icon" type="image/png" href="/favicon.png">
+<link rel="apple-touch-icon" href="/favicon.png">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<nav id="nav"></nav>
+<div id="wrap">
+  <header><h1 id="h-title">🦊 Dread Fox</h1><div class="sub" id="h-sub">loading…</div></header>
+  <main id="main"></main>
+</div>
+<div class="savebar" id="savebar"><span id="savecount"></span><button onclick="discard()">Discard</button>
+  <button class="primary" onclick="saveSettings()">Save</button></div>
+<div class="modal" id="modal"><div class="dialog"><button class="close" onclick="closeModal()" aria-label="Close">✕</button>
+  <div id="modal-inner"></div></div></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

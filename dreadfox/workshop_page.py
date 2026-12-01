@@ -143,9 +143,7 @@ class WorkshopPage:
         self.hunt_btn = tk.Button(head, text="Hunt now…", bg=PANEL, fg=TEXT, font=F(10),
                                   command=lambda: controls.hunt_dialog(self.app, self.status))
         self.hunt_btn.pack(side="right")
-        from dreadfox import theme as _th
-        _th.flow(head)
-        pw = tk.PanedWindow(pg, orient="vertical" if _th.REMOTE else "horizontal", bg=BG, sashwidth=px(5), bd=0)
+        pw = tk.PanedWindow(pg, orient="horizontal", bg=BG, sashwidth=px(5), bd=0)
         pw.pack(fill="both", expand=True, padx=px(10), pady=(0, px(10)))
         left = tk.Frame(pw, bg=BG)
         right = tk.Frame(pw, bg=BG)
@@ -231,8 +229,6 @@ class WorkshopPage:
         self.btn_hand.pack(side="left", padx=px(6))
         self.tool_msg = tk.Label(bar, text="", bg=PANEL, fg=MUTED, font=F(9), anchor="w")
         self.tool_msg.pack(side="left", padx=px(6))
-        from dreadfox.theme import flow
-        flow(bar)
         self._tfs()
 
     def _build_detail(self, parent):

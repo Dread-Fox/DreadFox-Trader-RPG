@@ -171,12 +171,27 @@ def duel(challenger: dict, sym: str, data: dict | None = None, st: dict | None =
             "margin": round(ch["full"]["score"] - b_full, 2)}
 
 
-def crown(sym: str, g: str, result: dict | None = None):
+def crown(sym: str, g: str, result: dict | None = None, pin_why: str | None = None):
     c = champions()
     c[sym.upper()] = {"gid": g, "title": title(g), "since": _now(),
                       "score": ((result or {}).get("challenger") or {}).get("full", {}).get("score")}
+    if pin_why is not None:                           # the user's choice: automatic crowning leaves it alone
+        c[sym.upper()]["pinned"] = {"by": "user", "at": _now(), "why": pin_why}
     _save_champs(c)
-    game.append("champion", symbol=sym.upper(), gadget=g)
+    game.append("champion", symbol=sym.upper(), gadget=g, pinned=pin_why is not None)
+
+
+def pinned(sym: str) -> dict | None:
+    """The user crowned this ticker's champion themselves: the forge's automatic crowning and re-checks skip it,
+    and the Fox may not recall, retire or replace it (he tells the user instead)."""
+    return champions().get(sym.upper(), {}).get("pinned")
+
+
+def _guard_pin(g: str, sym: str, by: str, what: str):
+    p = pinned(sym)
+    if p and by != "user" and champion(sym)["gid"] == g:
+        raise ValueError(f"{title(g)} on {sym.upper()} was crowned by the user (pinned {str(p.get('at', ''))[:10]}): "
+                         f"only the user may {what} it. Tell the user why you think it should change.")
 
 
 # ---------------- library ----------------
@@ -211,6 +226,7 @@ def add_candidate(g: str, sym: str, duel_result: dict, study: str) -> dict:
 
 
 def retire(g: str, sym: str, why: str = "", by: str = "fox") -> dict:
+    _guard_pin(g, sym, by, "retire")
     d = load()
     a = d["assign"].get(key(g, sym))
     if not a:
@@ -239,6 +255,7 @@ def deploy(g: str, sym: str, why: str = "", by: str = "fox") -> dict:
 
 
 def recall(g: str, sym: str, why: str = "", by: str = "fox") -> dict:
+    _guard_pin(g, sym, by, "recall")
     d = load()
     a = d["assign"].get(key(g, sym))
     if not a or a["stage"] != "deployed":
@@ -251,18 +268,24 @@ def recall(g: str, sym: str, why: str = "", by: str = "fox") -> dict:
 
 # ---------------- crowning: a challenger takes over a ticker (no paper trial) ----------------
 
-def crown_challenger(g: str, sym: str, why: str = "", by: str = "fox") -> dict:
+def crown_challenger(g: str, sym: str, why: str = "", by: str = "fox", force: bool = False) -> dict:
     """The Fox confirms a challenger: if its backtest evidence clears the bar against the ticker's champion NOW,
-    it becomes the champion and is deployed (the previous champion item on that ticker is recalled)."""
+    it becomes the champion and is deployed (the previous champion item on that ticker is recalled).
+    force=True (the user only): crown it even if it does not clear the bar, and PIN it (see pinned())."""
     sym = sym.upper()
+    if force and by != "user":
+        raise ValueError("only the user can crown an item that does not clear the evidence bar")
     d = load()
     rec = d["recipes"].get(g)
     if not rec:
         raise ValueError(f"unknown enchanted item {g}")
-    res = duel(rec["recipe"], sym)
-    if not res["beats"]:
-        raise ValueError(f"{title(g, d)} does not qualify on {sym}: {shortfall(res) or 'no result'}")
     old = champion(sym)
+    if pinned(sym) and by != "user" and old["gid"] != g:
+        raise ValueError(f"{sym}'s champion {old.get('title')} was crowned by the user (pinned): only the user may "
+                         "replace it. Tell the user why you think it should change.")
+    res = duel(rec["recipe"], sym)
+    if not res["beats"] and not force:
+        raise ValueError(f"{title(g, d)} does not qualify on {sym}: {shortfall(res) or 'no result'}")
     if old["gid"] not in ("classic", g):
         oa = d["assign"].get(key(old["gid"], sym))
         if oa and oa["stage"] in ("deployed", "live"):     # kept as a former champion, re-tested every forge
@@ -273,14 +296,16 @@ def crown_challenger(g: str, sym: str, why: str = "", by: str = "fox") -> dict:
     a.update(stage="live", since=_now(), crowned={"at": _now(), "by": by, "why": why},
              backtest={"full": _slim(res["challenger"]["full"]), "oos": _slim(res["challenger"]["out_of_sample"]),
                        "baseline_score": res["champion"]["full"]["score"] if res["champion"] else None,
-                       "beats": True, "ts": _now()})
+                       "beats": bool(res["beats"]), "ts": _now()})
+    if force:
+        a["crowned"]["by_user_over_bar"] = shortfall(res) or ""
     a.pop("paper", None)
     a.pop("former_champion", None)                      # a former champion can win the crown back
     d["assign"][key(g, sym)] = a
     d["recipes"][g]["graduated"] = _now()
     save(d)
     game.append("gadget_graduated", gadget=g, symbols=[sym], by=by, why=why, blueprint=rec.get("blueprint"))
-    crown(sym, g, res)
+    crown(sym, g, res, pin_why=(why or "crowned by the user") if by == "user" else None)
     return {**deploy(g, sym, why or "crowned champion", by), "replaced": old["gid"]}
 
 
@@ -316,7 +341,7 @@ def recheck_champions(log=lambda m: None) -> list:
     dethroned (it cannot stop out under the Oath)."""
     out, st = [], backtest.settings()
     for sym, ch in list(champions().items()):
-        if ch.get("gid") in (None, "classic"):
+        if ch.get("gid") in (None, "classic") or ch.get("pinned"):   # the user's pick stays until the user changes it
             continue
         rec = load()["recipes"].get(ch["gid"], {}).get("recipe")
         if not rec:

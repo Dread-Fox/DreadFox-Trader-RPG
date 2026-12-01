@@ -144,6 +144,16 @@ def claude_failed(role: str, text: str, job: str | None = None) -> bool:
     return True
 
 
+BACKUP_NOTE = "Claude unavailable: local backup"
+
+
+def forge_waits_for_claude() -> bool:
+    """The forge set to Claude while Claude is unavailable: it waits for Claude instead of running on the local
+    backup (on 2026-11-30 the backup ran 40 minutes, timed out and left no report). The warden's hourly run
+    starts it once Claude answers again."""
+    return choice("run", job="forge")[1] == BACKUP_NOTE
+
+
 def choice(role: str, b: dict | None = None, job: str | None = None) -> tuple[dict, str]:
     """The effective settings for a role, and a note when they were overridden for safety. job: which backup to
     use while Claude is unavailable (default: the role's own; the forge runs on the run role with job "forge")."""
@@ -153,7 +163,7 @@ def choice(role: str, b: dict | None = None, job: str | None = None) -> tuple[di
     bk = backup_for(job or role, b)
     if c["provider"] == "claude" and bk and claude_down():            # Claude unavailable: the local backup
         return ({**c, "provider": bk["provider"], "model": bk["model"], "effort": "default", "fallback_model": ""},
-                "Claude unavailable: local backup")
+                BACKUP_NOTE)
     if c["provider"] not in PROVIDERS:
         note, c = f"unknown provider {c['provider']!r}; using Claude", {**c, "provider": "claude", "model": "default"}
     if role == "run" and c["provider"] != "claude" and not b["local"].get("allow_trading_runs"):
@@ -294,6 +304,10 @@ def child_env(extra: dict | None = None) -> dict:
     (its session id / messaging socket would attach the child to that conversation), and isolated from
     Claude Code's project memory and CLAUDE.md files."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE_CODE_") and k not in _SESSION_VARS}
+    local_bin = os.path.expanduser("~/.local/bin")       # where claude lives; missing from boot-time services' PATH
+    path = env.get("PATH", "/usr/local/bin:/usr/bin:/bin")
+    if local_bin not in path.split(":"):
+        env["PATH"] = f"{local_bin}:{path}"
     return {**env, **ISOLATION_ENV, **(extra or {})}
 
 
@@ -369,6 +383,8 @@ def main(argv):
         ok = claude_failed(argv[1], text, job)
         print("claude unavailable: retrying on the local backup" if ok else "not a Claude outage (or no backup)")
         return 0 if ok else 1
+    elif argv and argv[0] == "forge-waits":            # exit 0: the forge should wait for Claude now
+        return 0 if forge_waits_for_claude() else 1
     elif argv and argv[0] == "status":
         st = claude_status()
         print(json.dumps(st) if st else '{"down": false}')

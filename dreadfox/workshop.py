@@ -471,7 +471,8 @@ def lab_test(sym: str, recipe: dict, by: str = "fox") -> dict:
     return _lab_save(sym, {"recipe": r, "tf": r.get("tf", "1d"), "families": ["custom"]}, by)
 
 
-def crown(src: str, sym: str, why: str = "", by: str = "fox", title: str | None = None, lore: str | None = None) -> str:
+def crown(src: str, sym: str, why: str = "", by: str = "fox", title: str | None = None, lore: str | None = None,
+          force: bool = False) -> str:
     """The Fox makes a blueprint (B-...), a lab run (L-..., needs a name) or a waiting item (G-...) the ticker's
     champion: allowed only if its backtest evidence clears the bar now. Then it is deployed."""
     sym = sym.upper()
@@ -498,13 +499,29 @@ def crown(src: str, sym: str, why: str = "", by: str = "fox", title: str | None 
         d = gadgets.load()
         d["recipes"][g]["blueprint"] = src if src.startswith("B-") else None
         gadgets.save(d)
-    res = gadgets.crown_challenger(g, sym, why, by)
+    res = gadgets.crown_challenger(g, sym, why, by, force=force)
     if src.startswith("B-"):
         _mark_blueprint(src, status="crowned", gadget=g)
     t = gadgets.title(g)
-    log_event("crown", sym, f"{t} ({g}) crowned on {sym}: {why}", by=by, gid=g, beats=True)
+    log_event("crown", sym, f"{t} ({g}) crowned on {sym}: {why}" + (" (pinned by the user)" if by == "user" else ""),
+              by=by, gid=g, beats=bool(not force or (res.get("backtest") or {}).get("beats")))
     return (f"{t} ({g}) is now {sym}'s champion and deployed: the item watcher trades it from the next session"
             + (f" (replaced {res['replaced']})" if res.get("replaced") not in (None, "classic") else ""))
+
+
+def crown_user(src: str, sym: str, why: str, confirm=lambda question: False, title: str | None = None) -> str:
+    """The user's Crown button: crown normally; if the item does not clear the evidence bar, ask
+    confirm(question) whether to crown it anyway and PIN it (the forge's automatic crowning then leaves it alone)."""
+    try:
+        return crown(src, sym, why, by="user", title=title)
+    except ValueError as e:
+        if "does not qualify" not in str(e):
+            raise
+        if not confirm(f"{e}\n\nCrown it anyway? It becomes {sym.upper()}'s champion, trades with real money, and is "
+                       "PINNED: the evening forge will not replace it automatically and the Fox may not recall it. "
+                       "You can crown another item there at any time."):
+            raise
+        return crown(src, sym, why, by="user", title=title, force=True)
 
 
 def crown_qualifying(by: str = "fox", log=lambda m: None) -> list:
@@ -527,6 +544,9 @@ def crown_qualifying(by: str = "fox", log=lambda m: None) -> list:
             pool.setdefault(a["symbol"], []).append(("G", a["gid"], r, gadgets.title(a["gid"], d)))
     out, st, cache = [], backtest.settings(), {}
     for sym in sorted(pool):
+        if gadgets.pinned(sym):
+            log(f"{sym}: champion pinned by the user, automatic crowning skipped")
+            continue
         try:
             data = backtest.data_for(sym)
         except Exception as e:

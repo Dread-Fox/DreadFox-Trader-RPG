@@ -235,6 +235,7 @@ Reply with plain prose only.""")[:700]
 
 
 FORGE_STATUS = game.STATE / "forge_status.json"
+FORGE_TRIES = 3                                        # forge starts per trading day after failures / waits
 
 
 def forge_running() -> bool:
@@ -278,18 +279,31 @@ def start_forge(day: str, log) -> bool:
     marker = workshop.DIR / day / "_forge_started"
     n_now = sum(1 for b in workshop.blueprints() if b["day"] == day)
     try:
-        n_then = int(json.loads(marker.read_text()).get("blueprints", 0))
+        prev = json.loads(marker.read_text())
+        n_then, tries = int(prev.get("blueprints", 0)), int(prev.get("tries", 1))
     except (OSError, ValueError, AttributeError):
-        n_then = 0 if not marker.exists() else n_now       # an old-style marker: count as up to date
-    if marker.exists() and n_now <= n_then:
+        n_then, tries = (0 if not marker.exists() else n_now), 1   # an old-style marker: count as up to date
+    try:
+        last = json.loads(FORGE_STATUS.read_text()).get("state")
+    except (OSError, ValueError, AttributeError):
+        last = None
+    # the last forge failed (e.g. timed out) or waited for Claude: start it again, a few times per day at most
+    retry = marker.exists() and n_now <= n_then and last in ("failed", "waiting") and tries < FORGE_TRIES
+    if marker.exists() and n_now <= n_then and not retry:
+        return False
+    if brain.forge_waits_for_claude():                  # Claude unavailable: the forge waits for it (next hour)
+        log("forge: waiting for Claude (unavailable)")
         return False
     new = n_now - n_then if marker.exists() else n_now
     why = (f"the owl's line-up for {day} is complete" if not marker.exists()
+           else f"the last forge {'waited for Claude' if last == 'waiting' else 'failed'}; trying again "
+                f"({tries + 1}/{FORGE_TRIES})" if retry
            else f"the owl added {new} new strateg{'y' if new == 1 else 'ies'} for {day}")
     if not launch_forge(why, log):
         return False
     marker.parent.mkdir(parents=True, exist_ok=True)
-    marker.write_text(json.dumps({"ts": datetime.now().isoformat(), "blueprints": n_now}))
+    marker.write_text(json.dumps({"ts": datetime.now().isoformat(), "blueprints": n_now,
+                                  "tries": tries + 1 if retry else 1}))
     from dreadfox import chat
     chat.append("system", f"🦊 {why[0].upper() + why[1:]}: the Fox's forge is crowning the most effective strategy "
                           "per ticker (see the Champions page).", note=True)
@@ -330,11 +344,22 @@ def hunt(force: bool = False, tickers: list | None = None, use_model: bool = Tru
                     f.replace(old / f.name)
             workshop.log_event("start", "", f"manual re-hunt of {len(syms)} ticker(s) for {day}", by="hunt")
         todo = [s for s in syms if s not in workshop.delivered(day)]
-        if not todo:
-            _status("idle", f"quota met for {day}", day=day)
+        deferred_f = workshop.DIR / day / "_deferred"           # no .json: delivered() reads *.json as hunts
+        try:
+            deferred = set(json.loads(deferred_f.read_text()))
+        except (OSError, ValueError, TypeError):
+            deferred = set()
+        if not redo:                                    # no usable history tonight: out of the quota until the next day
+            todo = [s for s in todo if s not in deferred]
+
+        def quota_met():
+            _status("idle", f"quota met for {day}" + (f" ({len(deferred)} deferred: no usable history yet)"
+                                                      if deferred else ""), day=day)
             if use_model and forge:
                 start_forge(day, log)
-            return {"skipped": f"quota met for {day}"}
+            return {"skipped": f"quota met for {day}", "deferred": sorted(deferred)}
+        if not todo:
+            return quota_met()
         deadline = (clock["next_open"] - timedelta(minutes=sc["stop_before_open_min"])) if clock["next_open"] else None
         _status("hunting", "saving today's bars", day=day, todo=len(todo), total=len(syms))
         log(f"hunt for {day}: {len(todo)}/{len(syms)} tickers to do")
@@ -346,6 +371,23 @@ def hunt(force: bool = False, tickers: list | None = None, use_model: bool = Tru
             age = timedelta(days=9)
         if age > timedelta(hours=6) or force:
             log(f"archive: {bars.collect(syms)}")
+        else:                                           # a ticker added since the last collect has no bars yet
+            missing = [s for s in todo if not bars.load(s, "1d")]
+            if missing:
+                log(f"archive (new tickers): {bars.collect(missing)}")
+        # A ticker without enough history on any timeframe (e.g. a new listing the scanner just added) can't be
+        # evolved: the owl and the automatic evolution both give up. Defer it for tonight instead of spending an
+        # owl session on it every hour; the next trading day's hunt checks it again.
+        no_hist = [s for s in todo if not workshop.usable_tfs(backtest.data_for(s))]
+        if no_hist:
+            deferred |= set(no_hist)
+            deferred_f.parent.mkdir(parents=True, exist_ok=True)
+            deferred_f.write_text(json.dumps(sorted(deferred)))
+            todo = [s for s in todo if s not in deferred]
+            log(f"deferred (no usable history yet): {', '.join(no_hist)}")
+            workshop.log_event("deferred", "", f"no usable history yet: {', '.join(no_hist)}", by="hunt")
+            if not todo:
+                return quota_met()
         marker = workshop.DIR / day / "_nightly_done"
         if not marker.exists():
             try:
