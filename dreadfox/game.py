@@ -443,14 +443,48 @@ def write_account(snapshot: dict) -> dict:
     return snap
 
 
+PEAK_CONFIRM_S = 120                                   # a new high must hold this long before it becomes the peak
+
+
+def update_peak(total: float, ts: str) -> float:
+    """The peak HP (for damage / drawdown). A new high counts only once a LATER reading at least PEAK_CONFIRM_S
+    after it is also above the old peak; the lower of the two becomes the peak. One glitched reading (a failed
+    Robinhood response, a bad overnight print) can then never set a false peak."""
+    try:
+        rec = json.loads(PEAK.read_text())
+    except (OSError, ValueError):
+        rec = {}
+    peak = float(rec.get("peak") or 0)
+    if total <= peak:
+        if rec.get("pending"):
+            rec.pop("pending")
+            write_atomic(PEAK, json.dumps(rec))
+        return peak
+    if not peak:                                       # the first reading ever
+        write_atomic(PEAK, json.dumps({"peak": total, "ts": ts}))
+        return total
+    pend = rec.get("pending")
+    try:
+        age = (datetime.fromisoformat(ts) - datetime.fromisoformat(pend["ts"])).total_seconds() if pend else -1
+    except (ValueError, KeyError, TypeError):
+        age = -1
+    if pend and age >= PEAK_CONFIRM_S:
+        new = round(min(float(pend["value"]), total), 2)
+        write_atomic(PEAK, json.dumps({"peak": new, "ts": ts, "confirmed_from": pend["ts"]}))
+        return new
+    if not pend or age < 0:
+        rec["pending"] = {"value": total, "ts": ts}
+    else:
+        rec["pending"]["value"] = min(float(pend["value"]), total)
+    write_atomic(PEAK, json.dumps(rec))
+    return peak
+
+
 def load_account(c: dict):
     if c.get("mode") != "live" or not ACCOUNT.exists():
         return None, None
     acct = json.loads(ACCOUNT.read_text())
-    peak = json.loads(PEAK.read_text())["peak"] if PEAK.exists() else 0
-    if acct["total_value"] > peak:
-        write_atomic(PEAK, json.dumps({"peak": acct["total_value"], "ts": acct["ts"]}))
-        peak = acct["total_value"]
+    peak = update_peak(acct["total_value"], acct["ts"])
     pm_f = STATE / "peak_mana.json"
     pm = json.loads(pm_f.read_text())["peak"] if pm_f.exists() else 0.0
     bp = acct.get("buying_power")

@@ -23,7 +23,7 @@ import json
 import subprocess
 import sys
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -209,6 +209,30 @@ def allowed(st: dict, cfg: dict, trig: dict, now: datetime) -> bool:
 
 # ---------------- live loop (robin_stocks for cheap polling) ----------------
 
+def _overnight_items(broker):
+    """Outside the watcher's active hours: run the enchanted items through the overnight 24 Hour Market
+    (gadgets.live.trade_hours = 24h; gadget_exec trades only the tickers that have it and reads their live
+    overnight prices itself)."""
+    from dreadfox import gadget_exec, gadgets, recipes
+    try:
+        if gadgets.cfg()["trade_hours"] != "24h" or recipes.phase_of(datetime.now(timezone.utc)) != "overnight":
+            return
+        if not gadgets.deployed() and not any(v.get("trade") for v in gadget_exec._load().values()):
+            return
+        broker.login()
+        rh = broker.rh
+        from rh_individual.local_settings import get as local
+        positions = {}
+        for p in rh.get_open_stock_positions(account_number=local("trading_account")) or []:
+            q = float(p["quantity"])
+            if q > 0:
+                positions[rh.get_symbol_by_url(p["instrument"])] = {"qty": q,
+                                                                     "avg_cost": float(p.get("average_buy_price") or 0)}
+        gadget_exec.tick(broker, positions, {}, log=lambda m: print(f"watcher: {m}", flush=True))
+    except Exception as e:
+        print(f"watcher: overnight enchanted-item error {type(e).__name__}: {e}", flush=True)
+
+
 def _fetch(rh, symbols):
     quotes = {}
     for q in rh.get_quotes(symbols) or []:
@@ -262,6 +286,7 @@ def main():
                     game.level_up_if_ready(log=lambda m: print(f"watcher: {m}", flush=True))
                 except Exception as e:
                     print(f"watcher: level-up check failed: {e}", flush=True)
+            _overnight_items(broker)
             time.sleep(60)
             continue
         if not logged_in:
@@ -319,6 +344,13 @@ def main():
                                                    "price": quotes[s_]["price"]}
                                                   for s_, p_ in positions.items() if s_ in quotes]})
                 game.sync()
+                try:                               # one pool: shares the user bought become the Fox's to manage
+                    for a_ in raid.adopt_user_shares(positions, log=lambda m: print(f"watcher: {m}", flush=True)):
+                        from dreadfox import chat
+                        chat.append("fox", f"🤝 Adopted {a_['qty']:g} {a_['symbol']} you bought (average cost "
+                                           f"{a_['entry']:.2f}): I manage them with the rest of our shares now.")
+                except Exception as e:
+                    print(f"watcher: adopt error {type(e).__name__}: {e}", flush=True)
                 game.level_up_if_ready(log=lambda m: print(f"watcher: {m}", flush=True))
                 try:
                     from dreadfox import wards

@@ -151,9 +151,14 @@ def live_account() -> dict:
     login()
     acct = limits()["account_number"]
     prof = rh.load_account_profile(account_number=acct) or {}
-    cash = float(prof.get("portfolio_cash") or prof.get("cash") or 0)
+    if prof.get("portfolio_cash") is None:              # a failed response is not $0 cash (it hid the margin debit)
+        raise RuntimeError("Robinhood returned no account profile (no cash figure); reading skipped")
+    cash = float(prof["portfolio_cash"])
+    raw = rh.get_open_stock_positions(account_number=acct)
+    if raw is None:
+        raise RuntimeError("Robinhood returned no position list; reading skipped")
     pos = []
-    for p_ in rh.get_open_stock_positions(account_number=acct) or []:
+    for p_ in raw:
         qty = float(p_["quantity"])
         if qty > 0:
             sym = rh.get_symbol_by_url(p_["instrument"])
@@ -736,6 +741,72 @@ def _all_day_ok(symbol: str):
         raise GuardError(f"{symbol.upper()} does not trade in Robinhood's overnight session")
 
 
+def all_day_tradable(symbol: str, max_age_days: int = 1) -> bool:
+    """Robinhood's all_day_tradability for a ticker (the overnight 24 Hour Market), cached a day in
+    dreadfox/state/tradability.json (the backtester reads the same file through dreadfox.bars.all_day)."""
+    f = HERE.parent / "dreadfox" / "state" / "tradability.json"
+    sym = symbol.upper()
+    try:
+        cache = json.loads(f.read_text())
+    except (OSError, ValueError):
+        cache = {}
+    today = datetime.now(timezone.utc).date()
+    v = cache.get(sym)
+    if v and (today - datetime.fromisoformat(v["day"]).date()).days < max_age_days:
+        return bool(v["all_day"])
+    login()
+    x = (rh.get_instruments_by_symbols([sym]) or [None])[0] or {}
+    ok = x.get("all_day_tradability") == "tradable"
+    cache[sym] = {"all_day": ok, "day": today.isoformat()}
+    f.write_text(json.dumps(cache, indent=1, sort_keys=True))
+    return ok
+
+
+def session_order(side: str, symbol: str, qty: int, reason: str = "") -> dict:
+    """An enchanted item's buy or sell OUTSIDE regular hours (pre-market, after-hours, the overnight 24 Hour
+    Market): a limit order for the current session at the bid/ask midpoint, walked toward the ask (buy) or the bid
+    (sell); whatever has not filled at the last step is cancelled, so no order is left behind. Every guard applies
+    (kill switch, allowlist, wards, caps, the Oath: sells never below cost + the minimum lock), the spread must be
+    within overnight.max_spread_pct, and overnight buys are at most overnight.size_pct % of the per-order cap.
+    The user chose direct limit orders for items (2026-12-02); the Fox's own off-hours trades stay virtual-trail
+    only. Returns {filled, avg_price, order_id, state} (filled = shares actually bought or sold)."""
+    ph = phase()
+    if ph == "regular":
+        raise GuardError("regular hours: use a market order")
+    if ph == "closed":
+        raise GuardError("no session is trading now")
+    if ph == "overnight":
+        _all_day_ok(symbol)
+    q = quote(symbol)
+    oc = overnight_cfg()
+    if q["spread_pct"] > oc["max_spread_pct"]:
+        raise GuardError(f"{symbol.upper()} spread {q['spread_pct']}% is wider than {oc['max_spread_pct']}%; waiting")
+    floor = None
+    if side == "buy":
+        lim = _guard(symbol, "buy", qty, q["ask"])
+        if ph == "overnight":
+            cap = lim["max_dollars_per_order"] * oc["size_pct"] / 100
+            if qty * q["ask"] > cap:
+                raise GuardError(f"overnight buy ${qty * q['ask']:.2f} is over the overnight cap ${cap:.2f}")
+    else:
+        _guard(symbol, "sell", qty, q["bid"])
+        floor = oath_floor(symbol)
+        if floor and q["mid"] < floor:
+            raise GuardError(f"Oath of the Iron Purse: {symbol.upper()} mid {q['mid']:.2f} is under the floor "
+                             f"{floor:.2f}; waiting")
+    out = _walk(side, symbol, qty, q, None, reason, floor=floor, hours=HOURS[ph])
+    oid = out.get("order_id")
+    if not limits().get("live", False) or not oid:
+        return {"filled": qty, "avg_price": q["mid"], "order_id": oid, "state": "dry_run", "dry_run": True}
+    st = order_status(oid)
+    if st.get("state") != "filled":
+        cancel(oid, "enchanted item: unfilled remainder at the last price step")
+        time.sleep(2)
+        st = order_status(oid)
+    return {"filled": float(st.get("cumulative_quantity") or 0), "avg_price": float(st.get("average_price") or 0)
+            or q["mid"], "order_id": oid, "state": st.get("state")}
+
+
 def _limit(side: str, symbol: str, qty: int, px: float, desc: dict, hours: str = "all_day_hours"):
     """A limit order for a session (robin_stocks' generic order(): the only call that takes market_hours)."""
     return _send(rh.order, desc, symbol.upper(), qty, side, limitPrice=round(px, 2), timeInForce="gfd",
@@ -889,6 +960,42 @@ def _px_reason(rest) -> tuple:
         return None, " ".join(rest)
 
 
+# ---------- reads that stand in for the Robinhood connector (local models have no connector) ----------
+
+def historicals(symbol: str, interval: str = "day", span: str = "3month") -> list:
+    """OHLCV bars, like the connector's get_equity_historicals: [{date, open, high, low, close, volume}].
+    interval: 5minute|10minute|hour|day|week; span: day|week|month|3month|year|5year."""
+    login()
+    rows = rh.get_stock_historicals(symbol.upper(), interval=interval, span=span,
+                                    bounds="extended" if span == "day" else "regular") or []   # Robinhood's rule
+    return [{"date": r["begins_at"][:16].replace("T", " ") if interval not in ("day", "week") else r["begins_at"][:10],
+             "open": float(r["open_price"]), "high": float(r["high_price"]), "low": float(r["low_price"]),
+             "close": float(r["close_price"]), "volume": int(r.get("volume") or 0)} for r in rows if r]
+
+
+def earnings(symbol: str) -> list:
+    """Earnings reports, like the connector's get_earnings_results / calendar: the last four and any upcoming."""
+    login()
+    out = []
+    for e in rh.get_earnings(symbol.upper()) or []:
+        rep, eps = e.get("report") or {}, e.get("eps") or {}
+        out.append({"year": e.get("year"), "quarter": e.get("quarter"), "date": rep.get("date"),
+                    "timing": rep.get("timing"), "verified": rep.get("verified"),
+                    "eps_estimate": eps.get("estimate"), "eps_actual": eps.get("actual")})
+    today = datetime.now().strftime("%Y-%m-%d")
+    past = [x for x in out if x["date"] and x["date"] < today][-4:]
+    return past + [x for x in out if not x["date"] or x["date"] >= today]
+
+
+def fundamentals(symbol: str) -> dict:
+    """Key fundamentals, like the connector's get_equity_fundamentals."""
+    login()
+    f = (rh.get_fundamentals(symbol.upper()) or [{}])[0] or {}
+    keep = ("open", "high", "low", "volume", "average_volume", "high_52_weeks", "low_52_weeks", "market_cap",
+            "pe_ratio", "pb_ratio", "dividend_yield", "shares_outstanding", "sector", "industry", "description")
+    return {k: f.get(k) for k in keep if f.get(k) not in (None, "")}
+
+
 def main(argv):
     cmds = {
         "login": lambda: (login(), print("logged in; session saved to", SESSION_DIR)),
@@ -920,6 +1027,10 @@ def main(argv):
         "overnight-buy": lambda s_, q, *r: print(json.dumps(overnight_buy(s_, int(q), *_px_reason(r)))),
         "overnight-sell": lambda s_, q, *r: print(json.dumps(overnight_sell(s_, int(q), *_px_reason(r)))),
         "replace": lambda i, p, *r: print(json.dumps(replace_order(i, float(p), " ".join(r)))),
+        "account": lambda: print(json.dumps(live_account(), indent=1)),
+        "historicals": lambda s_, *r: print(json.dumps(historicals(s_, *r))),
+        "earnings": lambda s_: print(json.dumps(earnings(s_), indent=1)),
+        "fundamentals": lambda s_: print(json.dumps(fundamentals(s_), indent=1)),
     }
     global ALLOW_LOSS
     if "--user-approves-loss" in argv:

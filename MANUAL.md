@@ -78,11 +78,16 @@ icon-only sidebar when narrow.
 | 💬 **Chat** | The full conversation with the Fox (§5). Setting proposals show **Apply / Reject**; Twilight loss questions show **Sell at a loss / Hold**. |
 | 📡 **Scanner** | Sectors ranked with state and War Council budget, the top setups, and Quick Strike candidates with hit rates. **Rescan now** refreshes. |
 | ⚔ **Battlefield** | The live Level 2 order book of any ticker as a battle: bulls (bids) vs bears (asks). See below. |
-| 🦉 **Warden** | The latest hunt's summary, every enchanted item with its name, kind, lore and stage (challenger / arsenal / deployed / retired; ♛ = champion), scores vs the champion, its **evidence** (✓ qualifies, or exactly what it is missing), **Hunt now**, and buttons to crown, deploy, recall or retire. Click a note to read all of it. |
+| 🦉 **Warden** | The latest hunt's summary, the forged items still waiting to be crowned with their name, kind, lore, scores vs the champion and **evidence** (✓ qualifies, or exactly what it is missing), **Hunt now**, and buttons to crown or retire; the owl's blueprints below. Crowned items and their ON/OFF switches are on 🗡 **Enchanted Items**. Click a note to read all of it. |
+| ⚙ **Control → Warden: "Also breed and test strategies whose indicators read pre-market, after-hours and overnight bars"** | On (the default): every intraday strategy is bred and backtested twice, with regular-hours indicators and with around-the-clock indicators (Robinhood's pre-market, after-hours and overnight bars, saved each evening in `state/bars/ext/`), and the better on the same calendar window is kept. Its rules then read "`· 24h indicators`". Each strategy keeps the session it was proven on, in its backtests and when the item watcher trades it. Trades always stay in regular hours: decisions only at bars that end 9:30-16:00 ET, fills and stops only on regular-session bars (an overnight gap fills at the next open). Existing items are regular-hours strategies. |
+| ⚗ **Workshop → Style "multi_tf"** | Breeds strategies where 2 or 3 timeframes work together. Each timeframe gets its own set of rules from the chosen families (any indicator, trend, named setup or price-action rule), e.g. a daily trend, an hourly momentum turn and a 30-minute oversold trigger. A timeframe "agrees" when all of its rules hold; the strategy buys when all the timeframes agree, or any 2 of 3 (the breeder tries both). Coarser bars count only once they have closed. With no trend-filter timeframe it adds a middle one and the daily. The owl, the Fox and the Warden can pin families to timeframes, `workshop evolve SYM ma@1d,macd@1h,rsi@30m` (at most 3 timeframes; it trades the finest). In the rules, each timeframe's rules sit in `{…}` and `[1d] …` marks a rule read on daily bars. |
+| ⚗ **Strategy rules: logic, sell preconditions, behaviours** | Recipes can combine rules with `all`, `any`, `not`, `within N bars` (it happened recently) and `held_for N bars` (it has held for a while), nested up to 3 deep. A trend rule can require a minimum slope. A sell rule can have a precondition: `armed` sells on its trigger only once the precondition has held at some bar since the buy (e.g. "once price has been above the 150 and 78 SMA, sell when Supertrend turns down"); `all` needs both at the same bar. Behaviours that can be switched on per strategy: a minimum hold before sell rules count; a cooldown before buying again after a sell; and **scaling in** (`max_layers` 2–5): keep buying on each new buy signal while the position is open, each buy a slice of the full size, optionally spaced out or only lower than the last buy, with targets and the Oath floor on the average cost and any sell selling every slice. A dip buy does not touch a trailing stop: it keeps the highest price since the first buy and switches on from the first buy's price, as if the dip buys had not happened. With 24-hour indicators, sell rules also watch pre-market, after-hours and overnight bars, and a sell decided there happens at the next open. The Fox, the Warden and the breeder can all use them; `workshop blocks` lists them with a worked example. |
+| 🕰 **Enchanted items outside regular hours** | Setting *Enchanted items trade in* (Warden page): regular, extended (pre-market 7:00–9:30 and after-hours 16:00–20:00 ET) or 24h (also the overnight 24 Hour Market, on tickers Robinhood lists for it). It is a ceiling: an item trades outside regular hours only if it was proven that way. Every breed and test tries both and keeps the full-session version only when it is at least as good on the whole history and out of sample; its rules then say "trades outside regular hours". Outside regular hours items use limit orders at the bid/ask midpoint walked toward a fill (unfilled rest cancelled), with every guard, the Oath, a spread limit and half size overnight; the backtester fills them the same way at *Extra backtest cost* more per side. The watcher runs items through the overnight market too. |
+| 🦉 **Warden** (💬 Talk to the Warden) | A chat with the owl beside the page: ask what he would try on a ticker, describe an idea, or ask why a strategy won. He looks at charts, breeds strategies (`workshop evolve`) and backtests recipes (`workshop test`) in the lab: lab runs L-… with no quota, and tonight's hunt is untouched. Only when you agree, he hands one to the Fox as a blueprint (`workshop propose`, id `B-<day>-<SYM>-W1`); it joins the current line-up, and the Fox's forge crowns it only if its evidence clears the bar. He never trades, switches items, crowns or changes settings. He thinks on his own brain (Control → Brain → The Warden, with its local backup). **Clear** hides the pane, but he still remembers the conversation. Log: `dreadfox/logs/warden-chat-*.log`. |
 | 🦉 **Warden** (blueprints) | The owl's named strategies: name (⚔ item / ✨ spell), bars, score vs the champion, trades (out-of-sample; *thin* = under 5 or none out-of-sample), status (✓ qualifies / waiting / crowned) and his explanation. **Crown…** crowns a qualifying one yourself (it is deployed at once). |
-| 🏆 **Champions** | One row per ticker: its **champion** (🦊 Fox Classic, or the crowned enchanted item), whether it is deployed, when, by whom and why it was crowned, and its best challenger. Below, the **challengers** (the owl's latest strategies and waiting enchanted items) for the selected ticker or all, each with its evidence: *✓ qualifies* or exactly what it is missing. **Crown…** (qualifying only; deploys at once, real money), **Deploy** / **Recall** the champion item, **Results…**, **Forge now** and the forge's status. |
+| 🗡 **Enchanted Items** | Every item the Fox forged and crowned: its name, kind, bars, lore and rules, and under it each ticker it is crowned on with an **ON/OFF switch** (ON = deployed: the item watcher trades it there with real money; OFF stops new buys, an open trade still exits by the item's rules), its scores vs the champion, ♛ champion / 📌 pinned / former champion / ⛔ switched off by you, and its open trade (**Hand to Fox**). **One item is ON per ticker**: switching one on offers to switch the other off. **An item you switch OFF stays off for the Fox** until you switch it on again (he can suggest it, not do it). **The Fox only puts items to work on tickers he is targeting** (a sector the War Council funds, or a ticker he holds shares of his own in), so items don't fight each other for mana: a **🎯 target** / **not a target** tag on each ticker row says which, he switches OFF items on tickers that are not targets in his item checks, and an item crowned on one stays OFF until it becomes a target. Your own switches are not limited. `python -m dreadfox.items targets` lists the targets and the items to put away. Below, the **challengers waiting to be crowned** (the owl's latest blueprints, forged items, former champions), each with its evidence: *✓ qualifies* or exactly what it is missing; **Crown…** (switches it ON at once), **Results…**, **Forge now** and the forge's status. **Current backtest per ticker:** each ticker row shows the item's **edge** on the latest bars (its score minus the score of what would trade that ticker otherwise: the item ON there, or Fox Classic, on the same history) with ✓ when it still clears the evidence bar and ⚠ when it does not; open the row for the score, out-of-sample result, return vs buy & hold, win rate, trades and max drawdown, and the reason. Raw scores are not comparable between items (bar size and history length differ), so compare edges. Refreshed every night after the hunt, at every forge and every 30 minutes; **↻ Re-test now** refreshes at once. Same list from a terminal: `python -m dreadfox.items catalog` (`items retest` to refresh); switch with `items on|off GID SYM "why"`. |
 | ⚗ **Workshop** | The Warden's hunt as it happens and his tool in your hands. **The tool**: pick a ticker, a style, the bars to trade on, a trend-filter timeframe and indicator families, then **Evolve** (your runs don't use the owl's quota) and **Hand in…** to name it like he does. **Hunt log**: every command the owl, the automatic fallback or you ran, live. **Evolutions**: every bred strategy; select one for its rules, lore, runners-up and three charts: fitness by generation, the price with its buys ▲ and sells ▼, and its return against buy & hold (hover for values). |
-| 🎒 **Inventory** | Equipment screen: holdings in slots by item type, element icon and trend arrow per item; under each, **how it was acquired** (the strategy that bought most of it: an enchanted item, Fox Classic and its setup, Quick Strike, Tide Harvest, Hunter's Patience add, or **(Master acquisition)** when you bought more than half yourself; `python -m dreadfox.acquired` shows the split), encumbrance, the backpack (mana, cash, the Oath). |
+| 🎒 **Inventory** | Equipment screen: holdings in slots by item type, element icon and trend arrow per item; under each, **how it was acquired** (the strategy that bought most of it: an enchanted item, Fox Classic and its setup, Quick Strike, Tide Harvest, Hunter's Patience add, or **(Master acquisition)** when you bought more than half yourself; `python -m dreadfox.acquired` shows the split). **One pool:** shares you buy are the Fox's to manage too: within minutes the watcher adopts them into his journal at your average cost (he tells you in chat), and from then on he trades and reports them like his own; the label still says you bought them, encumbrance, the backpack (mana, cash, the Oath). |
 | ⚙ **Control** | Every setting (§10), with tabs down the left, **Save** and **Reload** at the bottom. The **Controls** tab has the kill switch, *Run session now*, *Approve level* and *Interface → Text size*. |
 | Sidebar | **Pause** (kill switch) and the **Robinhood** connection light. |
 
@@ -99,8 +104,14 @@ stored demo book show **DEMO**.
 
 ## 4. How the Fox runs
 
-**Scheduled sessions (weekdays).** At 05:30 MT the scheduler reads the real market calendar and books four runs.
-Times follow the market's open/close, so half days shift automatically:
+**Scheduled sessions (Control → Sessions).** Every day at 00:05 MT the scheduler (`dreadfox-scheduler.timer`,
+`dreadfox/schedule_today.py`) reads the real market calendar and books that day's sessions as one-shot timers
+(`dreadfox-<session>-<date>`). Saving the Sessions page books the rest of today again at once. Each scheduled
+session has **On/Off**, a **time** (`HH:MM` Mountain, or minutes from the open/close such as `open-45` and
+`close+10`, so half days shift automatically), **days**, **runs on** (market days only / the evening before a market
+day / any day), **may buy** and a **focus** (the Fox reads it at the start of the run). You can **add your own
+sessions** (as many as you like; name = lowercase letters/digits) and delete them; the built-ins can only be retimed or
+turned off. `sessions` is locked: the Fox cannot change it. The defaults:
 
 | Session | When | Buys? | Focus |
 |---|---|---|---|
@@ -108,6 +119,9 @@ Times follow the market's open/close, so half days shift automatically:
 | open | open + 10 min | no | gaps, fills, stops |
 | preclose | close − 30 min | **yes** | main entry window: candidates, deploy/recall enchanted items, raids |
 | close | close + 10 min | no | reconcile, memory, handoff |
+| overnight | Sun 18:15, only before a market day | **yes** | the 24 Hour Market: limit orders, half size |
+| *yours* | the time you set | your choice (off by default) | your focus; in the overnight market it follows the overnight rules |
+| event / manual | the watcher's trigger / Run trading loop | **yes** | no time of their own: only *may buy* and *focus* are edited |
 | forge | after the Warden's hunt | no | the Fox's evening workshop: crown the most effective strategy per ticker (backtest evidence, no paper trial), deploy/recall, settings |
 | warden | hourly while closed | no | the Warden's hunt: one blueprint per ticker before the next trading day |
 
@@ -236,7 +250,7 @@ universe ticker has a blueprint for the next trading day):
 - can also crown his own edit (`workshop test`), breeding (`workshop evolve`) or **Fox Classic tuned for one ticker**
   (`workshop tune`), named by him (`workshop crown L-... SYM "<Name>" "<why>"`), refused with what is missing unless
   it clears the bar. A crowned item is deployed at once and the ticker's previous champion item is recalled (kept as a
-  former champion); the 🏆 Champions page shows the result;
+  former champion); the 🗡 Enchanted Items page shows the result;
 - deploys arsenal champions for tomorrow; changes unlocked settings with a
   reason; records lessons; reports in chat.
 
@@ -292,8 +306,8 @@ never sells or doubles what an enchanted item is trading; he reports his actions
 **By hand.** **Hunt now…** (Warden and Workshop pages) starts an owl hunt any time, even while the market is open:
 only the tickers still missing a strategy, a re-hunt of every ticker, of your holdings, or of tickers you type (a
 re-hunt gives each a fresh blueprint; one the Fox already crowned or handed in is kept), optionally followed by the Fox's
-forge. **Forge now** (Warden and Champions pages) starts the Fox's forge at once (never two at a time; it waits for a
-running trading session). The Champions page shows the forge's status. From a terminal:
+forge. **Forge now** (Warden and Enchanted Items pages) starts the Fox's forge at once (never two at a time; it waits for a
+running trading session). The Enchanted Items page shows the forge's status. From a terminal:
 `python -m dreadfox.warden_study --force [--redo] [--tickers MU,SQQQ] [--then-forge]` and
 `python -m dreadfox.warden_study --forge-now`.
 
@@ -309,7 +323,7 @@ with every guard and the Oath. At the regular open a trailing sell becomes a rea
 same level; after 16:00 ET the app takes it back. Commands: `broker vtrail-sell|vtrail-buy SYM QTY PCT "why"`,
 `vtrails`, `vtrail-cancel ID`. They only work while this PC is on and online.
 
-**Sunday overnight session** (`dreadfox-overnight.timer`, Sundays 18:15 MT, only before a trading Monday): the Fox
+**Sunday overnight session** (Control → Sessions → overnight: Sundays 18:15 MT, only before a trading Monday): the Fox
 trades in Robinhood's 24 Hour Market with limit orders only (`overnight-buy`/`overnight-sell`, half size, midpoint
 walked toward the far side, no buy if the spread is over 1%), can change/cancel orders and deploy/recall items.
 Settings `overnight.*` are locked (yours).
@@ -418,7 +432,7 @@ margin). Above it nothing new is bought, and the War Council trims gains back to
 
 **🛡 Brink Ward** (margin-call guard). Cushion = equity − Robinhood's maintenance requirement (their per-stock
 ratio, e.g. 30% on MU, 25% on income ETFs). Below **10%** of equity: no new buys + an alert. Below **3%**: it sells
-holdings **in gain** by trailing stop, biggest gains first, until back at 10%. **Hunter's Patience overrides it:** winners in a strong uptrend are not sold; if only those are left in gain, it sells a small slice (`last_resort_step_pct`, 10%, at least 1 share) of the largest winner per check. It cannot
+holdings **in gain** by trailing stop, biggest gains first, until back at 10%. **The Fox's shares go first:** your own shares (the ones not in his journal) are sold only when his can't restore the cushion, and the alert then says "YOUR". **Hunter's Patience overrides it:** winners in a strong uptrend are not sold; if only those are left in gain, it sells a small slice (`last_resort_step_pct`, 10%, at least 1 share) of the largest winner per check. It cannot
 sell at a loss, so with no gains it can only warn you. The Overview shows a red banner while it warns.
 
 **Daily loss limit:** equity down 5% since the day's first watcher check → no new buys until tomorrow (exits and
@@ -625,7 +639,7 @@ more than 20k tokens (64k recommended).
 | `start_hp` | Minimum peak HP used for drawdown (2000). |
 | `levels` | Level titles. |
 | `memory.*` | The Fox's memory: token budget per run (8000), caps per kind, half-life (60 days), archive threshold, episode compression (90 days), and evidence/confidence needed to promote patterns → lessons → doctrine proposals. |
-| `sessions.*.entries` | Whether a session may buy (only preclose and event). `time_mt` and `focus` are descriptive *(not enforced: the scheduler uses the market calendar)*. |
+| `sessions.*` | Edited in Control → Sessions (not in All settings): `enabled`, `at`, `days`, `when`, `entries` (may buy), `focus`. See §4. |
 | `item_types.*` | Item labels and which slot each type fills. |
 | `slots.*.label/role` | Slot names. |
 | `elements.*` | Element name, icon and colour per sector. |
@@ -685,7 +699,7 @@ journalctl --user -u dreadfox-watcher -f                      # watcher log
 | Symptom | Check |
 |---|---|
 | Robinhood light red / "login unavailable" in the watcher log | Click the light (Reconnect). After a reboot without network the watcher retries every 2 min. |
-| No runs today | `systemctl --user list-timers` (scheduler at 05:30 MT); the kill switch (`dreadfox/KILL`); `dreadfox/logs/raid-DATE.log`. |
+| No runs today | `systemctl --user list-timers` (scheduler at 00:05 MT; `python -m dreadfox.schedule_today --dry-run` shows the plan); the kill switch (`dreadfox/KILL`); `dreadfox/logs/raid-DATE.log`. |
 | Mana looks stale | It updates at each Fox run (time shown); the Brink Ward line uses live prices during market hours. |
 | "BLOCKED: …" in a log or chat | A broker guard or ward refused the order; the message says which. |
 | Chat says "thinking…" for long | Replies time out after 10 min; see `dreadfox/logs/chat-DATE.log`. |
@@ -698,7 +712,7 @@ Fox and the owl, HP, cash, margin and the Brink Ward, pending virtual trailing o
 holdings, the sector picture, and the Fox's chat beside them), **Chat**, **Scanner** (all sectors on four timeframes,
 setups, quick strikes, Rescan), **Battlefield** (the order book for any ticker, every 10 s), **Warden** (hunt and
 forge status, the owl's notes, every enchanted item with Crown / Deploy / Recall / Hand to Fox / Retire, the last
-hunt's blueprints), **Champions** (the champion per ticker and every waiting challenger), **Workshop** (Evolve, Tune,
+hunt's blueprints), **Enchanted Items** (every crowned item with its ON/OFF switch per ticker, and every waiting challenger), **Workshop** (Evolve, Tune,
 Hand in, the lab runs and the log), **Inventory** (the equipment slots and weights, what governs each holding, the
 active strategies) and **Control** (Pause / Resume, Run trading loop, Run session, Forge now, Hunt now, and every
 setting from the desktop's Control page). Clicking a strategy opens its **Trades & results** (stats, the price chart

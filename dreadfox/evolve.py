@@ -13,7 +13,13 @@ filter with 1d). This engine then:
   .venv/bin/python -m dreadfox.evolve SYM rsi,bollinger [--tf 1h] [--filter 1d] [--style uptrend_swing]
 
 Styles: free (any mix) or uptrend_swing (a long-term uptrend filter + buy oversold dips + sell overbought
-spikes, repeated while the trend holds; mutations keep each condition in its role).
+spikes, repeated while the trend holds; mutations keep each condition in its role), or multi_tf (a council of 2-3
+timeframes from the trading timeframe and coarser ones: each timeframe has its own 1-3 rules of any kind, and the
+strategy buys when all timeframes agree or, with "agree": 2, any two of three; mutation adds, drops or moves whole
+timeframes, adds or drops rules within one, and flips the vote; crossover passes each timeframe's rules on whole).
+
+Multi-timeframe plans: families written fam@tf (e.g. ma@1d,macd@1h,rsi@5m) pin which indicator reads which
+timeframe; the strategy trades the finest one. Without a plan, multi_tf pairs any family with any of the timeframes.
 """
 import json
 import random
@@ -147,7 +153,31 @@ SWING_FAMS = ("rsi", "bollinger", "stochastic", "stochrsi", "williams", "cci", "
               "price_action")
 STYLES = {"free": "any mix the families allow",
           "uptrend_swing": "only while a long-term uptrend filter holds: buy the oversold dips, sell the overbought "
-                           "spikes, again and again (trend filter + dip trigger + spike exit)"}
+                           "spikes, again and again (trend filter + dip trigger + spike exit)",
+          "multi_tf": "a council of 2-3 timeframes: each timeframe gets its own rules from any of the families (the "
+                      "trading bars and coarser ones) and the strategy buys when the timeframes agree (all, or 2 of 3); "
+                      "fam@tf pins which families each timeframe uses"}
+
+
+def parse_plan(families: list, tf: str = "1d", filters: list | None = None) -> tuple:
+    """fam@tf entries -> (families, trading tf, coarser tfs, plan [(fam, tf)]). The trading timeframe is the finest
+    one named (a condition can only read its own or a coarser timeframe). No @: (families, tf, filters, None)."""
+    if not any("@" in f for f in families):
+        return families, tf, list(filters or []), None
+    plan = []
+    for f in families:
+        fam, _, t = f.partition("@")
+        t = t or tf
+        if fam not in FAMILIES:
+            raise ValueError(f"unknown indicator family {fam!r}; choose from {sorted(FAMILIES)}")
+        if t not in recipes.TFS:
+            raise ValueError(f"{f}: timeframe must be one of {recipes.TFS}")
+        plan.append((fam, t))
+    tfs = sorted({t for _, t in plan} | set(filters or []), key=recipes.TFS.index)
+    if len({t for _, t in plan}) > recipes.MAX_TFS:
+        raise ValueError(f"at most {recipes.MAX_TFS} timeframes work together in one strategy")
+    base = tfs[0]
+    return list(dict.fromkeys(fam for fam, _ in plan)), base, tfs[1:], plan
 
 
 def uptrend(fam: str, rnd: random.Random):
@@ -210,6 +240,10 @@ def swing(fam: str, side: str, rnd: random.Random):
 
 class Seed:
     def __init__(self, families: list, tf: str = "1d", filters: list | None = None, style: str = "free"):
+        families, tf, filters, plan = parse_plan(families, tf, filters)
+        if plan:
+            style = "multi_tf"
+        self.plan = plan
         bad = [f for f in families if f not in FAMILIES]
         if bad or not families:
             raise ValueError(f"unknown indicator families {bad}; choose from {sorted(FAMILIES)}")
@@ -223,6 +257,103 @@ class Seed:
         self.style = style
         self.trend_fams = [f for f in families if f in TREND_FAMS] or ["ma"]
         self.swing_fams = [f for f in families if f in SWING_FAMS] or ["rsi", "bollinger"]
+        self.tfs = [tf] + self.filters
+        if style == "multi_tf" and len(self.tfs) < 2:
+            raise ValueError("multi_tf needs at least two timeframes: give coarser ones with --filter (e.g. --tf 5m "
+                             "--filter 1h,1d) or pin pairs like rsi@5m,ma@1d")
+
+    # multi_tf: a council of 2-3 timeframes. Each timeframe is a leg with its own rules (any block its families
+    # allow: comparisons, trends, named setups, price action), and the strategy buys when the timeframes agree
+    # (all of them, or with "agree": 2, any two of three).
+    def leg_tfs(self) -> list:
+        return sorted({t for _, t in self.plan}, key=recipes.TFS.index) if self.plan else list(self.tfs)
+
+    def leg_fams(self, t: str) -> list:
+        if self.plan:
+            return [f for f, pt in self.plan if pt == t] or [f for f, _ in self.plan]
+        return self.families
+
+    def mtf_cond(self, rnd, tf: str | None = None):
+        t = tf or rnd.choice(self.leg_tfs())
+        c = _templates(rnd.choice(self.leg_fams(t)), rnd)
+        c = {k: v for k, v in c.items() if k != "tf"}
+        return {**c, "tf": t} if t != self.tf else c
+
+    def leg(self, rnd, t: str) -> list:
+        return [self.mtf_cond(rnd, t) for _ in range(rnd.choice((1, 1, 2, 2, 3)))]
+
+    def mtf_entry(self, rnd) -> list:
+        tfs = self.leg_tfs()
+        k = len(tfs) if self.plan else rnd.choice([n for n in (2, 3) if n <= len(tfs)] or [len(tfs)])
+        return [c for t in rnd.sample(tfs, k=min(k, recipes.MAX_TFS)) for c in self.leg(rnd, t)]
+
+    def _legs(self, r: dict) -> dict:
+        out = {}
+        for c in r["entry"]:
+            out.setdefault(recipes.cond_tf(c, self.tf), []).append(c)
+        return out
+
+    def repair(self, r: dict, rnd=None) -> dict:
+        """multi_tf: 2..3 legs, each with 1..3 rules; exit signals only on the legs' timeframes; a valid vote."""
+        if self.style != "multi_tf":
+            return r
+        rnd = rnd or random.Random()
+        lg = self._legs(r)
+        while len(lg) > recipes.MAX_TFS:
+            lg.pop(rnd.choice(list(lg)))
+        for t in lg:
+            if len(lg[t]) > 3:
+                lg[t] = rnd.sample(lg[t], 3)
+        free = [t for t in self.leg_tfs() if t not in lg]
+        for t in (list(free) if self.plan else []):                     # every pinned timeframe keeps its leg
+            lg[t] = self.leg(rnd, t)
+            free.remove(t)
+        while len(lg) < 2 and free:
+            t = free.pop(rnd.randrange(len(free)))
+            lg[t] = self.leg(rnd, t)
+        r["entry"] = [c for t in sorted(lg, key=lambda t: -recipes.TFS.index(t)) for c in lg[t]]
+        ex = r.get("exit") or {}
+        ex["exit_on"] = [c for c in ex.get("exit_on") or [] if recipes.cond_tf(c, self.tf) in lg]
+        if not (ex.get("target_pct") or ex.get("trail_pct") or ex.get("time_stop_bars") or ex.get("stop_pct")
+                or ex["exit_on"] or ex.get("flat_eod")):
+            ex["time_stop_bars"] = rnd.randint(5, 40)
+        if r.get("agree") and not (len(lg) == 3 and r["agree"] == 2):
+            r.pop("agree")
+        return r
+
+    def mutate_mtf(self, r: dict, rnd) -> bool:
+        """A structural change to the council (True), or False to fall through to the ordinary mutations."""
+        lg = self._legs(r)
+        op = rnd.random()
+        free = [t for t in self.leg_tfs() if t not in lg]
+        if op < 0.12 and free and len(lg) < recipes.MAX_TFS:            # a new timeframe joins
+            t = rnd.choice(free)
+            lg[t] = self.leg(rnd, t)
+        elif op < 0.22 and len(lg) > 2 and not self.plan:                # a timeframe leaves (pinned ones stay)
+            lg.pop(rnd.choice(list(lg)))
+        elif op < 0.32 and free and not self.plan:                       # a whole leg moves to another timeframe
+            old, t = rnd.choice(list(lg)), rnd.choice(free)
+            lg[t] = [({**{k: v for k, v in c.items() if k != "tf"}, "tf": t} if t != self.tf
+                      else {k: v for k, v in c.items() if k != "tf"}) for c in lg.pop(old)
+                     if c["block"] != "any"] or self.leg(rnd, t)
+        elif op < 0.45:                                                  # a leg gains a rule
+            t = rnd.choice(list(lg))
+            lg[t].append(self.mtf_cond(rnd, t))
+        elif op < 0.55:                                                  # a leg loses a rule
+            t = rnd.choice([t for t in lg if len(lg[t]) > 1] or [None])
+            if t is None:
+                return False
+            lg[t].pop(rnd.randrange(len(lg[t])))
+        elif op < 0.62 and len(lg) == 3:                                 # all agree <-> 2 of 3
+            if r.get("agree"):
+                r.pop("agree")
+            else:
+                r["agree"] = 2
+            return True
+        else:
+            return False
+        r["entry"] = [c for cs in lg.values() for c in cs]
+        return True
 
     # roles (uptrend_swing): entry[0] = the trend filter, entry[1:] = dip triggers, exit_on = spike exits
     def filter(self, rnd):
@@ -236,6 +367,8 @@ class Seed:
         return swing(rnd.choice(self.swing_fams), "high", rnd)
 
     def cond(self, rnd):
+        if self.style == "multi_tf":
+            return self.mtf_cond(rnd)
         c = _templates(rnd.choice(self.families), rnd)
         if self.filters and c["block"] in ("compare", "trend") and rnd.random() < 0.35:
             c = {**c, "tf": rnd.choice(self.filters)}
@@ -251,6 +384,16 @@ class Seed:
         e["trail_after_pct"] = round(rnd.uniform(0, hi * 0.5), 2) if e["trail_pct"] else 0
         if rnd.random() < 0.3:
             e["exit_on"] = [self.cond(rnd)]
+            if self.style != "uptrend_swing" and rnd.random() < 0.35:    # a gated sell: precondition, then trigger
+                e["exit_on"] = [{"block": "armed", "arm": [self.cond(rnd)], "then": e["exit_on"]}]
+        if rnd.random() < 0.15:
+            e["min_hold_bars"] = rnd.randint(2, 20)
+        if rnd.random() < 0.15:
+            e["cooldown_bars"] = rnd.randint(2, 30)
+        if rnd.random() < 0.15:                                       # scale in on fresh signals
+            e["max_layers"] = rnd.randint(2, 4)
+            if rnd.random() < 0.5:
+                e["add_below_pct"] = round(rnd.uniform(0.3, 3) * MOVE[self.tf][0] / 0.3, 2)
         if not (e["target_pct"] or e["trail_pct"] or e["time_stop_bars"] or e["exit_on"] or e["flat_eod"]):
             e["time_stop_bars"] = rnd.randint(5, 40)
         return e
@@ -263,6 +406,11 @@ class Seed:
                 e["target_pct"] = 0                       # let the spike exit do the selling
             return {"tf": self.tf, "entry": [self.filter(rnd)] + [self.dip(rnd) for _ in range(rnd.randint(1, 2))],
                     "exit": e}
+        if self.style == "multi_tf":
+            r = {"tf": self.tf, "entry": self.mtf_entry(rnd), "exit": self.exit(rnd)}
+            if len(self._legs(r)) == 3 and rnd.random() < 0.3:
+                r["agree"] = 2
+            return self.repair(r, rnd)
         return {"tf": self.tf, "entry": [self.cond(rnd) for _ in range(rnd.randint(1, 3))], "exit": self.exit(rnd)}
 
 
@@ -278,8 +426,10 @@ def _jitter(x, rnd):
 
 def mutate(r: dict, seed: Seed, rnd) -> dict:
     r = json.loads(json.dumps(r))
-    op = rnd.random()
     ent = r["entry"]
+    if seed.style == "multi_tf" and rnd.random() < 0.45 and seed.mutate_mtf(r, rnd):
+        return seed.repair(r, rnd)
+    op = rnd.random()
     if op < 0.35:                                         # nudge a number
         c = rnd.choice(ent)
         if c["block"] == "compare":
@@ -300,9 +450,11 @@ def mutate(r: dict, seed: Seed, rnd) -> dict:
         i = rnd.randrange(len(ent))
         if seed.style == "uptrend_swing":
             ent[i] = seed.filter(rnd) if i == 0 else seed.dip(rnd)
+        elif seed.style == "multi_tf":                     # a new rule on the same timeframe
+            ent[i] = seed.mtf_cond(rnd, recipes.cond_tf(ent[i], seed.tf))
         else:
             ent[i] = seed.cond(rnd)
-    elif op < 0.65 and len(ent) < 4:
+    elif op < 0.65 and len(ent) < 4 and seed.style != "multi_tf":
         ent.append(seed.dip(rnd) if seed.style == "uptrend_swing" else seed.cond(rnd))
     elif op < 0.72 and len(ent) > (2 if seed.style == "uptrend_swing" else 1):
         ent.pop(rnd.randrange(1 if seed.style == "uptrend_swing" else 0, len(ent)))
@@ -310,14 +462,15 @@ def mutate(r: dict, seed: Seed, rnd) -> dict:
         r["exit"]["exit_on"] = [seed.spike(rnd)]
     else:                                                 # exits
         e, fresh = r["exit"], seed.exit(rnd)
-        k = rnd.choice(["target_pct", "trail_pct", "time_stop_bars", "stop_pct", "flat_eod", "exit_on"])
+        k = rnd.choice(["target_pct", "trail_pct", "time_stop_bars", "stop_pct", "flat_eod", "exit_on",
+                        "min_hold_bars", "cooldown_bars", "max_layers"])
         if k in ("target_pct", "trail_pct", "time_stop_bars", "stop_pct") and e.get(k) and rnd.random() < 0.6:
             e[k] = _jitter(e[k], rnd)
         elif not (k == "exit_on" and seed.style == "uptrend_swing"):
-            e[k] = fresh[k]
+            e[k] = fresh.get(k, 0)
             if k == "trail_pct":
                 e["trail_after_pct"] = fresh["trail_after_pct"]
-    return r
+    return seed.repair(r, rnd)
 
 
 def crossover(a: dict, b: dict, rnd, seed: "Seed | None" = None) -> dict:
@@ -327,31 +480,94 @@ def crossover(a: dict, b: dict, rnd, seed: "Seed | None" = None) -> dict:
         ent = head + rnd.sample(pool, k=min(len(pool), rnd.randint(1, 2)))
         ex = {k: (a["exit"] if rnd.random() < 0.5 else b["exit"]).get(k) for k in set(a["exit"]) | set(b["exit"])}
         return {"tf": a["tf"], "entry": json.loads(json.dumps(ent)), "exit": json.loads(json.dumps(ex))}
+    if seed is not None and seed.style == "multi_tf":    # each timeframe's leg comes whole from one parent
+        la, lb = seed._legs(a), seed._legs(b)
+        lg = {t: (la if t in la and (t not in lb or rnd.random() < 0.5) else lb)[t] for t in set(la) | set(lb)}
+        keep = sorted(lg) if seed.plan else rnd.sample(sorted(lg), k=min(len(lg), rnd.choice((2, 3))))
+        ex = {k: (a["exit"] if rnd.random() < 0.5 else b["exit"]).get(k) for k in set(a["exit"]) | set(b["exit"])}
+        child = {"tf": a["tf"], "entry": json.loads(json.dumps([c for t in keep for c in lg[t]])),
+                 "exit": json.loads(json.dumps(ex))}
+        if (a if rnd.random() < 0.5 else b).get("agree"):
+            child["agree"] = 2
+        return seed.repair(child, rnd)
     pool = a["entry"] + b["entry"]
     ent = rnd.sample(pool, k=min(len(pool), rnd.randint(1, 4)))
     ex = {k: (a["exit"] if rnd.random() < 0.5 else b["exit"]).get(k) for k in set(a["exit"]) | set(b["exit"])}
-    return {"tf": a["tf"], "entry": json.loads(json.dumps(ent)), "exit": json.loads(json.dumps(ex))}
+    child = {"tf": a["tf"], "entry": json.loads(json.dumps(ent)), "exit": json.loads(json.dumps(ex))}
+    return seed.repair(child) if seed is not None else child
 
 
-def evolve(data: dict, seed: Seed, rnd=None, pop: int = 40, max_gens: int = 60, patience: int = 8,
-           budget_s: float = 90, min_trades: int = 5, ancestors: list | None = None, st: dict | None = None) -> dict:
-    """Breed the best recipe for one ticker. data: {tf: bars}. Returns the winner and the evolution log."""
+def sessions_for(data: dict, seed: "Seed") -> list:
+    """Which sessions to breed in: regular always; also 24h (indicators on around-the-clock bars) when the setting is
+    on, the strategy reads an intraday timeframe, and around-the-clock bars exist for it."""
+    from dreadfox import bars
+    tfs = [seed.tf] + list(seed.filters or [])
+    if bars.ext_on() and any(t != "1d" and f"24h:{t}" in data for t in tfs):
+        return ["regular", "24h"]
+    return ["regular"]
+
+
+def evolve(data: dict, seed: "Seed", rnd=None, budget_s: float = 90, **kw) -> dict:
+    """Breed the best recipe for one ticker in every session that applies (sessions_for) and keep the better winner,
+    compared on the same calendar window (the around-the-clock archive reaches further back). The result lists
+    both: "sessions": {session: {rules, score, oos, trades, oos_trades, from}}."""
+    sess = sessions_for(data, seed)
+    if len(sess) == 1:
+        return evolve_one(data, seed, rnd, budget_s=budget_s, **kw)
+    st = kw.get("st") or backtest.settings()
+    outs = {}
+    for s_ in sess:
+        try:
+            outs[s_] = evolve_one(data, seed, rnd, budget_s=budget_s / len(sess), session=s_, **kw)
+        except ValueError as e:
+            outs[s_] = {"error": str(e)}
+    ok = {s_: o for s_, o in outs.items() if o.get("recipe") and o.get("result")}
+    if not ok:
+        raise ValueError("; ".join(f"{s_}: {o.get('error', 'no winner')}" for s_, o in outs.items()))
+    since = max(str(o["result"]["full"]["from"]) for o in ok.values())
+    fair = {}
+    for s_, o in ok.items():                              # judge both on the same calendar window
+        res = backtest.evaluate(o["recipe"], data, st, since=since, min_bars=3) or o["result"]
+        fair[s_] = (res["out_of_sample"]["score"], res["full"]["score"])
+    win = max(ok, key=lambda s_: fair[s_])
+    out = dict(ok[win])
+    out["session"] = win
+    out["sessions"] = {s_: ({"rules": recipes.describe(o["recipe"]), "score": o["result"]["full"]["score"],
+                             "oos": o["result"]["out_of_sample"]["score"], "trades": o["result"]["full"]["trades"],
+                             "oos_trades": o["result"]["out_of_sample"]["trades"], "from": o["result"]["full"]["from"],
+                             "same_window": {"since": since, "score": fair[s_][1], "oos": fair[s_][0]}}
+                            if s_ in ok else {"error": o.get("error", "no winner")}) for s_, o in outs.items()}
+    out["evaluated"] = sum(o.get("evaluated", 0) for o in ok.values())
+    out["seconds"] = round(sum(o.get("seconds", 0) for o in ok.values()), 1)
+    return out
+
+
+def evolve_one(data: dict, seed: "Seed", rnd=None, pop: int = 40, max_gens: int = 60, patience: int = 8,
+               budget_s: float = 90, min_trades: int = 5, ancestors: list | None = None, st: dict | None = None,
+               session: str = "regular") -> dict:
+    """Breed the best recipe for one ticker in one session. data: {tf: bars} (data_for). Returns the winner and
+    the evolution log."""
     rnd = rnd or random.Random()
     st = st or backtest.settings()
+    full_data = data
+    data = backtest.view(data, session)
     if seed.tf not in data:
         raise ValueError(f"no {seed.tf} bars in the archive for this ticker")
-    ms = recipes.Multi(data, seed.tf)
+    ms = backtest.series_for(full_data, session, seed.tf, "regular")   # bred trading regular hours; each finalist is
+    ms_ext = (backtest.series_for(full_data, session, seed.tf, st["trade_hours"])   # also tried outside them
+              if st.get("trade_hours", "regular") != "regular" and seed.tf != "1d" else None)
     n = len(ms.b.bars)
-    lo = backtest.WARMUP
+    lo = backtest.warmup(ms)
     if n - lo < 80:
         raise ValueError(f"only {n} {seed.tf} bars: too little history to evolve on")
     split = lo + int((n - lo) * (1 - backtest.OOS_FRACTION))
-    kw = dict(oath=st["oath"], min_lock_pct=st["min_lock_pct"], cost_bps=st["cost_bps"], series=ms)
+    kw = dict(oath=st["oath"], min_lock_pct=st["min_lock_pct"], cost_bps=st["cost_bps"], series=ms,
+              ext_cost_bps=st.get("ext_cost_bps", 0.0))
     cache = {}
 
     def fit(r):
         try:
-            r = recipes.validate(r)
+            r = recipes.validate({**r, "session": session})
         except (ValueError, TypeError):
             return None, -1e9
         key = recipes.gid(r)
@@ -363,7 +579,7 @@ def evolve(data: dict, seed: Seed, rnd=None, pop: int = 40, max_gens: int = 60, 
 
     population = []
     for a in ancestors or []:                             # last nights' best for this ticker/timeframe
-        if a.get("tf", "1d") == seed.tf:
+        if a.get("tf", "1d") == seed.tf and (a.get("session") == "24h") == (session == "24h"):
             population.append(a)
     while len(population) < pop:
         population.append(seed.random(rnd))
@@ -392,22 +608,27 @@ def evolve(data: dict, seed: Seed, rnd=None, pop: int = 40, max_gens: int = 60, 
         population = nxt
     finals = sorted(cache.values(), key=lambda x: -x[1])[:8]
     best, best_key = None, None
+    hours_info = None
     for r, f, trades in finals:
         if trades < min_trades:
             continue
         res = backtest.evaluate(r, data, st, series=ms)
+        if ms_ext is not None:                            # the same rules trading outside regular hours too
+            r, res, hi = backtest.try_hours(r, full_data, st, res=res, series=ms, ext_series=ms_ext)
+        else:
+            hi = None
         if not res:
             continue
         key = (res["out_of_sample"]["score"], res["full"]["score"])
         if best_key is None or key > best_key:
-            best, best_key = (r, res), key
+            best, best_key, hours_info = (r, res), key, hi
     if best is None and finals:                           # nothing traded enough: take the fittest anyway
         r = finals[0][0]
         best = (r, backtest.evaluate(r, data, st, series=ms))
     return {"recipe": best[0] if best else None, "result": best[1] if best else None,
             "generations": gen, "evaluated": len(cache), "fitness_by_generation": log,
             "seconds": round(time.time() - t0, 1), "families": seed.families, "tf": seed.tf,
-            "filters": seed.filters, "style": seed.style,
+            "filters": seed.filters, "style": seed.style, "hours": hours_info,
             "top": [{"rules": recipes.describe(r), "fitness": round(f, 2), "trades": t} for r, f, t in finals[:5]]}
 
 

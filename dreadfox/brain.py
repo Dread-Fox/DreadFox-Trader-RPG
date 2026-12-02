@@ -11,6 +11,7 @@ Claude Code stays the harness (tools, allowlists, timeouts). This only chooses t
   .venv/bin/python -m dreadfox.brain shell <run|chat>   bash lines for run_fox.sh / chat_fox.sh
   .venv/bin/python -m dreadfox.brain models <claude|lmstudio|ollama>
   .venv/bin/python -m dreadfox.brain test <run|chat|warden>   one tiny prompt with the chosen brain
+  .venv/bin/python -m dreadfox.brain account [main|backup]   which Claude account pays for the brains (show/switch)
 Pets (the Warden) think with ask(): no tools, no MCP servers; they never trade.
 """
 import json
@@ -43,12 +44,208 @@ def cfg() -> dict:
     b = game.cfg().get("brain") or {}
     out = {k: {**v, **(b.get(k) or {})} for k, v in DEFAULT.items()}
     out["backup"] = {j: {"provider": "", "model": "", **((b.get("backup") or {}).get(j) or {})} for j in BACKUP_JOBS}
+    out["claude_account"] = {"auto_switch": False, **(b.get("claude_account") or {})}
     return out
 
 
 def local_url(provider: str, b: dict | None = None) -> str:
     b = b or cfg()
     return b["local"].get(f"{provider}_url", DEFAULT["local"][f"{provider}_url"]).rstrip("/")
+
+
+# ---------------- which Claude account pays for the brains ----------------
+# "main" is the usual Claude login (~/.claude, shared with the user's own Claude Code); "backup" is a second
+# Claude account signed in only for the Fox, kept in its own config folder. Switching never logs anything out.
+ACCOUNTS = {"main": "Main account (your usual Claude login, shared with your own Claude Code)",
+            "backup": "Backup account (signed in only for the Fox)"}
+ACCOUNT_DIRS = {"backup": os.path.expanduser("~/.config/dreadfox/claude-backup")}
+ACCOUNT_F = game.STATE / "claude_account.json"
+LIMIT_SIGNS = ("hit your", "usage limit", "out of usage", "spend limit", "credit balance", "rate limit",
+               "rate_limit", "limit reached", "resets at")
+SWITCH_BACK_EVERY_S = 1800
+
+
+def account_state() -> dict:
+    try:
+        st = json.loads(ACCOUNT_F.read_text())
+        return st if st.get("active") in ACCOUNTS else {"active": "main"}
+    except (OSError, ValueError):
+        return {"active": "main"}
+
+
+def account_env(name: str | None = None) -> dict:
+    """CLAUDE_CONFIG_DIR for an account ({} = the main login in ~/.claude). The folder holds a login token:
+    readable by the user only."""
+    d = ACCOUNT_DIRS.get(name or active_account())
+    if not d:
+        return {}
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    try:
+        os.chmod(d, 0o700)
+    except OSError:
+        pass
+    return {"CLAUDE_CONFIG_DIR": d}
+
+
+def active_account(probe: bool = True) -> str:
+    """The account the brains use now. After an automatic switch to the backup, the main account is probed every
+    SWITCH_BACK_EVERY_S and taken back as soon as it answers again."""
+    import time
+    st = account_state()
+    if probe and st["active"] == "backup" and st.get("by") == "auto" \
+            and time.time() - float(st.get("last_probe", 0)) > SWITCH_BACK_EVERY_S:
+        st["last_probe"] = time.time()
+        ACCOUNT_F.write_text(json.dumps(st))
+        ok, _ = _probe_claude(account="main")
+        if ok:
+            set_account("main", by="auto", why="the main account has usage again")
+            return "main"
+    return st["active"]
+
+
+def set_account(name: str, by: str = "user", why: str = "") -> dict:
+    if name not in ACCOUNTS:
+        raise ValueError(f"unknown account {name!r} (main or backup)")
+    import time
+    prev = account_state()["active"]
+    st = {"active": name, "by": by, "at": game_now(), "why": why[:200], "last_probe": time.time()}
+    ACCOUNT_F.write_text(json.dumps(st))
+    if claude_status().get("down"):                    # a fresh account: try Claude again, not the local backup
+        STATUS_F.write_text(json.dumps({"down": False, "back_since": game_now(), "via": f"switch to {name}"}))
+    if name != prev:
+        who = "automatically" if by == "auto" else "by you"
+        _note_chat(f"🧠 The Fox's brains now use the {name} Claude account (switched {who}"
+                   + (f": {why}" if why else "") + ").")
+    return st
+
+
+def account_status(name: str, timeout: int = 30) -> dict:
+    """{logged_in, email, plan, expires, method} of one account, from `claude auth status`."""
+    if name not in ACCOUNTS:
+        raise ValueError(f"unknown account {name!r}")
+    try:
+        p = subprocess.run(["claude", "auth", "status"], env=child_env(account_env(name)), capture_output=True,
+                           text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        d = json.loads(p.stdout or "{}")
+    except Exception as e:
+        return {"account": name, "logged_in": False, "error": f"{type(e).__name__}: {e}"[:200]}
+    return {"account": name, "logged_in": bool(d.get("loggedIn")), "email": d.get("email"),
+            "plan": d.get("planTier") or d.get("subscriptionType"), "expires": d.get("loginExpiresAt"),
+            "method": d.get("authMethod")}
+
+
+def logout(name: str) -> str:
+    p = subprocess.run(["claude", "auth", "logout"], env=child_env(account_env(name)), capture_output=True,
+                       text=True, timeout=60, stdin=subprocess.DEVNULL)
+    if p.returncode != 0:
+        raise RuntimeError((p.stderr or p.stdout).strip()[:300] or f"exit {p.returncode}")
+    return f"logged out of the {name} account"
+
+
+LOGINS: dict = {}
+
+
+def login_start(name: str, open_browser: bool = True) -> dict:
+    """Start `claude auth login` for an account in a pseudo-terminal. Returns {id, url}: open the url, sign in,
+    and (if Claude shows a code instead of finishing by itself) send it with login_code(id, code)."""
+    import pty
+    import re
+    import threading
+    import time
+    import uuid
+    if name not in ACCOUNTS:
+        raise ValueError(f"unknown account {name!r}")
+    if ACCOUNT_DIRS.get(name):
+        os.makedirs(ACCOUNT_DIRS[name], mode=0o700, exist_ok=True)
+    env = child_env(account_env(name))
+    if not open_browser:
+        env["BROWSER"] = "true"                          # don't pop a tab on this PC; the link is shown instead
+    pid, fd = pty.fork()
+    if pid == 0:                                         # the child: claude's own sign-in
+        os.chdir(os.path.expanduser("~"))
+        os.execvpe("claude", ["claude", "auth", "login", "--claudeai"], env)
+    lid = uuid.uuid4().hex[:8]
+    rec = {"id": lid, "account": name, "state": "starting", "url": None, "output": "", "pid": pid, "fd": fd,
+           "started": time.time()}
+    LOGINS[lid] = rec
+
+    def reader():
+        import select
+        while True:
+            try:
+                r, _, _ = select.select([fd], [], [], 1)
+                if r:
+                    chunk = os.read(fd, 4096)
+                    if not chunk:
+                        break
+                    txt = re.sub(r"\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b\[[0-9;?]*[A-Za-z]", "",
+                                 chunk.decode(errors="replace"))
+                    rec["output"] = (rec["output"] + txt)[-4000:]
+                    m = re.search(r"https://claude\.ai/oauth/authorize\S+", rec["output"])
+                    if m and not rec["url"]:
+                        rec["url"], rec["state"] = m.group(0).rstrip(".,)"), "waiting"
+            except OSError:
+                break
+            try:
+                done, status = os.waitpid(pid, os.WNOHANG)
+            except ChildProcessError:
+                break
+            if done:
+                break
+            if time.time() - rec["started"] > 900:      # 15 minutes to sign in
+                os.kill(pid, 9)
+                rec["state"] = "timed out"
+                return
+        try:
+            _, status = os.waitpid(pid, 0)
+        except ChildProcessError:
+            status = 0
+        ok = account_status(name).get("logged_in")
+        rec["state"] = "done" if ok else "failed"
+        if ok:
+            _note_chat(f"🧠 Signed in to the {name} Claude account for the Fox.")
+            if claude_status().get("down"):            # Claude was marked down (e.g. main out of usage): try it now
+                try:
+                    _try_other_account(claude_status().get("reason", ""))
+                except Exception:
+                    pass
+    threading.Thread(target=reader, daemon=True).start()
+    for _ in range(100):                                 # wait up to ~10 s for the sign-in link
+        if rec["url"] or rec["state"] not in ("starting",):
+            break
+        time.sleep(0.1)
+    return {k: rec[k] for k in ("id", "account", "state", "url")}
+
+
+def login_code(lid: str, code: str) -> dict:
+    rec = LOGINS.get(lid)
+    if not rec:
+        raise ValueError("no sign-in in progress (start it again)")
+    code = code.strip()
+    if not code or len(code) > 400 or any(c in code for c in "\r\n\x00"):
+        raise ValueError("paste just the code Claude showed you")
+    os.write(rec["fd"], (code + "\r").encode())
+    return login_poll(lid)
+
+
+def login_poll(lid: str) -> dict:
+    rec = LOGINS.get(lid)
+    if not rec:
+        return {"id": lid, "state": "unknown"}
+    tail = rec["output"].strip().splitlines()[-1:] if rec["output"].strip() else []
+    return {"id": lid, "account": rec["account"], "state": rec["state"], "url": rec["url"],
+            "last_line": tail[0][:200] if tail else ""}
+
+
+def _maybe_switch_account(text: str) -> bool:
+    """Out of usage on the main account, auto-switch on, the backup signed in: move the brains to the backup."""
+    if not (cfg().get("claude_account") or {}).get("auto_switch") or account_state()["active"] != "main":
+        return False
+    line = next((ln.strip() for ln in (text or "").splitlines() if any(x in ln.lower() for x in LIMIT_SIGNS)), "")
+    if not line or not account_status("backup").get("logged_in"):
+        return False
+    set_account("backup", by="auto", why=f"the main account is out of usage ({line[:120]})")
+    return True
 
 
 # ---------------- local backup while Claude is unavailable ----------------
@@ -117,14 +314,37 @@ def claude_down(probe: bool = True) -> bool:
             STATUS_F.write_text(json.dumps({"down": False, "back_since": game_now()}))
             _note_chat("🧠 Claude is reachable again: the Fox and the owl are back on their Claude models.")
             return False
+        if _try_other_account(out or st.get("reason", "")):   # out of usage here, the other account answers
+            return False
     return True
 
 
-def _probe_claude(timeout=90) -> tuple[bool, str]:
+def _try_other_account(reason: str) -> bool:
+    """Claude is marked down because the active account is out of usage: if auto-switch is on and the other account
+    is signed in and answers, move the brains there (set_account clears the down mark). The backup may have been
+    signed in only after the main account ran out, so this is checked on every probe, not just at the moment it ran
+    out."""
+    if not (cfg().get("claude_account") or {}).get("auto_switch"):
+        return False
+    if not any(x in (reason or "").lower() for x in LIMIT_SIGNS):
+        return False                                   # an outage or a network error: another account won't help
+    other = "backup" if account_state()["active"] == "main" else "main"
+    if not account_status(other).get("logged_in"):
+        return False
+    ok, _ = _probe_claude(account=other)
+    if not ok:
+        return False
+    line = next((ln.strip() for ln in reason.splitlines() if any(x in ln.lower() for x in LIMIT_SIGNS)), reason)
+    set_account(other, by="auto", why=f"the {account_state()['active']} account is out of usage ({line[:120]})")
+    return True
+
+
+def _probe_claude(timeout=90, account: str | None = None) -> tuple[bool, str]:
     cmd = ["claude", "-p", "Reply with exactly: OK", "--output-format", "text", "--tools", "", "--strict-mcp-config",
            "--model", "haiku", *ISOLATION_ARGS]
     try:
-        p = subprocess.run(cmd, env=child_env({}), capture_output=True, text=True, timeout=timeout,
+        acct_env = account_env(account) if account else account_env(active_account(probe=False))
+        p = subprocess.run(cmd, env=child_env(acct_env), capture_output=True, text=True, timeout=timeout,
                            cwd=game.STATE.parent.parent, stdin=subprocess.DEVNULL)
     except Exception as e:
         return False, str(e)
@@ -135,11 +355,15 @@ def _probe_claude(timeout=90) -> tuple[bool, str]:
 def claude_failed(role: str, text: str, job: str | None = None) -> bool:
     """After a failed session: was it Claude being unavailable, and does this role have a backup? Then mark Claude
     down (the next resolve() uses the backup) and return True (the caller retries once)."""
-    if not looks_like_claude_down(text) or not backup_for(job or role):
+    if not looks_like_claude_down(text):
         return False
     c, _ = choice(role, job=job)
     if c["provider"] != "claude":
         return False                                   # it already ran on a local model
+    if _maybe_switch_account(text):                    # out of usage: the backup Claude account first
+        return True
+    if not backup_for(job or role):
+        return False
     mark_claude_down(next((ln.strip() for ln in text.splitlines() if looks_like_claude_down(ln)), text.strip())[:200])
     return True
 
@@ -197,6 +421,7 @@ def resolve(role: str, b: dict | None = None, job: str | None = None) -> tuple[d
     env, args = {}, []
     model = (c.get("model") or "").strip()
     if c["provider"] == "claude":
+        env = account_env()                              # which Claude account pays (main = ~/.claude)
         if model and model != "default":
             args += ["--model", model]
         fb = (c.get("fallback_model") or "").strip()
@@ -241,6 +466,8 @@ def not_reachable_hint(provider: str, url: str) -> str:
 def describe(role: str, b: dict | None = None, job: str | None = None) -> str:
     c, note = choice(role, b, job)
     s = f"{c['provider']}:{c.get('model') or 'default'}"
+    if c["provider"] == "claude":
+        s += f" account={account_state()['active']}"
     if (c.get("effort") or "default") != "default":
         s += f" effort={c['effort']}"
     return s + (f" ({note})" if note else "")
@@ -254,19 +481,20 @@ def shell(role: str, job: str | None = None) -> str:
         desc = describe(role, job=job)
     except Exception as e:                 # a broken brain setting must never stop the Fox: use Claude
         env, args, desc = {}, list(ISOLATION_ARGS), f"claude:default (brain setting error: {e})"
-    lines = [f"export {k}={shlex.quote(v)}" for k, v in {**ISOLATION_ENV, **env}.items()]
+    lines = [] if "CLAUDE_CONFIG_DIR" in env else ["unset CLAUDE_CONFIG_DIR"]
+    lines += [f"export {k}={shlex.quote(v)}" for k, v in {**ISOLATION_ENV, **env}.items()]
     lines += ["unset CLAUDE_CODE_SESSION_ID CLAUDE_CODE_MESSAGING_SOCKET CLAUDE_CODE_MESSAGING_TOKEN "
               "CLAUDE_CODE_CHILD_SESSION CLAUDECODE"]
     lines.append("BRAIN_ARGS=(" + " ".join(shlex.quote(a) for a in args) + ")")
     lines.append(f"BRAIN_DESC={shlex.quote(desc)}")
-    lines.append(f"BRAIN_LOCAL={'1' if env else '0'}")
+    lines.append(f"BRAIN_LOCAL={'1' if 'ANTHROPIC_BASE_URL' in env else '0'}")
     return "\n".join(lines)
 
 
 def local_note() -> str:
     return ("\n\n## Brain note (you run on a local model)\n"
-            "- The Robinhood connector tools are not available: read positions and prices with "
-            "`.venv/bin/python -m rh_individual.broker positions` / `price SYM`.\n"
+            "- The Robinhood connector tools are not available: wherever the instructions name one, use the broker "
+            "command the tool catalog lists for it (e.g. `.venv/bin/python -m rh_individual.broker account`).\n"
             "- Commands: copy them exactly as written in these instructions (`.venv/bin/python -m ...`). No variables, "
             "no absolute paths, no `&&`, no invented commands. If a command is refused, do NOT retry it: answer with "
             "what you have and say what you could not check. Keep it short: a few tool calls, then answer.\n")
@@ -292,7 +520,7 @@ ISOLATION_ENV = {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "CLAUDE_CODE_DISABLE_CL
 # Files they may never read, whatever else is allowed (deny rules beat allow rules): the developer's notes and
 # Claude Code's session transcripts and config, keys, and the user's other projects. Reading is also limited to
 # the project folder by the scripts' allowlists (Read(./**), not a bare Read).
-DENY_READ = ["~/.claude/projects/**/memory/**", "~/.claude/projects/**/*.jsonl", "~/.claude/*.json", "~/.claude.json",
+DENY_READ = ["~/.config/dreadfox/**", "~/.claude/projects/**/memory/**", "~/.claude/projects/**/*.jsonl", "~/.claude/*.json", "~/.claude.json",
              "~/.claude/CLAUDE.md", "~/.ssh/**", "~/.gnupg/**", "~/.config/rh_individual/**", "~/h1/**",
              "~/facility-desk/**", "~/engagements/**", "~/Documents/**", "~/Downloads/**", "~/Desktop/**"]
 ISOLATION_ARGS = ["--disable-slash-commands", "--settings", json.dumps(
@@ -308,6 +536,8 @@ def child_env(extra: dict | None = None) -> dict:
     path = env.get("PATH", "/usr/local/bin:/usr/bin:/bin")
     if local_bin not in path.split(":"):
         env["PATH"] = f"{local_bin}:{path}"
+    if "CLAUDE_CONFIG_DIR" not in (extra or {}):
+        env.pop("CLAUDE_CONFIG_DIR", None)               # the main account lives in ~/.claude
     return {**env, **ISOLATION_ENV, **(extra or {})}
 
 
@@ -338,7 +568,7 @@ def test(role: str, b: dict | None = None, timeout=180) -> tuple[bool, str]:
         env, args, _ = resolve(role, b)
     except ValueError as e:
         return False, str(e)
-    if env:                                          # local: is the server up and is the model there?
+    if "ANTHROPIC_BASE_URL" in env:                  # local: is the server up and is the model there?
         c, _ = choice(role, b)
         try:
             have = list_models(c["provider"], url=env["ANTHROPIC_BASE_URL"])
@@ -346,7 +576,7 @@ def test(role: str, b: dict | None = None, timeout=180) -> tuple[bool, str]:
             return False, not_reachable_hint(c["provider"], env["ANTHROPIC_BASE_URL"])
         if have and env["ANTHROPIC_MODEL"] not in have:
             return False, f"{env['ANTHROPIC_MODEL']} is not loaded on {c['provider']} (it has: {', '.join(have[:6])})"
-    if env:
+    if "ANTHROPIC_BASE_URL" in env:
         env = bridged(env, choice(role, b)[0]["provider"])
     cmd = ["claude", "-p", "Reply with exactly: OK", "--output-format", "text", "--tools", "", "--strict-mcp-config", *args]
     try:
@@ -380,11 +610,19 @@ def main(argv):
                 text += sys.stdin.read() if f == "-" else open(f, errors="replace").read()[-4000:]
             except OSError:
                 pass
+        before = account_state()["active"]
         ok = claude_failed(argv[1], text, job)
-        print("claude unavailable: retrying on the local backup" if ok else "not a Claude outage (or no backup)")
+        switched = account_state()["active"] != before
+        print(("claude out of usage: retrying on the backup Claude account" if switched else
+               "claude unavailable: retrying on the local backup") if ok else "not a Claude outage (or no backup)")
         return 0 if ok else 1
     elif argv and argv[0] == "forge-waits":            # exit 0: the forge should wait for Claude now
         return 0 if forge_waits_for_claude() else 1
+    elif argv and argv[0] == "account":                 # account [main|backup] : show or switch
+        if len(argv) > 1:
+            print(json.dumps(set_account(argv[1], by="user", why=" ".join(argv[2:]))))
+        else:
+            print(json.dumps({"active": account_state(), **{n: account_status(n) for n in ACCOUNTS}}, indent=1))
     elif argv and argv[0] == "status":
         st = claude_status()
         print(json.dumps(st) if st else '{"down": false}')

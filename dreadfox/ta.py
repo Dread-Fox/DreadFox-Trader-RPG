@@ -384,16 +384,26 @@ def i_macd_hist(S, fast, slow, signal):
     return _macd(S, fast, slow, signal)[2]
 
 
+def _vwap_day(d: str) -> str:
+    """The trading day a bar belongs to: from 4:00 ET (pre-market) to 4:00 ET the next day, so the evening and
+    overnight bars belong to the day they follow (for regular-session bars this is just their date)."""
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+    t = datetime.fromisoformat(d.replace("Z", "+00:00")).astimezone(ZoneInfo("America/New_York"))
+    return (t - timedelta(hours=4)).date().isoformat()
+
+
 def i_vwap(S):
-    """Session VWAP for intraday bars (resets each day); typical price on daily bars."""
+    """Session VWAP for intraday bars (resets each trading day at 4:00 ET); typical price on daily bars."""
     out, pv, vv, day = [], 0.0, 0.0, None
     for d, h, l, c, v in zip(S.d, S.h, S.l, S.c, S.v):
         tp = (h + l + c) / 3
         if len(d) <= 10:
             out.append(tp)
             continue
-        if d[:10] != day:
-            day, pv, vv = d[:10], 0.0, 0.0
+        k = _vwap_day(d)
+        if k != day:
+            day, pv, vv = k, 0.0, 0.0
         pv += tp * v
         vv += v
         out.append(pv / vv if vv else tp)

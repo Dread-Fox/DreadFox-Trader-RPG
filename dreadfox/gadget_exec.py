@@ -44,22 +44,23 @@ def _completed(rows: list, tf: str, now: float) -> list:
 
 def _data(rec: dict, sym: str, now: float, fresh_cache: dict) -> dict:
     """Archive bars + Robinhood's latest window for every timeframe the recipe reads (completed bars only)."""
-    tfs = {rec.get("tf", "1d")}
-    for c in rec["entry"] + rec["exit"].get("exit_on", []):
-        if c.get("tf"):
-            tfs.add(c["tf"])
+    tfs = set(recipes.timeframes(rec))
     out = {}
+    ext = rec.get("session") == "24h"                   # the same bars its backtest read
     for tf in tfs:
-        arch = {b["date"]: b for b in bars.load(sym, tf)}
+        arch = {b["date"]: b for b in bars.load(sym, tf, ext=ext)}
         if tf != "1d":
             k = (tf, sym)
             if k not in fresh_cache:
                 try:
-                    fresh_cache[k] = bars.fetch([sym], tf).get(sym, [])
+                    fresh_cache[k] = bars.fetch([sym], tf, bounds="24_5" if ext else "regular").get(sym, [])
                 except Exception:
                     fresh_cache[k] = []
-            for r in fresh_cache[k]:
-                arch[r[0]] = {"date": r[0], "open": r[1], "high": r[2], "low": r[3], "close": r[4], "volume": r[5]}
+            fresh = bars.with_flags(fresh_cache[k], tf) if ext else [
+                {"date": r[0], "open": r[1], "high": r[2], "low": r[3], "close": r[4], "volume": r[5]}
+                for r in fresh_cache[k]]
+            for b in fresh:
+                arch[b["date"]] = b
         out[tf] = _completed([arch[d] for d in sorted(arch)], tf, now)
     return out
 
@@ -77,11 +78,18 @@ def _fill(broker, res: dict, fallback: float) -> float:
 
 
 def _close(trade: dict, px: float, reason: str):
+    """Close the item's trade in the journal: every layer (scaling in records each buy as its own trade)."""
     from dreadfox import signals
-    stop_ref = trade["entry"] * (1 - game.cfg()["strategy"]["initial_stop_pct"] / 100)
-    game.append("close", trade_id=trade["trade_id"], exit=float(px), reason=reason,
-                r=signals.r_multiple(trade["entry"], stop_ref, float(px)), rule_breaks=[])
+    for lay in trade.get("layers") or [{"trade_id": trade["trade_id"], "entry": trade["entry"]}]:
+        stop_ref = lay["entry"] * (1 - game.cfg()["strategy"]["initial_stop_pct"] / 100)
+        game.append("close", trade_id=lay["trade_id"], exit=float(px), reason=reason,
+                    r=signals.r_multiple(lay["entry"], stop_ref, float(px)), rule_breaks=[])
     game.sync()
+
+
+def _first(tr: dict) -> float:
+    """The first buy's price: trails switch on from it, so a dip buy (a lower average cost) changes no trail."""
+    return float((tr.get("layers") or [{}])[0].get("entry") or tr["entry"])
 
 
 def _patience_level(rec: dict, sym: str, tr: dict, floor: float, ts: float, cache: dict):
@@ -94,7 +102,7 @@ def _patience_level(rec: dict, sym: str, tr: dict, floor: float, ts: float, cach
     S = recipes.Series(days, "1d")
     i = len(days) - 1
     a = S.atr(14)[i]
-    if not a or (tr["peak"] / tr["entry"] - 1) * 100 < pp["act_atr"] * a / S.c[i] * 100:
+    if not a or (tr["peak"] / _first(tr) - 1) * 100 < pp["act_atr"] * a / S.c[i] * 100:
         return None
     k = {"strong_up": pp["k_strong"], "up": pp["k_up"], "weakening": pp["k_weak"], "down": pp["k_down"]}.get(S.trend(i), pp["k_up"])
     return max(tr["peak"] - k * a, floor or 0)
@@ -128,12 +136,13 @@ def _tick(broker, positions: dict, quotes: dict, log=print, now: datetime | None
         return
     now = now or datetime.now(timezone.utc)
     et = now.astimezone(ET)
-    if et.weekday() >= 5 or not (et.replace(hour=9, minute=30, second=0) <= et <= et.replace(hour=16, minute=0, second=0)):
+    cfg, bt = gadgets.cfg(), backtest.settings()
+    ph = recipes.phase_of(now)                         # regular / extended / overnight / closed
+    if ph == "closed" or (ph != "regular" and cfg["trade_hours"] == "regular"):
         return
     if KILL.exists():
         return
     lib = gadgets.load()
-    cfg, bt = gadgets.cfg(), backtest.settings()
     ts = now.timestamp()
     fresh = {}
     open_trades = sum(1 for v in st.values() if v.get("trade"))
@@ -145,7 +154,14 @@ def _tick(broker, positions: dict, quotes: dict, log=print, now: datetime | None
         if not rec:
             continue
         s = st.setdefault(k, {})
+        if ph not in _hours(rec, sym, broker, cfg):    # e.g. the overnight market on a ticker that has none
+            continue
         px = (quotes.get(sym) or {}).get("price")
+        if ph != "regular" and hasattr(broker, "price"):
+            try:
+                px = broker.price(sym)                 # the live pre-market / after-hours / overnight price
+            except Exception:
+                pass
         if not px:
             continue
         ex, tf = rec["exit"], rec.get("tf", "1d")
@@ -163,7 +179,7 @@ def _tick(broker, positions: dict, quotes: dict, log=print, now: datetime | None
             why = None
             if ex["target_pct"] and px >= tr["entry"] * (1 + ex["target_pct"] / 100):
                 why = f"target +{ex['target_pct']:g}%"
-            elif ex["trail_pct"] and tr["peak"] >= tr["entry"] * (1 + ex["trail_after_pct"] / 100) and \
+            elif ex["trail_pct"] and tr["peak"] >= _first(tr) * (1 + ex["trail_after_pct"] / 100) and \
                     px <= max(tr["peak"] * (1 - ex["trail_pct"] / 100), floor or 0):
                 why = f"trailing stop {ex['trail_pct']:g}%"
             elif ex.get("patience") and (lvl := _patience_level(rec, sym, tr, floor, ts, fresh)) and px <= lvl:
@@ -172,18 +188,25 @@ def _tick(broker, positions: dict, quotes: dict, log=print, now: datetime | None
                 why = f"stop -{ex['stop_pct']:g}%"
             elif s.get("pending_exit"):
                 why = s["pending_exit"]
-            elif ex.get("flat_eod") and (et.hour, et.minute) >= (15, 58):
+            elif ex.get("flat_eod") and ph == "regular" and (et.hour, et.minute) >= (15, 58):
                 why = "flat by the close"
             if why and px >= floor:
                 try:
-                    res = broker.exit_market(sym, tr["qty"], f"gadget {g}: {why}")
-                    fill = _fill(broker, res, px)
+                    done, fill, _ = _order(broker, "sell", sym, tr["qty"], f"gadget {g}: {why}", ph, px)
+                    if done < tr["qty"]:                       # off-hours: only part filled (or none)
+                        if done > 0:
+                            _shrink(tr, done)
+                            log(f"gadget {g} {sym}: sold {done} of the position ({why}); the rest next time")
+                        s["pending_exit"] = why
+                        raise RuntimeError(f"{tr['qty']} shares still to sell")
                     _close(tr, fill, f"gadget {g}: {why}")
                     _tell(f"{gadgets.title(g, lib)} sold {tr['qty']} {sym} at {fill:.2f} ({why}; "
                           f"{(fill / tr['entry'] - 1) * 100:+.2f}%)")
                     log(f"gadget {g} {sym}: sold ({why})")
                     s.pop("trade")
                     s.pop("pending_exit", None)
+                    if ex.get("cooldown_bars"):
+                        s["cool"] = ex["cooldown_bars"]          # no new buy for this many bars
                     open_trades -= 1
                     tr = None
                 except Exception as e:
@@ -204,19 +227,52 @@ def _tick(broker, positions: dict, quotes: dict, log=print, now: datetime | None
             s["judged_day"] = et.date().isoformat()
         elif s.get("last_bar") == last:
             continue
-        s["last_bar"] = last
+        prev, s["last_bar"] = s.get("last_bar"), last
         ms = recipes.Multi(data, tf)
+        if tr and rec.get("session") == "24h" and tf != "1d" and ex["exit_on"]:
+            # the sell rules (and arming) also watch the extended-hours bars since the last look, as in the
+            # backtest; a sell decided there waits for the market (the price check above sells at the next tick)
+            dates = [b["date"] for b in base]
+            for j in range(dates.index(prev) + 1 if prev in dates else len(base) - 1, len(base)):
+                if not base[j].get("judge", True):
+                    hit = ms.exit_hit(ex["exit_on"], j, tr.setdefault("armed", {}))
+                    if hit and not s.get("pending_exit") and tr.get("bars", 0) >= ex.get("min_hold_bars", 0):
+                        s["pending_exit"] = "exit signal (outside regular hours)"
+        if not base[-1].get("judge", True) and ph == "regular":   # in regular hours, as in the backtest: no
+            continue                                   # decision on a bar that closed outside them (it feeds the
+        #                                                indicators); outside them items trade, so every bar decides
         i = len(base) - 1
         if tr:
             tr["bars"] = tr.get("bars", 0) + 1
-            if not s.get("pending_exit"):
+            hit = bool(ex["exit_on"]) and ms.exit_hit(ex["exit_on"], i, tr.setdefault("armed", {}))
+            if not s.get("pending_exit") and tr["bars"] >= ex.get("min_hold_bars", 0):
                 if ex["time_stop_bars"] and tr["bars"] >= ex["time_stop_bars"] and not (
                         ex.get("protect_uptrend") and ms.b.trend(i) in ("up", "strong_up")):
                     s["pending_exit"] = "time stop"
-                elif ex["exit_on"] and any(ms.check(c, i) for c in ex["exit_on"]):
+                elif hit:
                     s["pending_exit"] = "exit signal"
+            L = ex.get("max_layers", 1)
+            if L > 1:                                      # scaling in: a fresh buy signal adds a layer
+                sig = ms.entry(rec, i)
+                lays = tr.setdefault("layers", [{"trade_id": tr["trade_id"], "qty": tr["qty"], "entry": tr["entry"],
+                                                 "bar": 0}])
+                if (sig and not s.get("sig") and len(lays) < L and not s.get("pending_exit") and a is not None
+                        and tr["bars"] - lays[-1].get("bar", 0) >= ex.get("layer_gap_bars", 0)
+                        and px <= lays[-1]["entry"] * (1 - ex.get("add_below_pct", 0) / 100)):
+                    _add_layer(broker, log, g, lib, sym, tr, px, cfg, L, ph)
+                s["sig"] = sig
             continue
-        if open_trades >= cfg["max_open"] or not ms.all(rec["entry"], i):
+        if s.get("cool"):                              # cooldown after a sell, counted in decision bars
+            s["cool"] -= 1
+            continue
+        sig = ms.entry(rec, i)
+        s["sig"] = sig
+        if open_trades >= cfg["max_open"] or not sig:
+            continue
+        busy = next((k2.split("|")[0] for k2, v2 in st.items()
+                     if k2 != k and k2.split("|")[1] == sym and v2.get("trade")), None)
+        if busy:                                       # one item per ticker: another item's trade is still open there
+            log(f"gadget {g} {sym}: entry fired but {busy}'s trade on {sym} is still open")
             continue
         try:
             from dreadfox import wards
@@ -227,22 +283,109 @@ def _tick(broker, positions: dict, quotes: dict, log=print, now: datetime | None
             log(f"gadget {g} {sym}: entry fired but a ward blocks buys ({ward})")
             continue
         hp = game.sync()["sheet"]["hp"]
-        qty = int(hp * cfg["pct_of_hp"] / 100 // px)
+        qty = _size(broker, hp * cfg["pct_of_hp"] / 100 / ex.get("max_layers", 1), px, ph)
         if qty < 1:
             continue
         try:
-            res = broker.buy_market(sym, qty, f"gadget {g} {gadgets.title(g, lib)}: entry")
-            fill = _fill(broker, res, px)
+            qty, fill, oid = _order(broker, "buy", sym, qty, f"gadget {g} {gadgets.title(g, lib)}: entry", ph, px)
+            if qty < 1:
+                log(f"gadget {g} {sym}: entry fired but the {ph} limit order did not fill")
+                continue
             from dreadfox import raid
-            tid = raid.record_open(sym, qty, fill, "none", (res or {}).get("id", "dry-run"),
+            tid = raid.record_open(sym, qty, fill, "none", oid,
                                    rationale=f"gadget:{g} {gadgets.title(g, lib)}")
-            s["trade"] = {"trade_id": tid, "qty": qty, "entry": fill, "peak": fill, "bars": 0, "opened": now.isoformat()}
+            s["trade"] = {"trade_id": tid, "qty": qty, "entry": fill, "peak": fill, "bars": 0, "opened": now.isoformat(),
+                          "layers": [{"trade_id": tid, "qty": qty, "entry": fill, "bar": 0}]}
             open_trades += 1
-            _tell(f"{gadgets.title(g, lib)} bought {qty} {sym} at {fill:.2f} (its {tf} entry fired)")
+            _tell(f"{gadgets.title(g, lib)} bought {qty} {sym} at {fill:.2f} (its {tf} entry fired"
+                  + ("" if ph == "regular" else f", {ph} session") + ")")
             log(f"gadget {g} {sym}: bought {qty} at {fill:.2f}")
         except Exception as e:
             log(f"gadget {g} {sym}: buy refused: {e}")
     _save(st)
+
+
+def _hours(rec: dict, sym: str, broker, cfg: dict) -> set:
+    """The sessions an item may trade this ticker in: regular always. An item proven trading outside regular hours
+    (its recipe "hours": "24h") also trades pre-market 7:00-9:30 and after-hours 16:00-20:00 ET unless the setting
+    (gadgets.live.trade_hours) is regular, and the overnight market with 24h on tickers in Robinhood's 24 Hour
+    Market. Daily-bar items trade regular hours only."""
+    if rec.get("tf", "1d") == "1d" or cfg.get("trade_hours", "regular") == "regular" or rec.get("hours") != "24h":
+        return {"regular"}                             # only items proven trading outside regular hours do so
+    out = {"regular", "extended"}
+    if cfg["trade_hours"] == "24h":
+        try:
+            ok = broker.all_day_tradable(sym) if hasattr(broker, "all_day_tradable") else bars.all_day(sym)
+        except Exception:
+            ok = bars.all_day(sym)
+        if ok:
+            out.add("overnight")
+    return out
+
+
+def _size(broker, dollars: float, px: float, ph: str) -> int:
+    """Whole shares for a buy; overnight at most overnight.size_pct % of it (thin market, wide spreads)."""
+    if ph == "overnight" and hasattr(broker, "overnight_cfg"):
+        dollars *= broker.overnight_cfg()["size_pct"] / 100
+    return int(dollars // px)
+
+
+def _order(broker, side: str, sym: str, qty: int, reason: str, ph: str, px: float) -> tuple:
+    """Buy or sell for an item: a market order in regular hours; outside them a limit order walked from the
+    bid/ask midpoint (broker.session_order: guards, Oath, spread limit, unfilled rest cancelled).
+    Returns (shares filled, fill price, order id)."""
+    if ph == "regular":
+        res = broker.buy_market(sym, qty, reason) if side == "buy" else broker.exit_market(sym, qty, reason)
+        return qty, _fill(broker, res, px), (res or {}).get("id", "dry-run")
+    r = broker.session_order(side, sym, qty, reason)
+    return int(r.get("filled") or 0), float(r.get("avg_price") or px), r.get("order_id") or "dry-run"
+
+
+def _shrink(tr: dict, sold: int):
+    """Part of an item's position was sold (an off-hours limit filled partly): take the shares off its newest
+    layers first."""
+    tr["qty"] -= sold
+    left = sold
+    for lay in reversed(tr.get("layers") or []):
+        take = min(lay["qty"], left)
+        lay["qty"] -= take
+        left -= take
+        if not left:
+            break
+
+
+def _add_layer(broker, log, g: str, lib: dict, sym: str, tr: dict, px: float, cfg: dict, L: int,
+               ph: str = "regular"):
+    """Scaling in: buy one more layer (1/L of the full size) into an item's open trade. The trade's entry becomes
+    the average cost, the trail keeps running from the peak since the first buy, and the layer is its own journal trade."""
+    from dreadfox import raid, wards
+    try:
+        if wards.blocking():
+            log(f"gadget {g} {sym}: add skipped, a ward blocks buys")
+            return
+    except Exception:
+        pass
+    hp = game.sync()["sheet"]["hp"]
+    qty = _size(broker, hp * cfg["pct_of_hp"] / 100 / L, px, ph)
+    if qty < 1:
+        return
+    try:
+        qty, fill, oid = _order(broker, "buy", sym, qty,
+                                f"gadget {g} {gadgets.title(g, lib)}: add layer {len(tr['layers']) + 1}", ph, px)
+        if qty < 1:
+            log(f"gadget {g} {sym}: add fired but the {ph} limit order did not fill")
+            return
+        tid = raid.record_open(sym, qty, fill, "none", oid,
+                               rationale=f"gadget:{g} {gadgets.title(g, lib)} layer {len(tr['layers']) + 1}")
+        tr["layers"].append({"trade_id": tid, "qty": qty, "entry": fill, "bar": tr.get("bars", 0)})
+        tot = sum(x["qty"] for x in tr["layers"])
+        tr["entry"] = sum(x["qty"] * x["entry"] for x in tr["layers"]) / tot
+        tr["qty"], tr["peak"] = tot, max(tr.get("peak", fill), fill)
+        _tell(f"{gadgets.title(g, lib)} added {qty} {sym} at {fill:.2f} (buy {len(tr['layers'])} of {L}; "
+              f"average {tr['entry']:.2f})")
+        log(f"gadget {g} {sym}: added layer {len(tr['layers'])} ({qty} at {fill:.2f})")
+    except Exception as e:
+        log(f"gadget {g} {sym}: add refused: {e}")
 
 
 # ---------------- what the Fox must know about his gadgets at work ----------------

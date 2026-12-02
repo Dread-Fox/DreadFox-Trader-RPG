@@ -11,6 +11,10 @@ Rules of the replay
   sits below the floor. A position can stay open (marked to market) for a long time: that is the cost
   of the Oath and it shows in drawdown, exposure and the still-open line.
 - One position per ticker; returns compound per ticker (all-in), marked to market daily.
+- Around-the-clock bars (bars.py, extended_hours_indicators): indicators see every bar (pre-market, after-hours,
+  overnight), but entries, exit_on and time stops are decided only at bars that END during regular hours, fills
+  happen on regular-session bars, and stops / targets / trailing stops only trigger on bars overlapping the
+  regular session (an overnight gap fills at the next regular open). The time stop counts decision bars.
 
   .venv/bin/python -m dreadfox.backtest baseline SYM [SYM...]
   .venv/bin/python -m dreadfox.backtest run '<recipe json>' SYM [SYM...]
@@ -29,35 +33,142 @@ def settings() -> dict:
     c = game.cfg()
     ip = c.get("iron_purse", {})
     st = c.get("warden", {}).get("study", {})
+    lv = c.get("gadgets", {}).get("live", {})
     return {"oath": bool(ip.get("enabled", True)), "min_lock_pct": float(ip.get("min_lock_pct", 0.5)),
-            "cost_bps": float(st.get("cost_bps", 5))}
+            "cost_bps": float(st.get("cost_bps", 5)),
+            # when enchanted items may trade (gadgets.live.trade_hours): regular, extended (+ pre-market and
+            # after-hours) or 24h (+ the overnight market where the ticker trades in it); off-hours fills cost more
+            "trade_hours": str(lv.get("trade_hours", "regular")),
+            "ext_cost_bps": float(lv.get("extended_cost_bps", 10))}
+
+
+def hours_of(recipe: dict, st: dict) -> str:
+    """When this strategy's orders may fill: outside regular hours only if it was proven that way (its "hours":
+    "24h") and as far as the setting allows (gadgets.live.trade_hours)."""
+    return st.get("trade_hours", "regular") if (recipe or {}).get("hours") == "24h" else "regular"
+
+
+def try_hours(recipe: dict, data, st: dict, res: dict | None = None, series=None, ext_series=None) -> tuple:
+    """The same strategy trading regular hours only and trading outside them too (when the setting allows it and
+    the strategy is intraday); the better result on the same window wins. (recipe, result, {hours: summary} or
+    None when only one was possible). series / ext_series: prepared Multis for the two (evolve)."""
+    base = recipe.get("tf", "1d")
+    if st.get("trade_hours", "regular") == "regular" or base == "1d" or not isinstance(data, dict) \
+            or not data.get(f"24h:{base}"):
+        return recipe, res if res is not None else evaluate(recipe, data, st, series=series), None
+    reg = recipes.validate({**recipe, "hours": "regular"})
+    ext = recipes.validate({**recipe, "hours": "24h"})
+    r_reg = res if res is not None and recipe.get("hours") != "24h" else evaluate(reg, data, st, series=series)
+    r_ext = evaluate(ext, data, st, series=ext_series)
+    got = {k: (r, v) for k, (r, v) in {"regular": (reg, r_reg), "24h": (ext, r_ext)}.items() if v}
+    if not got:
+        return recipe, None, None
+    win = "regular" if "regular" in got else "24h"
+    if "24h" in got and "regular" in got:                # the proven way stays unless the other is at least as good
+        e, g_ = got["24h"][1], got["regular"][1]          # on the whole history AND out of sample, with no deeper
+        stuck = min(0.0, (e["full"].get("open") or {}).get("unrealized_pct", 0.0))   # trade stuck open
+        if e["full"]["score"] >= g_["full"]["score"] and e["out_of_sample"]["score"] >= g_["out_of_sample"]["score"] \
+                and stuck > -float(game.cfg().get("warden", {}).get("study", {}).get("max_open_loss_pct", 10)):
+            win = "24h"
+    info = {k: {"score": v["full"]["score"], "oos": v["out_of_sample"]["score"], "trades": v["full"]["trades"],
+                "oos_trades": v["out_of_sample"]["trades"]} for k, (_, v) in got.items()}
+    return got[win][0], got[win][1], (info if len(got) > 1 else None)
+
+
+def warmup(ms) -> int:
+    """The first bar a replay may trade at: WARMUP bars in. With regular-hours indicators on around-the-clock fill
+    bars, WARMUP of the regular bars (the same start as the regular-hours replay)."""
+    if getattr(ms, "split", False):
+        return next((i for i in range(len(ms.b.bars)) if (ms.idx(ms.base, i) or 0) >= WARMUP), len(ms.b.bars))
+    return WARMUP
+
+
+def series_for(data, recipe_or_session, base: str, hours: str = "regular"):
+    """The recipes.Multi a strategy is replayed on: the bars its indicators read (view) and, when items trade
+    outside regular hours, the sessions its orders may fill in (Multi.hours). A strategy with regular-hours
+    indicators then fills on the around-the-clock bars of its timeframe (Multi(fill=...)): it decides when a
+    regular bar closes and its price exits (target, trail, stop) watch every bar."""
+    sess = recipe_or_session if isinstance(recipe_or_session, str) else (recipe_or_session or {}).get("session")
+    v = view(data, sess)
+    fill = None
+    if hours != "regular" and base != "1d" and isinstance(data, dict) and sess != "24h" and data.get(f"24h:{base}"):
+        first = (v.get(base) or [{}])[0].get("date", "")
+        fill = [x for x in data[f"24h:{base}"] if x["date"] >= first]   # the same window as its indicators
+    ms = recipes.Multi(v, base, fill=fill)
+    allowed = {"regular"}
+    if hours in ("extended", "24h") and base != "1d":
+        allowed.add("extended")
+        if hours == "24h" and isinstance(data, dict) and data.get("meta:all_day"):
+            allowed.add("overnight")
+    ms.hours = allowed if len(allowed) > 1 else None
+    return ms
+
+
+def view(data, recipe_or_session) -> dict:
+    """The bars a strategy reads: {tf: bars}. data from data_for() holds both archives (regular under "tf",
+    around-the-clock under "24h:tf"); a 24h strategy gets the around-the-clock ones where they exist."""
+    if not isinstance(data, dict):
+        return {"1d": data}
+    sess = recipe_or_session if isinstance(recipe_or_session, str) else (recipe_or_session or {}).get("session")
+    reg = {tf: b for tf, b in data.items() if ":" not in tf and isinstance(b, list)}
+    if sess != "24h":
+        return reg
+    return {tf: data.get(f"24h:{tf}") or b for tf, b in reg.items()}
 
 
 def run(recipe: dict, data, start: int = 0, end: int | None = None, oath: bool = True,
-        min_lock_pct: float = 0.5, cost_bps: float = 5.0, series=None, keep_curve: bool = False) -> dict:
-    """Replay one recipe. data: {tf: bars} (or a plain daily bar list); series: a prepared recipes.Multi."""
+        min_lock_pct: float = 0.5, cost_bps: float = 5.0, series=None, keep_curve: bool = False,
+        hours: str = "regular", ext_cost_bps: float = 0.0) -> dict:
+    """Replay one recipe. data: {tf: bars} (or a plain daily bar list); series: a prepared recipes.Multi
+    (series_for). hours: when orders may fill (regular / extended / 24h); off-hours fills cost ext_cost_bps more."""
     base = recipe.get("tf", "1d")
     if series is None:
-        series = recipes.Multi(data if isinstance(data, dict) else {"1d": data}, base)
+        series = series_for(data, recipe, base, hours)
     ms = series
     s = ms.b
     bars = s.bars
     ex = recipe["exit"]
     n = len(bars) if end is None else min(end, len(bars))
-    first = max(start, WARMUP)
+    first = max(start, warmup(series))
     k = cost_bps / 10000
     intraday = base != "1d"
-    pos, pending_entry, trades, curve = None, False, [], []
+    pos, pending_entry, trades, curve, cool = None, False, [], [], 0
+    L = ex.get("max_layers", 1)                                  # scaling in (1 = one buy per position)
+    watch_ext = recipe.get("session") == "24h" and bool(ex["exit_on"])   # sell rules also watch extended hours
+    prev_sig = False
     equity, peak_eq, max_dd, days_in, last_mtm = 1.0, 1.0, 0.0, 0, 1.0
     atr14 = s.atr(14)
+    rth, judge = s.rth, s.judge
+    H = ms.hours                                                 # trading outside regular hours
+    kx = k + ext_cost_bps / 10000
+    if H:
+        ph = s.phases()
+        can = [p in H for p in ph]                               # an order can fill at this bar's open
+        new = [True] * len(bars)
+        if ms.split:                                             # regular-hours indicators: decide when one closes
+            new = [i == 0 or ms.idx(base, i) != ms.idx(base, i - 1) for i in range(len(bars))]
+        dec = [new[i] and i + 1 < len(bars) and can[i + 1] for i in range(len(bars))]
+        kf = [k if p == "regular" else kx for p in ph]
+        rth_, judge = can, dec
+    else:
+        rth_, kf = rth, None
     for i in range(first, n):
         o, h, l, c = s.o[i], s.h[i], s.l[i], s.c[i]
-        session_end = intraday and (i == len(bars) - 1 or s.d[i + 1][:10] != s.d[i][:10])
-        if pos is None and pending_entry:
-            pos = {"i": i, "date": s.d[i], "cost": o * (1 + k), "px": o, "peak": o, "pending_exit": None,
-                   "atr": atr14[i - 1] or 0.0}
+        session_end = intraday and rth[i] and (i == len(bars) - 1 or s.d[i + 1][:10] != s.d[i][:10] or not rth[i + 1])
+        ki = kf[i] if kf else k
+        if pos is None and pending_entry and rth_[i]:
+            pos = {"i": i, "date": s.d[i], "cost": o * (1 + ki), "px": o, "peak": o, "pending_exit": None,
+                   "atr": atr14[i - 1] or 0.0, "held": 0, "armed": {}, "n": 1, "frac": 1 / L, "last_px": o, "px0": o,
+                   "last_i": i}
+        elif pos is not None and pending_entry and rth_[i]:      # another layer: equal money, so average costs
+            m_ = pos["n"]                                        # are harmonic means
+            pos["cost"] = (m_ + 1) / (m_ / pos["cost"] + 1 / (o * (1 + ki)))
+            pos["px"] = (m_ + 1) / (m_ / pos["px"] + 1 / o)
+            pos.update(n=m_ + 1, frac=(m_ + 1) / L, last_px=o, last_i=i)   # the trail keeps its peak (the user, 2026-12-02)
         pending_entry = False
-        if pos is not None:
+        if pos is not None and not rth_[i]:                      # outside the trading hours: nothing can fill
+            pass
+        elif pos is not None:
             floor = pos["px"] * (1 + min_lock_pct / 100) if oath else None
             out, why = None, ""
             if pos["pending_exit"]:                                  # decided at the previous close
@@ -73,12 +184,14 @@ def run(recipe: dict, data, start: int = 0, end: int | None = None, oath: bool =
                     stops.append(pos["px"] - ex["atr_stop"] * pos["atr"])
                 pp = ex.get("patience")
                 if pp and i >= 1 and (a_ := s.atr(14)[i - 1]):     # Hunter's Patience: k x ATR by trend
-                    if (pos["peak"] / pos["px"] - 1) * 100 >= pp["act_atr"] * a_ / s.c[i - 1] * 100:
+                    if (pos["peak"] / pos["px0"] - 1) * 100 >= pp["act_atr"] * a_ / s.c[i - 1] * 100:
                         k_ = {"strong_up": pp["k_strong"], "up": pp["k_up"], "weakening": pp["k_weak"],
                               "down": pp["k_down"]}.get(s.trend(i - 1), pp["k_up"])
                         t_ = pos["peak"] - k_ * a_
                         stops.append(max(t_, floor) if floor is not None else t_)
-                if ex["trail_pct"] and pos["peak"] >= pos["px"] * (1 + ex["trail_after_pct"] / 100):
+                # trails switch on from the FIRST buy's price: a dip buy lowers the average cost, but it neither
+                # restarts a running trail nor switches on one that was not running (the user, 2026-12-02)
+                if ex["trail_pct"] and pos["peak"] >= pos["px0"] * (1 + ex["trail_after_pct"] / 100):
                     t = pos["peak"] * (1 - ex["trail_pct"] / 100)
                     stops.append(max(t, floor) if floor is not None else t)
                 stop = max(stops) if stops else None
@@ -90,24 +203,42 @@ def run(recipe: dict, data, start: int = 0, end: int | None = None, oath: bool =
                 elif ex.get("flat_eod") and session_end and (floor is None or c >= floor):
                     out, why = c, "flat by the close"
             if out is not None:
-                ret = out * (1 - k) / pos["cost"] - 1
+                ret = (out * (1 - ki) / pos["cost"] - 1) * pos["frac"]
                 equity *= 1 + ret
                 trades.append({"in": pos["date"], "out": s.d[i], "ret_pct": round(ret * 100, 2),
                                "bars": i - pos["i"], "why": why, "px_in": round(pos["px"], 4), "px_out": round(out, 4),
-                               "i_in": pos["i"], "i_out": i})
+                               "i_in": pos["i"], "i_out": i, "layers": pos["n"]})
                 pos = None
+                cool = ex.get("cooldown_bars", 0)
             else:
                 pos["peak"] = max(pos["peak"], h)
-                held = i - pos["i"] + 1
-                if not pos["pending_exit"]:
-                    if ex["time_stop_bars"] and held >= ex["time_stop_bars"] and not (
-                            ex.get("protect_uptrend") and s.trend(i) in ("up", "strong_up")):
-                        pos["pending_exit"] = "time stop"
-                    elif ex["exit_on"] and any(ms.check(cnd, i) for cnd in ex["exit_on"]):
-                        pos["pending_exit"] = "exit signal"
-        if pos is None and i < n - 1 and ms.all(recipe["entry"], i):
+        if pos is not None and judge[i]:                         # decisions at bars that end in regular hours
+            pos["held"] += 1
+            held = pos["held"]
+            hit = bool(ex["exit_on"]) and ms.exit_hit(ex["exit_on"], i, pos["armed"])   # arming never skips a bar
+            if not pos["pending_exit"] and held >= ex.get("min_hold_bars", 0):
+                if ex["time_stop_bars"] and held >= ex["time_stop_bars"] and not (
+                        ex.get("protect_uptrend") and s.trend(i) in ("up", "strong_up")):
+                    pos["pending_exit"] = "time stop"
+                elif hit:
+                    pos["pending_exit"] = "exit signal"
+        elif pos is not None and watch_ext:                      # pre-market, after-hours, overnight: the sell rules
+            hit = ms.exit_hit(ex["exit_on"], i, pos["armed"])    # (and arming) still watch; a sell waits for the open
+            if hit and not pos["pending_exit"] and pos["held"] >= ex.get("min_hold_bars", 0):
+                pos["pending_exit"] = "exit signal (outside regular hours)"
+        if pos is None and judge[i] and cool:                    # cooldown after a sell
+            cool -= 1
+        elif pos is None and i < n - 1 and judge[i] and ms.entry(recipe, i):
             pending_entry = True
-        mtm = equity * (c * (1 - k) / pos["cost"]) if pos else equity
+        elif L > 1 and judge[i]:                                 # scaling in: a fresh signal adds a layer
+            sig = pos is not None and ms.entry(recipe, i)
+            if (sig and not prev_sig and pos["n"] < L and i < n - 1 and not pos["pending_exit"]
+                    and i - pos["last_i"] >= ex.get("layer_gap_bars", 0)
+                    and c <= pos["last_px"] * (1 - ex.get("add_below_pct", 0) / 100)):
+                pending_entry = True
+        if L > 1 and judge[i]:
+            prev_sig = ms.entry(recipe, i)
+        mtm = equity * (1 + (c * (1 - k) / pos["cost"] - 1) * pos["frac"]) if pos else equity
         days_in += 1 if pos else 0
         peak_eq = max(peak_eq, mtm)
         max_dd = max(max_dd, (peak_eq - mtm) / peak_eq * 100)
@@ -122,7 +253,8 @@ def run(recipe: dict, data, start: int = 0, end: int | None = None, oath: bool =
     open_ = None
     if pos:
         open_ = {"in": pos["date"], "bars": n - 1 - pos["i"],
-                 "unrealized_pct": round((s.c[n - 1] * (1 - k) / pos["cost"] - 1) * 100, 2)}
+                 "unrealized_pct": round((s.c[n - 1] * (1 - k) / pos["cost"] - 1) * pos["frac"] * 100, 2),
+                 "layers": pos["n"]}
     return {"trades": len(trades), "win_rate": round(len(wins) / len(rets) * 100, 1) if rets else None,
             "avg_trade_pct": round(sum(rets) / len(rets), 2) if rets else None,
             "net_closed_pct": round(sum(rets), 2),
@@ -167,13 +299,14 @@ def evaluate(recipe: dict, data, st: dict | None = None, series=None, since: str
     """Full, in-sample and out-of-sample results on one ticker (None if too little data).
     data: {tf: bars} or a daily bar list. since: only judge bars from this date (same window as a rival)."""
     st = st or settings()
-    ms = series or recipes.Multi(data if isinstance(data, dict) else {"1d": data}, recipe.get("tf", "1d"))
+    ms = series or series_for(data, recipe, recipe.get("tf", "1d"), hours_of(recipe, st))
     n = len(ms.b.bars)
-    lo = max(WARMUP, start_index(ms, since))
+    lo = max(warmup(ms), start_index(ms, since))
     if n - lo < min_bars:
         return None
     split = lo + int((n - lo) * (1 - OOS_FRACTION))
-    kw = dict(oath=st["oath"], min_lock_pct=st["min_lock_pct"], cost_bps=st["cost_bps"], series=ms)
+    kw = dict(oath=st["oath"], min_lock_pct=st["min_lock_pct"], cost_bps=st["cost_bps"], series=ms,
+              ext_cost_bps=st.get("ext_cost_bps", 0.0))
     full = run(recipe, None, start=lo, **kw)
     ins = run(recipe, None, start=lo, end=split, **kw)
     oos = run(recipe, None, start=split, **kw)
@@ -227,7 +360,12 @@ baseline_recipe = fox_classic          # the benchmark every new strategy must b
 def data_for(sym: str, tfs: list | None = None) -> dict:
     """{tf: bars} from the archive for one ticker."""
     from dreadfox import bars as archive
-    return {tf: b for tf in (tfs or archive.ORDER) if (b := archive.load(sym, tf))}
+    out = {tf: b for tf in (tfs or archive.ORDER) if (b := archive.load(sym, tf))}
+    for tf in tfs or archive.ORDER:                     # the around-the-clock bars, for strategies that read them
+        if tf != "1d" and (e := archive.load(sym, tf, ext=True)) and e[-1].get("rth") is not None:
+            out[f"24h:{tf}"] = e
+    out["meta:all_day"] = archive.all_day(sym)          # trades in Robinhood's overnight 24 Hour Market
+    return out
 
 
 def bars(symbols: list, max_age_h: float = 18, rh=None) -> dict:

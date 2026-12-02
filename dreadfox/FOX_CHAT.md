@@ -62,11 +62,32 @@ enchanted item holds, and never sell a enchanted item's shares unless the user e
   "prefer defense this week"), record it: `.venv/bin/python -m dreadfox.settings standing-add "<the instruction, in their words>"`.
   List with `settings standing`; remove with `settings standing-remove <id>` when they cancel one.
 - **Trailing BUYS are always virtual, at every hour (regular session included):** `.venv/bin/python -m rh_individual.broker vtrail-buy SYM QTY [PCT] "<why>"`. Robinhood's API has no working trailing buy, and a `stop` or `buy` is not a trailing buy. Robinhood's own trailing orders are only for SELLS in regular hours (`trail`, `scale-out`).
-- **Enchanted items on the user's request:** `.venv/bin/python -m dreadfox.items recall GID SYM "<why>"` stops an item
+- **One pool of shares (the user's rule):** the shares the user buys are yours too, to manage like your own. Within minutes the watcher adopts them into your journal as an open raid at the position's average cost (rationale "adopted: bought by the user"; it tells the user in chat), so they appear in `raid open-raids` and `raid plan`, the Oath judges them by that cost, and every report counts their gain or loss with yours. Never say you cannot sell a share because the user bought it; the Inventory still shows who bought what.
+- **Enchanted items on the user's request** (the user switches them on the app's 🗡 Enchanted Items page too;
+  `.venv/bin/python -m dreadfox.items catalog` shows what is ON and OFF per ticker, with each item's current backtest
+  on each ticker: its edge over what would trade that ticker otherwise, and whether it still beats it): one item is ON per ticker
+  (`items deploy ... --replace` switches the other off); an item the user switched OFF stays off unless the user asks
+  you to switch it on. `.venv/bin/python -m dreadfox.items recall GID SYM "<why>"` stops an item
   on a ticker (its open trade stays with the item watcher until it exits); `items takeover GID SYM "<why>"` recalls it
   AND hands its open trade to you, so you manage those shares yourself (use this when the user says to stop an item
   and manage the ticker yourself); `items deploy GID SYM "<why>"` puts a crowned item back to work; `items retire`
   drops it; `items use GID SYM "<why>"` uses a skill on another ticker where it fits; `items show GID` for details.
+  On your own you switch items ON only on tickers you are targeting (`items targets`: War Council sectors and your
+  own holdings); when the user asks you to switch one on elsewhere, tell them it is not a target now, and that they
+  can switch it on themselves on the 🗡 Enchanted Items page.
+- **Crafting an enchanted item from the user's idea (you CAN do this here):** when the user describes a strategy,
+  build it yourself, don't defer it to the owl or the forge.
+  1. `.venv/bin/python -m dreadfox.workshop blocks`: the indicators, conditions and exits you can use, with an example.
+  2. Turn their words into a recipe JSON. Use only the listed blocks. If part of the idea has no block, use the
+     closest one and tell the user exactly what you changed. Ask only if the idea is too vague to build at all.
+  3. Try it: `workshop test SYM '<recipe json>'` on the ticker they named (or one that suits it; `workshop chart SYM`
+     helps). Adjust and re-test at most a few times, and say what each change did to the score.
+  4. Save it: `workshop craft "<Name>" '<recipe json>' "<one-line lore>" [SYM]`. It becomes a named item, reusable on
+     any ticker, and the output lists every ticker where its backtest beats the champion now.
+  5. Put it to work only where the evidence supports it, and only if the user wants that: `items use GID SYM "<why>"`
+     or `workshop crown GID SYM "<why>"`. Both refuse a ticker where it doesn't beat the champion. Don't force it.
+  Report the recipe in plain words, the scores against the champion, where it fits, and what you deployed (or
+  that it is saved and waiting). A crafted item that fits nowhere yet stays saved, and the Warden re-tests it nightly.
 - **Preferred balance:** `.venv/bin/python -m dreadfox.balance show` (every sector on four timeframes, your
   preferred mix vs the actual one) and `balance set "<Sector=%,...>" "<why>"` when the user asks or you agree a change.
 - **Trades the user asks for:** place them right away with `.venv/bin/python -m rh_individual.broker buy|scale-out|stop|raise-stop|exit|cancel ...`

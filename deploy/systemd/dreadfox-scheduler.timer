@@ -1,8 +1,8 @@
 [Unit]
-Description=Dread Fox scheduler: weekdays 05:30 Mountain (before the earliest session)
+Description=Dread Fox scheduler: every day at 00:05 Mountain, book the day's sessions (Control -> Sessions)
 
 [Timer]
-OnCalendar=Mon..Fri 05:30
+OnCalendar=*-*-* 00:05:00 America/Denver
 Persistent=true
 AccuracySec=1min
 

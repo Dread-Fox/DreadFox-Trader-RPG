@@ -2,8 +2,10 @@
 
 The owl (DREADFOX_WORKSHOP_SOURCE=owl, his only tool):
   workshop briefing | families | chart SYM
-  workshop evolve SYM fam1,fam2[,fam3] [--tf ..] [--filter ..] [--style uptrend_swing]
-                                    up to 3 tries per ticker per night; the best try is kept
+  workshop evolve SYM fam1,fam2[,fam3] [--tf ..] [--filter ..[,..]] [--style uptrend_swing|multi_tf]
+                                    up to 3 tries per ticker per night; the best try is kept. multi_tf: 2-3
+                                    timeframes, each with its own rules, buying when they agree (all or 2 of 3);
+                                    fam@tf pins families to timeframes (ma@1d,macd@1h,rsi@30m)
   workshop submit SYM "<Name>" "<explanation for the Fox>"
                                     name tonight's best try as an ENCHANTED ITEM (its kind follows the ticker:
                                     `workshop identity SYM`) and hand it to the Fox as a BLUEPRINT (counts toward
@@ -21,10 +23,15 @@ The Fox (DREADFOX_WORKSHOP_SOURCE=fox, in his forge session):
   workshop crown <L-...> SYM "<Name>" "<why>"   the same for his own lab run, named by him
   workshop crown-qualifying         the rule (run at the start of every forge): on every ticker the best challenger
                                     that clears the bar (blueprints, waiting items, former champions) is crowned
+The Warden in chat with the user (DREADFOX_WORKSHOP_SOURCE=warden): briefing, families, chart, identity, evolve and
+test run in the lab (L-..., no quota, tonight's hunt untouched), blueprints / blueprint to read, and
+  workshop propose L-... "<Name>" "<explanation>"   hand a lab run to the Fox as a blueprint (only when the user
+                                    agrees); it joins the current hunt's line-up, so the Fox's forge meets it
 Champions: each ticker's best strategy so far. Fox Classic (his own rules) until a gadget beats it.
 """
 import json
 import os
+import re
 import sys
 import time
 from datetime import datetime, timezone
@@ -132,10 +139,32 @@ def min_days() -> dict:
 
 def usable_tfs(data: dict) -> list:
     md = min_days()
-    return [tf for tf in recipes.TFS if tf in data and len({b["date"][:10] for b in data[tf]}) >= md[tf]]
+    from dreadfox import bars as _bars
+    return [tf for tf in recipes.TFS
+            if max(_bars.sessions(data.get(tf) or []), _bars.sessions(data.get(f"24h:{tf}") or [])) >= md[tf]]
 
 
 # ---------------- commands ----------------
+
+def plan_setup(fams: list, tf: str, filters: list | None, style: str, ok: list) -> tuple:
+    """fam@tf pairs and the multi_tf style, before breeding: (families, tf, filters, style). The trading timeframe is
+    the finest named; with multi_tf and no coarser timeframes given, up to two usable ones are added (a middle one
+    and the daily)."""
+    fams, tf, filters, plan = evolve.parse_plan(fams, tf, filters)
+    if plan:
+        bad = [t for t in {tf, *filters} if t not in ok]
+        if bad:
+            raise ValueError(f"too little history yet on {', '.join(sorted(bad))} (usable: {', '.join(ok) or 'none'})")
+        return [f"{f}@{t}" for f, t in plan], tf, filters, "multi_tf"
+    filters = [f for f in (filters or []) if f in ok]
+    if style == "multi_tf" and not filters:
+        coarser = [t for t in ok if recipes.TFS.index(t) > recipes.TFS.index(tf)]
+        mid = [t for t in coarser if t != "1d"]
+        filters = ([mid[len(mid) // 2]] if mid else []) + (["1d"] if "1d" in coarser else [])
+        if not filters:
+            raise ValueError(f"multi_tf: no coarser timeframe with enough history than {tf} (usable: {', '.join(ok)})")
+    return fams, tf, filters, style
+
 
 def briefing(syms: list | None = None) -> str:
     log_event("briefing", "", "read the briefing")
@@ -196,7 +225,7 @@ def _summary(res: dict) -> str:
 
 
 def do_evolve(sym: str, fams: list, tf: str = "1d", filters: list | None = None, style: str = "free") -> str:
-    if source() in ("fox", "user"):                        # the Fox and you breed in the lab: no quota, no tries
+    if source() in ("fox", "user", "warden"):              # the Fox, you and the Warden's chat breed in the lab: no quota
         rec = lab_evolve(sym, fams, tf, filters or [], style, by=source())
         return _lab_summary(rec)
     sym = sym.upper()
@@ -208,9 +237,12 @@ def do_evolve(sym: str, fams: list, tf: str = "1d", filters: list | None = None,
         return f"{sym}: {MAX_TRIES} tries used; name and submit the best one with `workshop submit {sym} ...`."
     data = backtest.data_for(sym)
     ok = usable_tfs(data)
+    try:
+        fams, tf, filters, style = plan_setup(fams, tf, filters, style, ok)
+    except ValueError as e:
+        return f"{sym}: {e}"
     if tf not in ok:
         return f"{sym}: {tf} has too little history yet (usable: {', '.join(ok) or 'none'})."
-    filters = [f for f in (filters or []) if f in ok]
     ancestors = [p["recipe"] for p in history(sym, 5) if p.get("recipe")]
     ancestors += [p["recipe"] for p in sorted(history(None, 60), key=lambda p: -(p.get("margin") or 0))[:3]
                   if p.get("recipe")]
@@ -233,7 +265,9 @@ def do_evolve(sym: str, fams: list, tf: str = "1d", filters: list | None = None,
             "trades": du["challenger"]["full"]["trades"] if du["challenger"] else 0,
             "oos_trades": du["challenger"]["out_of_sample"]["trades"] if du["challenger"] else 0,
             "champion_score": du["champion"]["full"]["score"] if du["champion"] else None,
-            "margin": du.get("margin"), "beats": du.get("beats"), "rules": recipes.describe(r), "ts": _now()}
+            "margin": du.get("margin"), "beats": du.get("beats"), "rules": recipes.describe(r), "ts": _now(),
+            **({"sessions": out["sessions"]} if out.get("sessions") else {}),
+            **({"hours": out["hours"]} if out.get("hours") else {})}
     h["tries"].append(try_)
     rank = lambda t: (bool(t.get("beats")), t.get("oos") or -1e9, t.get("score") or -1e9)
     h["best"] = max(h["tries"], key=rank)
@@ -243,8 +277,9 @@ def do_evolve(sym: str, fams: list, tf: str = "1d", filters: list | None = None,
               state="done", try_index=len(h["tries"]) - 1, beats=bool(du["beats"]))
     ch = gadgets.champion(sym)
     return (f"{sym} try {len(h['tries'])}/{MAX_TRIES}: {out['generations']} generations, {out['evaluated']} strategies "
-            f"bred in {out['seconds']}s.\nWinner: {try_['rules']}\n"
-            f"{_summary(du['challenger']) if du['challenger'] else 'no result'}\n"
+            f"bred in {out['seconds']}s.\nWinner: {try_['rules']}\n" + _sessions_line(out.get("sessions"))
+            + _hours_line(out.get("hours"))
+            + f"{_summary(du['challenger']) if du['challenger'] else 'no result'}\n"
             f"vs champion {ch['gid']} {ch.get('title', '')} on the same window: score {try_['champion_score']}"
             f" -> {'BEATS the champion' if du['beats'] else 'does not beat the champion'} (margin {du.get('margin')}).\n"
             f"Best try so far: {h['best']['rules']}. When done, name and explain it: workshop submit {sym} \"<Name>\" \"<explanation for the Fox>\"")
@@ -323,7 +358,10 @@ def blueprint_detail(bid: str) -> str:
         out.append(f"  {label}: {r.get('trades', 0)} trades, return {r.get('total_return_pct')}%, win rate "
                    f"{r.get('win_rate')}%, max drawdown {r.get('max_drawdown_pct')}%, buy & hold {r.get('buy_hold_pct')}%"
                    + (f", open {r['open']['unrealized_pct']}%" if r.get("open") else ""))
-    m = backtest.run(b["recipe"], backtest.data_for(b["symbol"]), start=backtest.WARMUP)
+    st_ = backtest.settings()
+    m = backtest.run(b["recipe"], backtest.data_for(b["symbol"]), start=backtest.WARMUP, oath=st_["oath"],
+                     min_lock_pct=st_["min_lock_pct"], cost_bps=st_["cost_bps"], hours=backtest.hours_of(b["recipe"], st_),
+                     ext_cost_bps=st_["ext_cost_bps"])
     out.append("last trades:")
     for t in m["trade_list"][-8:]:
         out.append(f"  {t['in'][:16]} @ {t['px_in']} → {t['out'][:16]} @ {t['px_out']}: {t['ret_pct']:+.2f}% "
@@ -422,13 +460,123 @@ def submit(sym: str, title: str, explanation: str = "", kind: str | None = None)
             f"{bp['champion_score']}" + (" (beats it)." if bp["beats"] else " (the champion holds)."))
 
 
+def lab_run(lid: str) -> dict:
+    try:
+        return json.loads((LAB / f"{lid}.json").read_text())
+    except (OSError, ValueError):
+        raise ValueError(f"no lab run {lid}")
+
+
+def propose(lid: str, title: str, explanation: str = "") -> str:
+    """The Warden (in chat with the user) hands one of his lab runs to the Fox as a blueprint. It joins the current
+    hunt's line-up (same day), so the cross-check and the Fox's forge treat it like a hunted strategy."""
+    rec = lab_run(lid)
+    sym = rec["symbol"]
+    title = title.strip()[:60]
+    if not title:
+        return "give it a name"
+    if any(b.get("lab") == lid for b in blueprints()):
+        return f"{lid} is already a blueprint."
+    day = current()["day"]
+    kind = kinds.kind_for(sym)
+    taken = {x["id"] for x in blueprints()}
+    n, bid = 1, f"B-{day}-{sym}-W1"
+    while bid in taken:
+        n += 1
+        bid = f"B-{day}-{sym}-W{n}"
+    bp = {"id": bid, "day": day, "symbol": sym, "recipe": rec["recipe"], "families": rec.get("families"),
+          "tf": rec.get("tf"), "filters": rec.get("filters"), "style": rec.get("style", "free"), "score": rec.get("score"),
+          "oos": rec.get("oos"), "champion_score": rec.get("champion_score"), "margin": rec.get("margin"),
+          "beats": rec.get("beats"), "rules": rec.get("rules"), "title": title, "kind": kind,
+          "comment": explanation.strip()[:400], "by": "warden-chat", "lab": lid, "trades": rec.get("trades"),
+          "oos_trades": rec.get("oos_trades"), "stats": stats(rec["recipe"], sym), "status": "new", "ts": _now()}
+    _save_blueprints(blueprints() + [bp])
+    log_event("submit", sym, f"{title} ({kinds.KINDS[kind][0]}, {bid}, from a chat with the user): {bp['comment']}",
+              beats=bool(bp["beats"]))
+    return (f"{title} ({kinds.label(kind)}) handed to the Fox as blueprint {bid} for {sym}: score {bp['score']} vs "
+            f"champion {bp['champion_score']}" + (" (beats it)." if bp["beats"] else " (the champion holds)."))
+
+
 # ---------------- the lab: your own evolutions from the app (no quota, no tries used) ----------------
+
+def _sessions_line(sess: dict | None) -> str:
+    """Both versions of a strategy, when it was bred / tested on regular-hours AND around-the-clock indicators."""
+    if not sess or len(sess) < 2:
+        return ""
+    parts = []
+    for name, x in sess.items():
+        label = "regular-hours indicators" if name == "regular" else "24h indicators (pre-market, after-hours, overnight)"
+        if x.get("error"):
+            parts.append(f"{label}: {x['error']}")
+            continue
+        sw = x.get("same_window") or {}
+        parts.append(f"{label}: score {x['score']} (out-of-sample {x['oos']}), {x['trades']} trades "
+                     f"({x['oos_trades']} out-of-sample) from {str(x['from'])[:10]}"
+                     + (f"; on the common window from {str(sw['since'])[:10]}: score {sw['score']}, out-of-sample {sw['oos']}"
+                        if sw else ""))
+    return "Both sessions tried — " + " | ".join(parts) + "\n"
+
+
+def _hours_line(h: dict | None) -> str:
+    """Both trading-hours versions of a strategy: regular hours only, and outside them too."""
+    if not h or len(h) < 2:
+        return ""
+    lab = {"regular": "trading regular hours only", "24h": "trading outside regular hours too"}
+    return "Both trading hours tried — " + " | ".join(
+        f"{lab[k]}: score {v['score']} (out-of-sample {v['oos']}), {v['trades']} trades ({v['oos_trades']} "
+        "out-of-sample)" for k, v in h.items()) + "\n"
+
+
+def compare_sessions(recipe: dict, data: dict, st: dict | None = None) -> tuple[dict, dict | None]:
+    """A hand-made recipe on intraday bars: backtest it with regular-hours AND around-the-clock indicators (when
+    the setting is on and those bars exist) and keep the better on the same calendar window. (recipe, sessions)."""
+    from dreadfox import bars
+    tfs = set(recipes.timeframes(recipe))
+    if not bars.ext_on() or not any(t != "1d" and f"24h:{t}" in data for t in tfs):
+        return recipe, None
+    st = st or backtest.settings()
+    cands = {"regular": recipes.validate({**recipe, "session": "regular"}),
+             "24h": recipes.validate({**recipe, "session": "24h"})}
+    res = {k: backtest.evaluate(r, data, st) for k, r in cands.items()}
+    ok = {k: v for k, v in res.items() if v}
+    if len(ok) < 2:
+        k = next(iter(ok), "regular")
+        return cands[k], None
+    since = max(str(v["full"]["from"]) for v in ok.values())
+    fair = {k: backtest.evaluate(cands[k], data, st, since=since, min_bars=3) or ok[k] for k in ok}
+    win = max(ok, key=lambda k: (fair[k]["out_of_sample"]["score"], fair[k]["full"]["score"]))
+    sess = {k: {"rules": recipes.describe(cands[k]), "score": v["full"]["score"], "oos": v["out_of_sample"]["score"],
+                "trades": v["full"]["trades"], "oos_trades": v["out_of_sample"]["trades"], "from": v["full"]["from"],
+                "same_window": {"since": since, "score": fair[k]["full"]["score"], "oos": fair[k]["out_of_sample"]["score"]}}
+            for k, v in ok.items()}
+    return cands[win], sess
+
+
+def _span(rec: dict) -> str:
+    """How long the test window was, with a warning when it is short for judging a strategy."""
+    try:
+        a = datetime.fromisoformat(str(rec["from"]).replace("Z", "+00:00")[:25] if "T" in str(rec["from"]) else str(rec["from"]))
+        b = datetime.fromisoformat(str(rec["to"]).replace("Z", "+00:00")[:25] if "T" in str(rec["to"]) else str(rec["to"]))
+        days = (b - a).days + 1
+    except (ValueError, TypeError, KeyError):
+        return "span unknown"
+    return f"{days} calendar days" + (" — SHORT HISTORY: see `bars coverage SYM`; a coarser timeframe has more" if days < 30 else "")
+
 
 def _lab_summary(rec: dict) -> str:
     return (f"{rec['id']} ({rec['symbol']}): {rec['evaluated']} strategies, {rec['generations']} generations.\n"
-            f"Winner: {rec['rules']}\nscore {rec['score']} (out-of-sample {rec['oos']}) vs champion "
-            f"{rec['champion_score']} -> " + ("BEATS the champion" if rec["beats"] else "the champion holds")
-            + f". Forge it: workshop forge {rec['id']} {rec['symbol']} \"<Name>\" \"<lore>\"")
+            f"Winner: {rec['rules']}\n" + _sessions_line(rec.get("sessions")) + _hours_line(rec.get("hours"))
+            + (f"tested {str(rec['from'])[:16]} to {str(rec['to'])[:16]} ({_span(rec)}; out-of-sample from "
+               f"{str(rec.get('oos_from'))[:16]}); return {rec.get('ret')}% vs buy & hold {rec.get('bh')}%, max drawdown "
+               f"{rec.get('dd')}%, win rate {rec.get('win')}%\n" if rec.get("from") else "")
+            + 
+            f"trades {rec.get('trades', '?')} ({rec.get('oos_trades', '?')} out-of-sample)"
+            + (" THIN EVIDENCE" if (rec.get("trades") or 0) < 10 or (rec.get("oos_trades") or 0) < 3 else "")
+            + f"; score {rec['score']} (out-of-sample {rec['oos']}) vs the champion "
+            f"({gadgets.champion(rec['symbol']).get('title') or 'Fox Classic'}) {rec['champion_score']} on the same bars -> "
+            + ("BEATS the champion" if rec["beats"] else "the champion holds")
+            + (f". If the user agrees, hand it to the Fox: workshop propose {rec['id']} \"<Name>\" \"<explanation>\""
+               if source() == "warden" else f". Forge it: workshop forge {rec['id']} {rec['symbol']} \"<Name>\" \"<lore>\""))
 
 
 def _lab_save(sym: str, out: dict, by: str, data: dict | None = None) -> dict:
@@ -443,7 +591,13 @@ def _lab_save(sym: str, out: dict, by: str, data: dict | None = None) -> dict:
            "oos_trades": du["challenger"]["out_of_sample"]["trades"] if du["challenger"] else 0,
            "champion_score": du["champion"]["full"]["score"] if du["champion"] else None,
            "margin": du.get("margin"), "beats": du.get("beats"), "rules": recipes.describe(out["recipe"]),
-           "params": out.get("params"), "by": by, "ts": _now()}
+           "params": out.get("params"), "by": by, "ts": _now(),
+           **({"sessions": out["sessions"]} if out.get("sessions") else {}),
+           **({"hours": out["hours"]} if out.get("hours") else {})}
+    f = (du["challenger"] or {}).get("full") or {}
+    rec.update({"from": f.get("from"), "to": f.get("to"), "ret": f.get("total_return_pct"), "bh": f.get("buy_hold_pct"),
+                "dd": f.get("max_drawdown_pct"), "win": f.get("win_rate"),
+                "oos_from": ((du["challenger"] or {}).get("out_of_sample") or {}).get("from")})
     LAB.mkdir(parents=True, exist_ok=True)
     (LAB / f"{rec['id']}.json").write_text(json.dumps(rec, indent=1))
     log_event("evolved", sym, f"{rec['evaluated']} strategies, {rec['generations']} generations: score {rec['score']} vs "
@@ -468,7 +622,16 @@ def lab_test(sym: str, recipe: dict, by: str = "fox") -> dict:
     sym = sym.upper()
     r = recipes.validate(recipe)
     log_event("test", sym, f"testing {recipes.describe(r)}", by=by, state="running")
-    return _lab_save(sym, {"recipe": r, "tf": r.get("tf", "1d"), "families": ["custom"]}, by)
+    data = backtest.data_for(sym)
+    if "session" not in recipe:                          # no session asked for: try both, keep the better
+        r, sess = compare_sessions(r, data)
+    else:
+        sess = None
+    hrs = None
+    if "hours" not in recipe:                            # no trading hours asked for: try both, keep the better
+        r, _, hrs = backtest.try_hours(r, data, backtest.settings())
+    return _lab_save(sym, {"recipe": r, "tf": r.get("tf", "1d"), "families": ["custom"], "sessions": sess,
+                           "hours": hrs}, by, data)
 
 
 def crown(src: str, sym: str, why: str = "", by: str = "fox", title: str | None = None, lore: str | None = None,
@@ -505,6 +668,9 @@ def crown(src: str, sym: str, why: str = "", by: str = "fox", title: str | None 
     t = gadgets.title(g)
     log_event("crown", sym, f"{t} ({g}) crowned on {sym}: {why}" + (" (pinned by the user)" if by == "user" else ""),
               by=by, gid=g, beats=bool(not force or (res.get("backtest") or {}).get("beats")))
+    if res.get("note"):                                     # crowned on a ticker the Fox is not targeting now
+        return (f"{t} ({g}) is now {sym}'s champion, kept OFF in the arsenal: {sym} is not a ticker you are targeting "
+                "now (items targets)" + (f" (replaced {res['replaced']})" if res.get("replaced") not in (None, "classic") else ""))
     return (f"{t} ({g}) is now {sym}'s champion and deployed: the item watcher trades it from the next session"
             + (f" (replaced {res['replaced']})" if res.get("replaced") not in (None, "classic") else ""))
 
@@ -529,6 +695,7 @@ def crown_qualifying(by: str = "fox", log=lambda m: None) -> list:
     NOW is crowned and deployed. Challengers are the latest line-up's blueprints, waiting enchanted items and the
     ticker's former champions (re-tested here on fresh history, so a replaced champion can win its crown back).
     Returns [{symbol, src, title, score, champion_score, result}]."""
+    gadgets.retest_all(force=True, log=log)
     for x in gadgets.recheck_champions(log):          # champions that no longer meet the bar step down first
         log(f"dethroned on {x['symbol']}: {x['title']} ({x['why']})")
     d = gadgets.load()
@@ -540,7 +707,7 @@ def crown_qualifying(by: str = "fox", log=lambda m: None) -> list:
             pool.setdefault(b["symbol"], []).append(("B", b["id"], b["recipe"], b.get("title") or b["id"]))
     for a in gadgets.challengers(d) + gadgets.formers(d):
         r = d["recipes"].get(a["gid"], {}).get("recipe")
-        if r:
+        if r and not a.get("user_off"):                    # switched off by the user: stays off until the user says
             pool.setdefault(a["symbol"], []).append(("G", a["gid"], r, gadgets.title(a["gid"], d)))
     out, st, cache = [], backtest.settings(), {}
     for sym in sorted(pool):
@@ -559,7 +726,7 @@ def crown_qualifying(by: str = "fox", log=lambda m: None) -> list:
             except Exception as e:
                 log(f"{sym} {src}: {e}")
                 continue
-            if kind == "G":                                   # keep its latest evidence for the Champions page
+            if kind == "G":                                   # keep its latest evidence for the Enchanted Items page
                 gadgets.add_candidate(src, sym, du, "re-checked at the forge")
             elif not du.get("beats"):
                 _mark_blueprint(src, beats=False, shortfall=gadgets.shortfall(du))
@@ -627,9 +794,9 @@ def lab_evolve(sym: str, fams: list, tf: str, filters: list, style: str = "free"
     sym = sym.upper()
     data = backtest.data_for(sym)
     ok = usable_tfs(data)
+    fams, tf, filters, style = plan_setup(fams, tf, filters, style, ok)
     if tf not in ok:
         raise ValueError(f"{sym}: {tf} has too little history yet (usable: {', '.join(ok) or 'none'})")
-    filters = [f for f in filters if f in ok]
     log_event("evolve", sym, f"breeding from {'+'.join(fams)} on {tf}" + (f" filtered by {','.join(filters)}" if filters else "")
               + (f", style {style}" if style != "free" else ""), by=by, state="running")
     out = evolve.evolve(data, evolve.Seed(fams, tf, filters, style))
@@ -648,6 +815,82 @@ def lab_runs() -> list:
     return out
 
 
+EXAMPLE_RECIPE = {"tf": "1d",
+                  "entry": [{"block": "compare", "left": {"ind": "rsi", "period": 3}, "op": "<", "right": 15},
+                            {"block": "compare", "left": {"ind": "close"}, "op": ">",
+                             "right": {"ind": "sma", "period": 200}}],
+                  "exit": {"trail_pct": 2, "exit_on": [{"block": "compare", "left": {"ind": "rsi", "period": 8},
+                                                        "op": ">", "right": 70}]}}
+_SMA = lambda n: {"ind": "sma", "period": n}
+_CL = {"ind": "close"}
+GATED_EXAMPLE = {"tf": "5m",
+                 "entry": [{"block": "compare", "left": _CL, "op": ">", "right": _SMA(30)},
+                           {"block": "compare", "left": _CL, "op": "<", "right": _SMA(78)},
+                           {"block": "compare", "left": _CL, "op": "<", "right": _SMA(150)},
+                           {"block": "compare", "left": _SMA(30), "op": "<", "right": _SMA(150)},
+                           {"block": "compare", "left": _SMA(78), "op": "<", "right": _SMA(150)},
+                           {"block": "trend", "ind": {"ind": "rsi", "period": 14}, "dir": "rising", "bars": 2}],
+                 "exit": {"trail_pct": 2, "trail_after_pct": 3, "max_layers": 3, "exit_on": [
+                     {"block": "armed", "arm": [{"block": "compare", "left": _CL, "op": ">", "right": _SMA(150)},
+                                                {"block": "compare", "left": _CL, "op": ">", "right": _SMA(78)}],
+                      "then": [{"block": "compare", "left": {"ind": "supertrend", "period": 10, "mult": 3},
+                                "op": "crosses_below", "right": 0}]}]}}
+
+
+def blocks() -> str:
+    """The building blocks of a recipe, with a worked example: how the Fox turns the user's idea into one."""
+    return (recipes.catalog() + "\n\nRecipe = {tf, entry: [1+ blocks, ALL must hold], exit: {levels..., exit_on: "
+            "[blocks]}}. tf: " + ", ".join(recipes.TFS) + " (1d = daily bars). A block may take its own tf to read a "
+            "higher timeframe (e.g. a 1h entry filtered by the daily trend).\n"
+            "Example: \"buy when RSI(3) is under 15 in an uptrend (above the 200-day average), trail 2%, sell when "
+            "RSI(8) is over 70\" =\n" + json.dumps(EXAMPLE_RECIPE) +
+            "\nExample with a sell precondition: \"5m: buy when price is above the 30 SMA but below the 78 and 150, "
+            "both the 30 and 78 under the 150, and RSI(14) rising over the last 2 bars; once price has been above the "
+            "150 and the 78, sell when Supertrend turns down; plus a 2% trail that starts at +3%; keep buying the dips (up to 3 "
+            "buys) until it sells\" =\n"
+            + json.dumps(GATED_EXAMPLE) +
+            "\n(Use {\"block\": \"all\", \"of\": [...]} in exit_on instead of armed when the precondition must hold "
+            "at the same bar as the trigger. Supertrend is +1 in an uptrend and -1 in a downtrend, so 'turns down' = "
+            "crosses_below 0. Ask the user which reading they mean when it is unclear.)"
+            "\nTry it: workshop test SYM '<recipe json>'   Save it: workshop craft \"<Name>\" '<recipe json>' "
+            "\"<lore>\" [SYM]")
+
+
+def craft(title: str, recipe: dict, lore: str = "", sym: str | None = None, by: str = "fox") -> str:
+    """Make the user's idea an enchanted item: the recipe is validated, saved as a named item (reusable on any
+    ticker with `items use`, wherever its backtest beats that ticker's champion), backtested on SYM if given (a
+    candidate there, crowned only if it clears the bar), and cross-checked on the whole universe."""
+    if not (title or "").strip():
+        raise ValueError("give it a name")
+    r = recipes.validate(recipe)
+    sym = sym.upper() if sym else None
+    kind = kinds.kind_for(sym) if sym else (recipe.get("kind") if recipe.get("kind") in kinds.KINDS else "item")
+    r = {**r, "title": title.strip()[:60], "name": title.strip()[:60], "kind": kind, "lore": (lore or "").strip()[:300]}
+    g = gadgets.add_recipe(r, by=by)
+    d = gadgets.load()
+    d["recipes"][g]["crafted"] = {"by": by, "for": "the user's design", "at": _now()}
+    gadgets.save(d)
+    lines = [f"{title.strip()} ({g}) crafted: {recipes.describe(r)}"]
+    if sym:
+        res = gadgets.duel(r, sym)
+        gadgets.add_candidate(g, sym, res, "crafted from the user's design")
+        ch, cp = (res.get("challenger") or {}).get("full", {}), (res.get("champion") or {}).get("full", {})
+        lines.append(f"{sym}: score {ch.get('score')} ({ch.get('trades')} trades) vs its champion {cp.get('score')}: "
+                     + ("BEATS it (crown it with: workshop crown " + g + f" {sym} \"<why>\")" if res.get("beats")
+                        else "does not beat it (" + (gadgets.shortfall(res) or "no result") + ")"))
+    fits = cross_check(r, sym or "")
+    d = gadgets.load()
+    d["recipes"][g]["fits"], d["recipes"][g]["fits_checked"] = fits, _now()
+    gadgets.save(d)
+    lines.append("fits (beats the champion, also out-of-sample): "
+                 + (", ".join(f"{f['symbol']} ({f.get('score')} vs {f.get('champion_score')})" for f in fits[:8])
+                    if fits else "no ticker right now; the Warden re-tests it every night"))
+    lines.append(f"use it on a ticker where it fits: items use {g} SYM \"<why>\"")
+    log_event("craft", sym or "", f"{title.strip()} ({g}) crafted from the user's design; fits: "
+              f"{', '.join(f['symbol'] for f in fits[:8]) or 'none yet'}", by=by, gid=g)
+    return "\n".join(lines)
+
+
 def lab_hand_in(lab_id: str, title: str, kind: str, lore: str) -> str:
     """You hand in a lab run from the app as a named challenger; returns what happened (qualifies or not)."""
     rec = json.loads((LAB / f"{lab_id}.json").read_text())
@@ -659,6 +902,13 @@ def main(argv):
     try:
         if cmd == "briefing":
             print(briefing([s.upper() for s in argv[1:]] or None))
+        elif cmd == "blocks":
+            print(blocks())
+        elif cmd == "craft" and len(argv) > 2:          # craft "<Name>" '<recipe json>' ["<lore>"] [SYM]
+            rest = argv[3:]
+            sym = rest[-1] if rest and re.fullmatch(r"[A-Z][A-Z0-9.\-]{0,9}", rest[-1]) else None
+            lore = " ".join(rest[:-1] if sym else rest)
+            print(craft(argv[1], json.loads(argv[2]), lore, sym, by=source()))
         elif cmd == "families":
             print("\n".join(f"{k}: {v}" for k, v in evolve.FAMILIES.items()))
         elif cmd == "chart" and len(argv) > 1:
@@ -673,6 +923,8 @@ def main(argv):
             if rest and rest[0].lower() in ("item", "spell"):     # older form: the kind now follows the ticker
                 rest = rest[1:]
             print(submit(argv[1], argv[2], " ".join(rest)))
+        elif cmd == "propose" and len(argv) > 2:         # propose L-... "<Name>" "<explanation>"
+            print(propose(argv[1], argv[2], " ".join(argv[3:])))
         elif cmd == "identity" and len(argv) > 1:
             print(kinds.identity(argv[1]))
         elif cmd == "blueprints":

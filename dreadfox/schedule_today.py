@@ -1,18 +1,16 @@
-"""Plan today's Dread Fox sessions from the real market calendar (holidays, half days).
+"""Book today's Dread Fox sessions from config.json "sessions" (Control -> Sessions) and the market calendar.
 
-Runs each weekday morning (dreadfox-scheduler.timer). Uses Robinhood's NYSE hours:
-  premarket = open  - 45 min      open  = open + 10 min
-  preclose  = close - 30 min      close = close + 10 min
-(The Warden's hunt has its own hourly timer, dreadfox-warden.timer, and only works while the market is closed.)
-Closed days: no sessions. Half days: everything shifts with the early close.
-Each session becomes a one-shot transient systemd timer (systemd-run --user).
+Runs every day at 00:05 (dreadfox-scheduler.timer), and again whenever the user saves the Sessions page (--replan).
+Each scheduled session that runs today (its days, its "runs on" rule, enabled) becomes a one-shot transient systemd
+timer (systemd-run --user) named dreadfox-<session>-<YYYYMMDD>. Times are either a Mountain clock time or minutes
+from Robinhood's NYSE open/close (holidays: none of those; half days: they shift with the early close).
+The built-ins: premarket open-45, open open+10, preclose close-30, close close+10, overnight Sun 18:15 before a
+trading Monday. (The Warden's hunt has its own hourly timer, dreadfox-warden.timer.)
 
-  python -m dreadfox.schedule_today            schedule today's sessions
+  python -m dreadfox.schedule_today            book today's sessions
+  python -m dreadfox.schedule_today --replan   cancel today's booked timers that have not fired, then book again
   python -m dreadfox.schedule_today --dry-run  only print the plan
   python -m dreadfox.schedule_today --date 2026-11-27 --dry-run
-  python -m dreadfox.schedule_today --overnight [--dry-run]
-                                               Sunday 18:15 MT (dreadfox-overnight.timer): run the Fox's overnight
-                                               session in the 24 Hour Market, only if the next day is a trading day
 """
 import argparse
 import subprocess
@@ -22,18 +20,13 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 RUNNER = HERE / "run_fox.sh"
-OFFSETS = {"premarket": ("opens_at", -45), "open": ("opens_at", 10),
-           "preclose": ("closes_at", -30), "close": ("closes_at", 10)}
 
 
-def plan_for(hours: dict) -> dict:
-    if not hours or not hours.get("is_open"):
-        return {}
-    out = {}
-    for s, (field, mins) in OFFSETS.items():
-        t = datetime.fromisoformat(hours[field].replace("Z", "+00:00")) + timedelta(minutes=mins)
-        out[s] = t.astimezone()                      # local time (America/Denver)
-    return out
+def booked_today(day: date) -> list:
+    """Today's booked session timers (dreadfox-<session>-<YYYYMMDD>.timer) that are still waiting."""
+    out = subprocess.run(["systemctl", "--user", "list-units", "--all", "--plain", "--no-legend",
+                          f"dreadfox-*-{day:%Y%m%d}.timer"], capture_output=True, text=True).stdout
+    return [ln.split()[0] for ln in out.splitlines() if ln.strip()]
 
 
 def wait_for_network(host="api.robinhood.com", timeout_s=900) -> None:
@@ -54,35 +47,37 @@ def main(argv):
     p = argparse.ArgumentParser()
     p.add_argument("--date", default=date.today().isoformat())
     p.add_argument("--dry-run", action="store_true")
-    p.add_argument("--overnight", action="store_true", help="run the overnight session now if tomorrow trades")
+    p.add_argument("--replan", action="store_true", help="cancel today's waiting timers and book them again")
     a = p.parse_args(argv)
     import robin_stocks.robinhood as rh
     import rh_individual.broker as broker
+    from dreadfox import game, sessions
+    day = date.fromisoformat(a.date)
     wait_for_network()
     broker.login()
-    if a.overnight:
-        nxt = (date.fromisoformat(a.date) + timedelta(days=1)).isoformat()
-        if not (rh.get_market_hours("XNYS", nxt) or {}).get("is_open"):
-            print(f"{nxt}: market closed, no overnight session tonight")
-            return 0
-        print(f"overnight session before {nxt}")
-        if a.dry_run:
-            return 0
-        return subprocess.run([str(RUNNER), "overnight"], cwd=HERE.parent).returncode
-    hours = rh.get_market_hours("XNYS", a.date)
-    plan = plan_for(hours)
+    hours = rh.get_market_hours("XNYS", day.isoformat()) or {}
+    nxt = rh.get_market_hours("XNYS", (day + timedelta(days=1)).isoformat()) or {}
+    plan = sessions.plan_day(game.cfg().get("sessions", {}), day, hours, nxt)
+    if hours.get("is_open"):
+        half = datetime.fromisoformat(hours["closes_at"].replace("Z", "+00:00")).astimezone().hour < 13
+        print(f"{day}: market open {datetime.fromisoformat(hours['opens_at'].replace('Z', '+00:00')).astimezone():%H:%M}"
+              f"-{datetime.fromisoformat(hours['closes_at'].replace('Z', '+00:00')).astimezone():%H:%M}"
+              + ("  (EARLY CLOSE)" if half else ""))
+    else:
+        print(f"{day}: market closed" + ("; it opens tomorrow" if nxt.get("is_open") else ""))
+    if a.replan and not a.dry_run:
+        for unit in booked_today(day):
+            subprocess.run(["systemctl", "--user", "stop", unit], check=False)
+            print(f"  cancelled {unit}")
     if not plan:
-        print(f"{a.date}: market closed, no sessions")
-        if not a.dry_run:
+        print("  no sessions today")
+        if not a.dry_run and not a.replan and not hours.get("is_open"):
             subprocess.run([sys.executable, "-m", "dreadfox.widget", "set-state", "idle",
                             "Market closed today; resting in the den."], cwd=HERE.parent)
         return 0
-    half = datetime.fromisoformat(hours["closes_at"].replace("Z", "+00:00")).astimezone().hour < 13
-    print(f"{a.date}: open {plan['open']:%H:%M} close-based {plan['preclose']:%H:%M}"
-          + ("  (EARLY CLOSE)" if half else ""))
     now = datetime.now().astimezone()
     for s, t in plan.items():
-        line = f"  {s:9} {t:%Y-%m-%d %H:%M %Z}"
+        line = f"  {s:10} {t:%Y-%m-%d %H:%M %Z}"
         if t <= now:
             print(line + "  (already past, skipped)")
             continue
@@ -95,6 +90,14 @@ def main(argv):
                             f"--property=TimeoutStartSec=45min",
                             str(RUNNER), s], check=False)
     return 0
+
+
+def replan_soon() -> None:
+    """After the user saves the Sessions page: book today again in the background (detached from the app)."""
+    import time
+    subprocess.Popen(["systemd-run", "--user", "--collect", f"--unit=dreadfox-replan-{int(time.time())}",
+                      f"--working-directory={HERE.parent}", sys.executable, "-m", "dreadfox.schedule_today",
+                      "--replan"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 if __name__ == "__main__":

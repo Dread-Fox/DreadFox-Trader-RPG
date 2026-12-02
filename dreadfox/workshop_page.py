@@ -204,7 +204,7 @@ class WorkshopPage:
         row(1, 2, "Style", self.v_style, list(evolve.STYLES), 14)
         self.cb_tf = row(2, 0, "Trade on", self.v_tf, recipes.TFS, 8)
         self.cb_flt = row(2, 2, "Trend filter", self.v_flt, ["none"] + recipes.TFS, 8)
-        tk.Label(box, text="Indicator families (pick 2-4; for uptrend_swing: one trend + oscillators)", bg=PANEL,
+        tk.Label(box, text="Indicator families (pick 2-4; uptrend_swing: one trend + oscillators; multi_tf: 2-3 timeframes, each with its own rules from these families, buying when they agree)", bg=PANEL,
                  fg=MUTED, font=F(8)).grid(row=3, column=0, columnspan=4, sticky="w", pady=(px(4), 0))
         lf = tk.Frame(box, bg=PANEL)
         lf.grid(row=4, column=0, columnspan=4, sticky="we")
@@ -369,7 +369,8 @@ class WorkshopPage:
             data = backtest.data_for(sym)
             st = backtest.settings()
             m = backtest.run(r, data, start=backtest.WARMUP, oath=st["oath"], min_lock_pct=st["min_lock_pct"],
-                             cost_bps=st["cost_bps"], keep_curve=True)
+                             cost_bps=st["cost_bps"], keep_curve=True, hours=backtest.hours_of(r, st),
+                             ext_cost_bps=st.get("ext_cost_bps", 0.0))
         except Exception as ex:
             self.c_px.set([], [], empty=f"could not replay: {ex}")
             self.c_eq.set([], [], empty="")
@@ -444,7 +445,7 @@ class WorkshopPage:
             self.tool_msg.config(text=str(ex), fg="#e0904a")
             return
         self.btn_hand.config(state="disabled")
-        self.tool_msg.config(text=stage + " (see the Champions page)", fg=GOLD)
+        self.tool_msg.config(text=stage + " (see the Enchanted Items page)", fg=GOLD)
         self.load(force=True)
 
     def _hunt(self):
@@ -496,7 +497,8 @@ def open_results(app, sym: str, recipe: dict, title: str = "", kind: str = "", e
     st = backtest.settings()
     try:
         m = backtest.run(recipe, data, start=backtest.WARMUP, oath=st["oath"], min_lock_pct=st["min_lock_pct"],
-                         cost_bps=st["cost_bps"], keep_curve=True)
+                         cost_bps=st["cost_bps"], keep_curve=True, hours=backtest.hours_of(recipe, st),
+                         ext_cost_bps=st.get("ext_cost_bps", 0.0))
         s = workshop.stats(recipe, sym, data)
     except Exception as ex:
         tk.Label(win, text=f"Could not replay this strategy: {ex}", bg=BG, fg="#e0904a", font=F(10)).pack(pady=px(20))

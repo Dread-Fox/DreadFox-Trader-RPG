@@ -9,7 +9,7 @@ const when = t => t ? String(t).replace("T", " ").slice(0, 16) : "–";
 const q = s => `'${esc(String(s).replace(/\\/g, "\\\\").replace(/'/g, "\\'"))}'`;   // a JS string inside an onclick
 
 const PAGES = [["overview", "🦊", "Overview"], ["chat", "💬", "Chat"], ["scanner", "📡", "Scanner"], ["battle", "⚔", "Battlefield"],
-               ["warden", "🦉", "Warden"], ["champions", "🏆", "Champions"], ["workshop", "⚗", "Workshop"],
+               ["warden", "🦉", "Warden"], ["items", "🗡", "Enchanted Items"], ["workshop", "⚗", "Workshop"],
                ["inventory", "🎒", "Inventory"], ["control", "⚙", "Control"]];
 let tab = "overview", S = null;
 
@@ -332,6 +332,49 @@ function drawBattle() {
 setInterval(() => { if (tab === "battle" && BT && !document.hidden) { btFrame ^= 1; drawBattle(); } }, 280);   // units march in place
 
 // ======================= Warden =======================
+// ======================= Talk to the Warden (on the Warden page) =======================
+function owlPanel() {
+  return `<div class="row" style="margin-bottom:8px"><h2 class="owl" style="margin:0">💬 Talk to the Warden</h2><div class="btns">
+      <button class="sm" onclick="post('warden_chat/clear').then(()=>renderOwl(true))">Clear</button></div></div>
+    <div class="muted small" id="owl-brain" style="margin-bottom:6px"></div>
+    <div id="owl-hidden"></div><div class="chatbox" id="owlbox"></div>
+    <div class="compose"><textarea id="owlmsg" rows="2" placeholder="Ask the Warden about a strategy idea… (Enter sends, Shift+Enter = new line)"></textarea>
+      <button class="primary" id="owlsend">Send</button></div>`;
+}
+function wireOwl() {
+  owlSig = "";
+  const send = async () => {
+    const t = $("#owlmsg").value.trim(); if (!t) return;
+    $("#owlsend").disabled = true;
+    try { await post("warden_chat", {text: t}); $("#owlmsg").value = ""; await renderOwl(true); } catch (e) { alert(e.message); }
+    $("#owlsend").disabled = false; $("#owlmsg").focus();
+  };
+  $("#owlsend").onclick = send;
+  $("#owlmsg").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } };
+}
+let owlSig = "";
+async function renderOwl(scroll = false) {
+  const box = $("#owlbox"); if (!box) return;
+  const c = await get("warden_chat");
+  const sig = JSON.stringify([c.messages.length, c.messages.at(-1)?.ts, c.busy, c.hidden]);
+  if (sig === owlSig && !scroll) return;
+  const first = owlSig === ""; owlSig = sig;
+  $("#owl-brain").textContent = `He breeds and backtests strategies in the lab (no quota; tonight's hunt is untouched) and hands one to the Fox as a blueprint only when you agree. He never trades or switches items. Brain: ${c.brain}`;
+  $("#owl-hidden").innerHTML = c.hidden ? `<div class="muted small" style="margin-bottom:6px">${c.hidden} earlier messages hidden (the Warden still remembers them) — <span class="tap" onclick="post('warden_chat/showall').then(()=>renderOwl(true))">show them</span></div>` : "";
+  let h = "";
+  for (const m of c.messages) {
+    const who = m.role === "warden" ? "🦉 Warden" : "";
+    const body = m.role === "warden" ? esc(m.text.replaceAll("`", "")).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>") : esc(m.text);
+    h += `<div class="msg ${esc(m.role)}">${who ? `<span class="who">${who}: </span>` : ""}${body}</div>`;
+  }
+  if (!c.messages.length) h += `<div class="msg system">Ask him what he would try on a ticker, describe an idea for him to build and backtest, or ask why a strategy won.</div>`;
+  if (c.busy) h += `<div class="msg system">the Warden is working (breeding and backtesting can take a few minutes)…</div>`;
+  const atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 60;
+  box.innerHTML = h;
+  if (scroll || atEnd || first) box.scrollTop = box.scrollHeight;
+}
+setInterval(() => { if (tab === "warden" && !document.hidden) renderOwl().catch(() => {}); }, 3000);
+
 async function warden() {
   const w = await get("warden");
   const st = w.status || {}, fg = w.forge || {};
@@ -341,7 +384,9 @@ async function warden() {
       <div class="btns" style="margin-top:10px"><button onclick="doAct('hunt','Start an owl hunt for the tickers still missing a strategy?')">🦉 Hunt now</button>
         <button onclick="doAct('forge','Start the Fox\\'s forge on the Warden\\'s last hunt now?')">⚒ Forge now</button></div></div>
     <div class="card"><h2 class="owl">The owl's notes ${w.for_day ? `<span class="muted small">for ${esc(w.for_day)}</span>` : ""}</h2><div class="pre small scroll" style="max-height:220px">${esc(w.summary || "No notes yet.")}</div></div></div>`;
-  h += `<div class="card"><h2>Enchanted items (${w.items.length})</h2>` + table(["", "Item", "Ticker", "Stage", ["Score", 1], ["Out-of-sample", 1], "Evidence", "Actions"], w.items.map(it =>
+  const waiting = w.items.filter(it => it.stage === "candidate" || it.stage === "paper");
+  h += `<div class="card"><h2>Forged items waiting to be crowned (${waiting.length})</h2>
+    <div class="muted small">Crowned items, and their ON/off switches, are on <span class="tap" onclick="show('items')">🗡 Enchanted Items</span>.</div>` + table(["", "Item", "Ticker", "Stage", ["Score", 1], ["Out-of-sample", 1], "Evidence", "Actions"], waiting.map(it =>
     `<tr><td>${esc(it.icon)}</td><td><span class="tap" onclick="results(${q(it.gid)},${q(it.symbol)})">${esc(it.title)}</span>${it.champion ? ' <span class="pill gold">champion</span>' : ""}<br><span class="muted small">${esc(it.lore)}</span></td>
      <td>${esc(it.symbol)}</td><td>${esc(it.stage)}</td><td class="num">${num(it.score)}</td><td class="num">${num(it.oos)}</td>
      <td class="small ${String(it.evidence).startsWith("✓") ? "good" : "muted"}">${esc(it.evidence)}</td><td><div class="btns">${itemButtons(it)}</div></td></tr>`)) + `</div>`;
@@ -352,7 +397,12 @@ async function warden() {
      <td class="num">${b.win == null ? "–" : Math.round(b.win) + "%"}</td><td class="num">${num(b.score)}</td><td class="num">${num(b.champion_score)}</td>
      <td>${b.beats ? '<span class="pill good">beats</span>' : `<span class="pill">${esc(b.status)}</span>`}</td>
      <td><button class="sm" onclick="crown(${q(b.id)},${q(b.symbol)},${q(b.title || b.id)})">Crown</button></td></tr>`)) + `</div>`;
-  $("#main").innerHTML = h;
+  if (!$("#wd-main")) {                                     // the chat column stays put while the page refreshes
+    $("#main").innerHTML = `<div class="wdwrap"><div id="wd-main"></div><div class="chatcol wdchat">${owlPanel()}</div></div>`;
+    wireOwl();
+  }
+  $("#wd-main").innerHTML = h;
+  renderOwl();
 }
 function itemButtons(it) {
   const a = (act, label, cl = "") => `<button class="sm ${cl}" onclick="itemAct(${q(act)},${q(it.gid)},${q(it.symbol)},${q(it.title)})">${label}</button>`;
@@ -383,24 +433,139 @@ async function crown(src, sym, title) {
   render();
 }
 
-// ======================= Champions =======================
-async function champions() {
-  const c = await get("champions"), bar = c.bar;
-  let h = `<div class="card small muted">To be crowned a challenger must beat the champion by ${bar.beat_by}% on the same history, with at least ${bar.min_trades} trades
-           (${bar.min_oos} out-of-sample) and no trade left open below −${bar.max_open_loss}%.</div>`;
-  h += `<div class="card"><h2>Champion per ticker (${c.rows.length})</h2>` + table(["Ticker", "Kind", "Champion", "Stage", "Crowned", "Waiting challengers"], c.rows.map(r =>
-    `<tr><td><b>${esc(r.symbol)}</b></td><td>${esc(r.kind)}</td>
-     <td><span class="tap" onclick="results(${q(r.gid === "classic" ? "champion" : r.gid)},${q(r.symbol)})">${esc(r.name)}</span>
-       <span class="tap small" onclick="explain(${q(r.gid)},${q(r.symbol)})">how it works</span>${r.why ? `<br><span class="muted small">${esc(r.why)}</span>` : ""}</td>
-     <td>${esc(r.stage)}</td><td class="small">${esc(r.crowned_at)} ${r.by ? `<span class="muted">by ${esc(r.by)}</span>` : ""}</td>
-     <td class="small">${r.waiting ? `${r.waiting} · <span class="${r.best.includes("QUALIFIES") ? "good" : "muted"}">${esc(r.best)}</span>` : '<span class="muted">none</span>'}</td></tr>`)) + `</div>`;
-  h += `<div class="card"><h2>Challengers (${c.challengers.length})</h2>` + table(["Challenger", "Ticker", "From", "Bars", ["Trades", 1], ["Return", 1], ["Buy & hold", 1], ["Score", 1], ["Champion", 1], "Verdict", ""], c.challengers.map(x =>
-    `<tr><td><span class="tap" onclick="results(${q(x.src)},${q(x.symbol)})">${esc(x.title)}</span><br><span class="muted small">${esc(x.lore)}</span></td>
-     <td>${esc(x.symbol)}</td><td class="small">${esc(x.from)}</td><td>${esc(x.tf)}</td><td class="num">${x.trades ?? "–"} <span class="muted small">(${x.oos_trades ?? 0})</span></td>
-     <td class="num ${cls(x.ret)}">${pct(x.ret, 1)}</td><td class="num">${pct(x.bh, 1)}</td><td class="num">${num(x.score)}</td><td class="num">${num(x.champ)}</td>
-     <td class="small">${x.qualifies ? '<span class="good">QUALIFIES</span>' : `<span class="muted">${esc(x.missing)}</span>`}</td>
-     <td><button class="sm ${x.qualifies ? "primary" : ""}" onclick="crown(${q(x.src)},${q(x.symbol)},${q(x.title)})">Crown</button></td></tr>`)) + `</div>`;
+// ======================= Enchanted Items =======================
+// One card per item: an overall ON / OFF for the item, and under it a switch for every ticker it trades.
+// ON = deployed: the item watcher trades it there with real money. One item is ON per ticker.
+let itemFilter = "", itemShow = "all", itemOpen = new Set();
+const onoff = (on, part, act) => `<div class="onoff ${part ? "part" : ""}">
+  <button class="${on && !part ? "sel on" : ""}" ${on && !part ? "disabled" : ""} onclick="${act(true)}">ON</button>
+  <button class="${!on && !part ? "sel off" : ""}" ${!on && !part ? "disabled" : ""} onclick="${act(false)}">OFF</button></div>`;
+async function items() {
+  const c = await get("items"), s = c.summary, fg = c.forge || {};
+  const f = itemFilter.trim().toUpperCase();
+  const all = c.items.filter(it => it.tickers.length);
+  const nOnItems = all.filter(it => it.on).length;
+  const list = all.filter(it => (itemShow === "all" || (itemShow === "on") === (it.on > 0))
+      && (!f || it.title.toUpperCase().includes(f) || it.tickers.some(t => t.symbol.includes(f))))
+    .sort((a, b) => b.tickers.length - a.tickers.length || a.title.localeCompare(b.title));
+  const tab = (k, label, n) => `<button class="seg-tab ${itemShow === k ? "on" : ""}" onclick="itemShow='${k}';render()">${label} <span class="muted">${n}</span></button>`;
+  const nTk = all.reduce((n, it) => n + it.tickers.length, 0), nTkOn = all.reduce((n, it) => n + it.on, 0);
+  let h = `<div class="ei-top">
+    <div class="ei-stats">
+      <div><b class="good">${nOnItems}</b><span>items ON</span></div>
+      <div><b>${nTkOn}<span class="muted" style="font-size:14px">/${nTk}</span></b><span>ticker switches ON</span></div>
+      <div><b>${s.open_trades}/${s.max_open}</b><span>trades open</span></div>
+      <div><b>${s.classic}</b><span>tickers on Fox Classic</span></div>
+    </div>
+    ${s.paused ? '<div class="warn small">⏸ Kill switch is on: items make no new buys.</div>' : ""}
+    <div class="ei-bar">
+      <div class="seg">${tab("all", "All", all.length)}${tab("on", "ON", nOnItems)}${tab("off", "OFF", all.length - nOnItems)}</div>
+      <input id="ifilter" placeholder="Search item or ticker" value="${esc(itemFilter)}">
+      <span class="ei-tested muted small">backtests as of ${c.retest_ts ? esc(new Date(c.retest_ts).toLocaleString([], {weekday:"short", day:"2-digit", month:"short", hour:"2-digit", minute:"2-digit"})) : "–"}
+        <button class="sm" onclick="retestItems(this)">↻ Re-test now</button></span>
+    </div></div>`;
+  h += list.map(it => {
+    const n = it.tickers.length, part = it.on > 0 && it.on < n;
+    const subs = it.tickers.map(t => {
+      const k = it.gid + "|" + t.symbol, open = itemOpen.has(k);
+      const tags = [t.champion ? '<span class="tag gold">♛ champion</span>' : (t.former ? '<span class="tag">backup</span>' : ""),
+                    t.pinned ? '<span class="tag">📌 pinned</span>' : "", !t.on && t.user_off ? '<span class="tag warn">off by you</span>' : "",
+                    t.target === true ? `<span class="tag good" title="${esc(t.target_why)}">🎯 target</span>` : t.target === false ? '<span class="tag muted" title="The Fox only puts items to work on tickers he is targeting">not a target</span>' : "",
+                    t.open_trade ? `<span class="tag blue">trade open · ${t.open_trade.qty} @ ${num(t.open_trade.entry)}</span>` : ""].join("");
+      const r = t.now;
+      const edge = !r ? `<div class="ei-edge muted small">not tested</div>` : r.error ? `<div class="ei-edge warn small" title="${esc(r.error)}">no test</div>`
+        : `<div class="ei-edge" title="${esc(r.beats ? "beats " + r.vs_title : "does not beat " + r.vs_title + ": " + r.missing)}">
+             <b class="${r.beats ? "good" : "warn"}">${r.beats ? "✓" : "⚠"} ${r.edge > 0 ? "+" : ""}${num(r.edge, 1)}</b>
+             <span class="muted">vs ${esc(r.vs_title)}</span></div>`;
+      return `<div class="ei-sub ${t.on ? "is-on" : ""}">
+        <div class="ei-main" onclick="itemDetails(${q(k)})"><b class="ei-sym">${esc(t.symbol)}</b><span class="ei-meta">${tags}</span>
+          <span class="ei-more muted">${open ? "▾" : "▸"}</span></div>
+        <div class="ei-right"><button class="sm ei-rep" title="Backtest report: ${esc(it.title)} on ${esc(t.symbol)}" onclick="results(${q(it.gid)},${q(t.symbol)})">📈</button>${edge}${onoff(t.on, false, v => `toggleItem(${v},${q(it.gid)},${q(t.symbol)},${q(it.title)})`)}</div>
+        ${open ? `<div class="ei-detail small">
+          ${t.target === true ? `<div class="good">🎯 The Fox is targeting ${esc(t.symbol)}: ${esc(t.target_why)}</div>` : t.target === false ? `<div class="muted">Not a target now (no War Council budget for its sector, no shares of his own): the Fox keeps items OFF here. Your own switch still works.</div>` : ""}
+          ${r && !r.error ? `<div class="ei-now">
+            <div class="ei-verdict ${r.beats ? "good" : "warn"}">${r.beats ? `✓ Beats ${esc(r.vs_title)} on the latest backtest` : `⚠ Does not beat ${esc(r.vs_title)}: ${esc(r.missing)}`}</div>
+            <div class="ei-grid">
+              <div><span>Edge</span><b class="${r.edge >= 0 ? "good" : "bad"}">${r.edge > 0 ? "+" : ""}${num(r.edge, 1)}</b></div>
+              <div><span>Score</span><b>${num(r.score, 1)}</b><i>vs ${num(r.vs_score, 1)}</i></div>
+              <div><span>Out-of-sample</span><b class="${r.oos > 0 ? "" : "bad"}">${num(r.oos, 1)}</b><i>vs ${num(r.vs_oos, 1)}</i></div>
+              <div><span>Return</span><b class="${cls(r.ret)}">${pct(r.ret, 1)}</b><i>buy & hold ${pct(r.bh, 1)}</i></div>
+              <div><span>Win rate</span><b>${r.win == null ? "–" : Math.round(r.win) + "%"}</b><i>${r.trades} trades (${r.oos_trades} oos)</i></div>
+              <div><span>Max drawdown</span><b>${num(r.dd, 1)}%</b></div>
+            </div>
+            <p class="muted">Backtest ${esc(r.from)} → ${esc(r.to)} · compared with what trades ${esc(t.symbol)} otherwise (${esc(r.vs_title)}) on the same history</p></div>`
+          : `<p class="muted">${r ? esc(r.error) : "Not re-tested yet."}</p>`}
+          <p class="muted">${t.on ? "ON" : "OFF"} since ${esc(when(t.since))}${t.by ? " by " + esc(t.by) : ""}${t.why ? ": " + esc(t.why) : ""}</p>
+          <div class="btns" style="margin-top:6px"><button class="sm" onclick="results(${q(it.gid)},${q(t.symbol)})">Backtest results</button>
+            ${t.open_trade ? `<button class="sm" onclick="itemAct('takeover',${q(it.gid)},${q(t.symbol)},${q(it.title)})">Hand trade to Fox</button>` : ""}</div></div>` : ""}
+      </div>`;
+    }).join("");
+    const ko = "item|" + it.gid, about = itemOpen.has(ko);
+    return `<div class="ei-card ${it.on ? "is-on" : ""}">
+      <div class="ei-head">
+        <div class="ei-main" onclick="itemDetails(${q(ko)})"><span class="ei-ic">${esc(it.icon)}</span>
+          <div class="ei-text"><div class="ei-name">${esc(it.title)}</div>
+            <div class="ei-meta">${esc(it.kind_name)} · ${esc(it.tf)} · ${esc(it.gid)}
+              <span class="tag ${n > 1 ? "gold" : ""}">${n > 1 ? `used on ${n} tickers` : "1 ticker"}</span>
+              <span class="tag ${it.on ? "good" : ""}">${it.on}/${n} ON</span></div></div>
+          <span class="ei-more muted">${about ? "▾" : "▸"}</span></div>
+        <div class="ei-master">${it.home ? `<button class="sm" title="Backtest report on ${esc(it.home)}, where it was bred" onclick="results(${q(it.gid)},${q(it.home)})">📈 Report</button>` : ""}
+          <span class="muted small">${part ? "partly ON" : "all tickers"}</span>
+          ${onoff(it.on > 0, part, v => `toggleWhole(${v},${q(it.gid)},${q(it.title)},${n})`)}</div>
+        ${about ? `<div class="ei-detail small"><p class="muted">Origin: ${esc(it.origin.text)}</p>${it.lore ? `<p>${esc(it.lore)}</p>` : ""}<details><summary class="muted">Rules</summary>${esc(it.rules)}</details></div>` : ""}
+      </div>
+      <div class="ei-subs">${subs}</div></div>`;
+  }).join("") || `<div class="card muted">${all.length ? "Nothing matches." : "No enchanted items yet: the Fox forges them from the Warden's blueprints."}</div>`;
+  const ch = c.challengers, bar = c.bar, nq = ch.filter(x => x.qualifies).length;
+  h += `<details class="card ei-chal"><summary><b class="gold">Waiting to be crowned</b> <span class="muted">${ch.length} challengers · ${nq} qualify</span></summary>
+    <div class="muted small" style="margin:8px 0">Must beat the ticker's champion by ${bar.beat_by} with ≥${bar.min_trades} trades (${bar.min_oos} out-of-sample). Crowning turns it ON.
+      <button class="sm" style="margin-left:8px" onclick="doAct('forge','Start the Fox\\'s forge on the Warden\\'s last hunt now?')">⚒ Forge now</button>
+      <span>forge ${esc(fg.state || "–")} ${when(fg.ts)}</span></div>` +
+    table(["Challenger", "Ticker", ["Score", 1], ["Champion", 1], "Verdict", ""], ch.sort((a, b) => b.qualifies - a.qualifies).map(x =>
+    `<tr><td>${esc(x.icon)} <span class="tap" onclick="results(${q(x.src)},${q(x.symbol)})">${esc(x.title)}</span></td><td>${esc(x.symbol)}</td>
+     <td class="num">${num(x.score)}</td><td class="num">${num(x.champ)}</td>
+     <td class="small">${x.qualifies ? '<span class="good">qualifies</span>' : `<span class="muted">${esc(x.missing)}</span>`}</td>
+     <td>${x.qualifies ? `<button class="sm primary" onclick="crown(${q(x.src)},${q(x.symbol)},${q(x.title)})">Crown</button>` : ""}</td></tr>`)) + `</details>`;
+  const keep = document.querySelector(".ei-chal")?.open;
   $("#main").innerHTML = h;
+  if (keep) document.querySelector(".ei-chal").open = true;
+  const fi = $("#ifilter");
+  fi.oninput = () => { itemFilter = fi.value; clearTimeout(window._ift); window._ift = setTimeout(() => render().then(() => { const n = $("#ifilter"); if (n) { n.focus(); n.setSelectionRange(n.value.length, n.value.length); } }), 250); };
+}
+async function toggleWhole(on, gid, title, n) {
+  if (!confirm(on ? `Turn ${title} ON for all ${n} of its tickers?\n\nIt will trade each of them with real money by its rules (guards, wards and the Oath apply).`
+                  : `Turn ${title} OFF for all its tickers?\n\nNo new buys anywhere. Open trades still exit by its rules. The Fox won't turn it back on.`)) return;
+  const why = on ? "turned on for all tickers by the user" : "turned off for all tickers by the user";
+  try {
+    let r = await post("item", {action: on ? "item_on" : "item_off", src: gid, why});
+    if (on && r.conflicts && r.conflicts.length) {
+      const list = r.conflicts.map(x => `${x.symbol}: ${x.title}`).join("\n");
+      if (confirm(`${r.changed.length ? r.message + "\n\n" : ""}Another item is ON for:\n${list}\n\nTurn those OFF and this one ON there too?`))
+        r = await post("item", {action: "item_on", src: gid, why, replace: true});
+    }
+    if (r.skipped && r.skipped.length) alert(r.message);
+  } catch (e) { alert(e.message); }
+  render();
+}
+async function retestItems(btn) {
+  btn.disabled = true; btn.textContent = "testing…";
+  try { await post("item", {action: "retest"}); } catch (e) { alert(e.message); }
+  render();
+}
+function itemDetails(k) { itemOpen.has(k) ? itemOpen.delete(k) : itemOpen.add(k); render(); }
+async function toggleItem(on, gid, sym, title) {
+  const msg = on ? `Turn ON ${title} for ${sym}?\n\nIt will trade ${sym} with real money by its rules (guards, wards and the Oath apply).`
+                 : `Turn OFF ${title} for ${sym}?\n\nNo new buys. An open trade still exits by its rules. The Fox won't turn it back on.`;
+  if (!confirm(msg)) return;
+  const why = on ? "turned on by the user" : "turned off by the user";
+  const send = replace => post("item", {action: on ? "deploy" : "recall", src: gid, symbol: sym, why, replace});
+  try { await send(false); }
+  catch (e) {
+    if (on && String(e.message).includes("already ON for")) {
+      if (confirm(`${e.message.split(":")[0]}.\n\nTurn that one OFF and this one ON?`)) { try { await send(true); } catch (e2) { alert(e2.message); } }
+    } else alert(e.message);
+  }
+  render();
 }
 
 // ======================= Workshop =======================
@@ -416,7 +581,7 @@ async function workshop() {
         <label>Style <select id="w-style">${Object.keys(w.styles).map(s => `<option value="${esc(s)}" title="${esc(w.styles[s])}">${esc(s)}</option>`).join("")}</select></label>
         <label>Trade on <select id="w-tf">${opts(w.tfs, "1d")}</select></label>
         <label>Trend filter <select id="w-flt">${opts(["none", ...w.tfs], "none")}</select></label></div>
-      <div class="muted small" style="margin:8px 0 4px">Indicator families (pick 2-4; for uptrend_swing: one trend + oscillators)</div>
+      <div class="muted small" style="margin:8px 0 4px">Indicator families (pick 2-4; uptrend_swing: one trend + oscillators; multi_tf: 2-3 timeframes, each with its own rules from these families, buying when they agree)</div>
       <div class="scroll" style="max-height:200px;border:1px solid var(--edge);border-radius:8px;padding:6px">${fam}</div>
       <div class="btns" style="margin-top:8px"><button class="primary" onclick="evolveNow(this)" ${labBusy ? "disabled" : ""}>${labBusy ? "Breeding…" : "Evolve"}</button>
         <button onclick="tuneNow(this)" ${labBusy ? "disabled" : ""}>Tune the champion</button><span class="small muted" id="w-msg"></span></div></div>
@@ -594,12 +759,13 @@ function wireTips() {                                              // hover = th
 // ======================= Control: the buttons + every setting =======================
 async function control() {
   const s = S || await get("state");
+  if (!M) M = await get("settings");
   const top = `<div class="grid3">
     <div class="card"><div class="row"><h2 style="margin:0">Trading</h2><span class="${s.paused ? "warn" : "good"}">${s.paused ? "PAUSED" : "active"}</span></div>
       <div class="btns" style="margin-top:8px"><button class="${s.paused ? "primary" : "danger"}" onclick="pause(${!s.paused})">${s.paused ? "▶ Resume trading" : "⏸ Pause all trading"}</button></div></div>
     <div class="card"><h2>The Fox</h2><div class="btns"><button onclick="runLoop()">▶ Run trading loop</button>
       <button onclick="doAct('forge','Start the Fox\\'s forge now? He crowns the most effective strategy per ticker.')">⚒ Forge now</button></div>
-      <div class="btns" style="margin-top:8px"><select id="sess"><option>premarket</option><option>open</option><option>preclose</option><option>close</option><option selected>event</option></select>
+      <div class="btns" style="margin-top:8px"><select id="sess">${(M ? M.sessions.runnable : ["premarket", "open", "preclose", "close", "event"]).map(n => `<option ${n === "event" ? "selected" : ""}>${esc(n)}</option>`).join("")}</select>
         <button onclick="runSession()">Run session now</button></div></div>
     <div class="card"><h2 class="owl">The Warden</h2><div class="btns"><button onclick="doAct('hunt','Start an owl hunt for the tickers still missing a strategy?')">🦉 Hunt now</button></div></div></div>`;
   await settings(false, top);
@@ -618,8 +784,8 @@ async function runSession() {
   try { const r = await post("run-session", {session: s}); alert(r.message); } catch (e) { alert(e.message); }
 }
 
-let M = null, sub = "Strategy", changes = {values:{}, assets:{}, slots:{}}, filter = "", ctlTop = "";
-const nChanges = () => Object.keys(changes.values).length + Object.keys(changes.assets).length + Object.keys(changes.slots).length;
+let M = null, sub = "Strategy", changes = {values:{}, assets:{}, slots:{}, sessions:null}, filter = "", ctlTop = "";
+const nChanges = () => Object.keys(changes.values).length + Object.keys(changes.assets).length + Object.keys(changes.slots).length + (changes.sessions ? 1 : 0);
 function bar() {
   const n = nChanges(); $("#savebar").style.display = n && tab === "control" ? "flex" : "none";
   $("#savecount").textContent = `${n} unsaved change${n === 1 ? "" : "s"}`;
@@ -649,6 +815,7 @@ async function settings(reload = false, top = null) {
   if (sub === "Sectors") h += sectorsHtml();
   else if (sub === "Levels") h += levelsHtml();
   else if (sub === "Brain") h += brainHtml();
+  else if (sub === "Sessions") h += sessionsHtml();
   else {
     if (sub === "All settings")
       h += `<input type="search" placeholder="Search settings…" value="${esc(filter)}" oninput="filter=this.value;settingsList()" style="width:100%;margin-bottom:6px">`;
@@ -719,8 +886,134 @@ function setCap(slot, j, v) {
   const caps = [...(changes.slots[slot] || M.levels.map((l, i) => sl.caps[i] ?? sl.caps.at(-1) ?? 0))];
   caps[j] = v; changes.slots[slot] = caps; bar();
 }
+// ---- Sessions: when each of the Fox's loops runs (same rules as the desktop app; checked again on Save) ----
+const SESS_TAG = {event: "triggered: the watcher wakes the Fox", forge: "triggered: after the Warden's hunt", manual: "triggered: Run trading loop"};
+function sessRows() { return changes.sessions ? changes.sessions : M.sessions.rows; }
+function sessEdit(name, k, v) {
+  if (!changes.sessions) changes.sessions = JSON.parse(JSON.stringify(M.sessions.rows));
+  const r = changes.sessions.find(x => x.name === name); if (r) r[k] = v; bar();
+}
+function sessAt(at) {
+  const m = String(at).trim().toLowerCase().match(/^(?:(open|close)\s*([+-])\s*(\d{1,3})|(\d{1,2}):(\d{2}))$/);
+  if (!m) return null;
+  if (m[1]) { const n = +m[3] * (m[2] === "+" ? 1 : -1); return Math.abs(n) > 600 ? null : n ? `${Math.abs(n)} min ${n < 0 ? "before" : "after"} the ${m[1]}` : `at the ${m[1]}`; }
+  return +m[4] > 23 || +m[5] > 59 ? null : `${m[4].padStart(2, "0")}:${m[5]} MT`;
+}
+function sessDescribe(r) {
+  const t = sessAt(r.at); if (!t) return `<span class="warn">⚠ time '${esc(r.at)}': use HH:MM (Mountain), or open±minutes / close±minutes (e.g. open-45, close+10)</span>`;
+  if (!r.days.length) return `<span class="warn">⚠ pick at least one day</span>`;
+  if (!/:/.test(r.at) && r.when !== "market open today") return `<span class="warn">⚠ a time from the open/close needs 'market open today'</span>`;
+  const D = M.sessions.days, d = r.days.join() === D.slice(0, 5).join() ? "Mon-Fri" : r.days.length === 7 ? "every day" : r.days.join(", ");
+  const w = {"market open today": "market days only", "market open tomorrow": "only before a market day", "any day": "even when the market is closed"}[r.when];
+  return `→ ${esc(t)}, ${esc(d)}, ${esc(w)}${r.enabled ? "" : " (OFF)"}`;
+}
+function sessionsHtml() {
+  const S_ = M.sessions; let h = `<div class="small muted" style="margin-bottom:8px">When the Fox runs his loops. Scheduled sessions are booked every day at 00:05 MT (and again when you Save here).
+    <b>Time</b>: HH:MM Mountain, or minutes from the market's open/close (open-45, close+10: half days shift with it). <b>Runs on</b>: market days only, the evening before a market day (like Sunday's overnight session), or any day.
+    <b>May buy</b>: whether the run may open new trades (managing exits is always allowed). <b>Focus</b>: what the run is for; the Fox reads it at the start of the run.</div>`;
+  for (const r of sessRows()) {
+    const n = q(r.name), sch = r.kind === "scheduled";
+    h += `<div class="card"><div class="row"><div><b class="gold">${esc(r.name)}</b> <span class="small muted">${sch ? (r.builtin ? "built-in" : "yours") : esc(SESS_TAG[r.name] || "triggered")}</span></div>
+      <div class="btns">${sch ? `<button class="tog ${r.enabled ? "on" : ""}" onclick="sessEdit(${n},'enabled',!this.classList.contains('on'));settings()">${r.enabled ? "ON" : "OFF"}</button>` : ""}
+      ${sch && !r.builtin ? `<button class="sm danger" onclick="sessDelete(${n})">Delete</button>` : ""}</div></div>`;
+    if (sch) {
+      h += `<div class="field"><label>Time</label><div><input type="text" value="${esc(r.at)}" style="max-width:120px" onchange="sessEdit(${n},'at',this.value.trim().toLowerCase());settings()"></div></div>
+        <div class="field"><label>Runs on</label><div><select onchange="sessEdit(${n},'when',this.value);settings()">${S_.when.map(w => `<option ${w === r.when ? "selected" : ""}>${esc(w)}</option>`).join("")}</select></div></div>
+        <div class="field"><label>Days</label><div class="btns">${S_.days.map(d => `<button class="sm tog ${r.days.includes(d) ? "on" : ""}" onclick="sessDay(${n},'${d}')">${d}</button>`).join("")}</div></div>
+        <div class="small muted" style="margin:2px 0 6px">${sessDescribe(r)}</div>`;
+    }
+    h += `<div class="field"><label>May buy</label><div><button class="tog ${r.entries ? "on" : ""}" onclick="sessEdit(${n},'entries',!this.classList.contains('on'));settings()">${r.entries ? "ON" : "OFF"}</button></div></div>
+      <div class="field"><label>Focus</label><div><textarea onchange="sessEdit(${n},'focus',this.value)">${esc(r.focus)}</textarea></div></div></div>`;
+  }
+  h += `<div class="card"><h2>Add a session</h2><div class="btns"><input id="newsess" placeholder="name, e.g. lunch" autocapitalize="none" style="flex:1;min-width:160px">
+    <button class="primary" onclick="sessAdd()">+ Add</button></div><div class="small muted" id="sessmsg" style="margin-top:6px">2-20 lowercase letters or digits, starting with a letter. Set its time and focus, then Save.</div></div>`;
+  return h;
+}
+function sessDay(name, d) {
+  const r = sessRows().find(x => x.name === name), days = r.days.includes(d) ? r.days.filter(x => x !== d) : [...r.days, d];
+  sessEdit(name, "days", M.sessions.days.filter(x => days.includes(x))); settings();
+}
+function sessAdd() {
+  const name = $("#newsess").value.trim().toLowerCase();
+  if (!/^[a-z][a-z0-9]{1,19}$/.test(name)) { $("#sessmsg").textContent = "Use 2-20 lowercase letters or digits, starting with a letter."; return; }
+  if (sessRows().some(x => x.name === name) || M.sessions.reserved.includes(name)) { $("#sessmsg").textContent = `'${name}' is already taken.`; return; }
+  if (!changes.sessions) changes.sessions = JSON.parse(JSON.stringify(M.sessions.rows));
+  changes.sessions.push({name, kind: "scheduled", builtin: false, enabled: true, at: "12:00", days: M.sessions.days.slice(0, 5),
+                         when: "market open today", entries: false, focus: ""});
+  bar(); settings();
+}
+function sessDelete(name) {
+  if (!confirm(`Delete the '${name}' session? (takes effect when you Save)`)) return;
+  if (!changes.sessions) changes.sessions = JSON.parse(JSON.stringify(M.sessions.rows));
+  changes.sessions = changes.sessions.filter(x => x.name !== name); bar(); settings();
+}
+// ---- which Claude account pays for the brains (main / backup), with sign-in by link + code ----
+let LOGIN = null;
+async function accountsCard() {
+  const box = $("#acct"); if (!box) return;
+  let a; try { a = await get("accounts"); } catch (e) { box.innerHTML = `<span class="err">${esc(e.message)}</span>`; return; }
+  const act = a.active.active;
+  let h = `<h2>Claude account (whose usage the brains use)</h2><div class="small muted" style="margin-bottom:8px">Main = your usual Claude login (shared with your own Claude Code). Backup = a second account signed in only for the Fox. Takes effect from the next run or chat reply. Connect the Robinhood connector in the backup account's claude.ai settings too.</div>`;
+  for (const [name, label] of Object.entries(a.labels)) {
+    const i = a.accounts[name], on = act === name;
+    h += `<div class="sect"><div class="row"><b>${esc(label)}</b>${on ? '<span class="pill good">● in use</span>' : ""}</div>
+      <div class="small ${i.logged_in ? "" : "warn"}">${i.logged_in ? `signed in as ${esc(i.email)} (${esc(i.plan || i.method)})` : "not signed in"}</div>
+      <div class="btns" style="margin-top:6px">
+        ${on ? "" : `<button class="sm primary" ${i.logged_in ? "" : "disabled"} onclick="useAccount(${q(name)})">Use this account</button>`}
+        <button class="sm" onclick="startLogin(${q(name)})">${i.logged_in ? "Log in again" : "Log in"}</button>
+        ${i.logged_in ? `<button class="sm danger" onclick="logoutAccount(${q(name)})">Log out</button>` : ""}</div></div>`;
+  }
+  if (a.active.at) h += `<div class="small muted">switched ${esc(a.active.by || "")} ${when(a.active.at)}${a.active.why ? ": " + esc(a.active.why) : ""}</div>`;
+  h += `<div id="loginbox"></div>`;
+  box.innerHTML = h; drawLogin();
+}
+async function useAccount(name) {
+  try { await post("brain/account", {name}); } catch (e) { alert(e.message); }
+  accountsCard();
+}
+async function logoutAccount(name) {
+  if (!confirm(`Log out of the ${name} Claude account?` + (name === "main" ? "\n\nThis is your usual Claude login: it also logs out your own Claude Code on the PC." : ""))) return;
+  try { await post("brain/logout", {name}); } catch (e) { alert(e.message); }
+  accountsCard();
+}
+async function startLogin(name) {
+  LOGIN = {account: name, state: "starting"}; drawLogin();
+  try { LOGIN = await post("brain/login", {name}); } catch (e) { LOGIN = {account: name, state: "failed", last_line: e.message}; }
+  drawLogin(); pollLogin();
+}
+function drawLogin() {
+  const box = $("#loginbox"); if (!box || !LOGIN) return;
+  const L = LOGIN;
+  if (L.state === "done") { box.innerHTML = `<div class="card good">Signed in to the ${esc(L.account)} account.</div>`; return; }
+  if (L.state === "failed" || L.state === "timed out") { box.innerHTML = `<div class="card warn">Sign-in ${esc(L.state)}: ${esc(L.last_line || "")}</div>`; return; }
+  box.innerHTML = `<div class="card"><b>Sign in: ${esc(L.account)} account</b>
+    <ol class="small" style="padding-left:18px"><li>Open the link and sign in with the <b>${esc(L.account)}</b> account.</li>
+    <li>Claude shows a code: paste it below and submit.</li></ol>
+    ${L.url ? `<div class="btns"><a href="${esc(L.url)}" target="_blank" rel="noopener"><button class="sm primary">Open Claude's sign-in</button></a></div>` : '<div class="muted small">starting…</div>'}
+    <div class="btns" style="margin-top:8px"><input id="lcode" placeholder="paste the code" style="flex:1;min-width:200px"><button class="sm" onclick="sendCode()">Submit code</button></div>
+    <div class="small muted" id="lmsg">${esc(L.last_line || "")}</div></div>`;
+}
+async function sendCode() {
+  const c = $("#lcode").value.trim(); if (!c || !LOGIN) return;
+  try { LOGIN = {...LOGIN, ...(await post("brain/login/code", {id: LOGIN.id, code: c}))}; } catch (e) { $("#lmsg").textContent = e.message; return; }
+  $("#lmsg").textContent = "code sent; finishing…";
+}
+async function pollLogin() {
+  while (LOGIN && LOGIN.id && !["done", "failed", "timed out", "unknown"].includes(LOGIN.state)) {
+    await new Promise(r => setTimeout(r, 2000));
+    try { const r = await get("login?id=" + LOGIN.id); const keep = $("#lcode") ? $("#lcode").value : "";
+          const changed = r.state !== LOGIN.state || r.url !== LOGIN.url; LOGIN = {...LOGIN, ...r};
+          if (changed) { drawLogin(); if ($("#lcode")) $("#lcode").value = keep; } } catch (e) { break; }
+  }
+  if (LOGIN && LOGIN.state === "done") accountsCard();
+}
+
 function brainHtml() {
-  const B = M.brain; let h = "";
+  const B = M.brain; let h = `<div class="card" id="acct"><span class="muted">checking the Claude accounts…</span></div>`;
+  setTimeout(accountsCard, 0);
+  const au = changes.values["brain.claude_account.auto_switch"]?.[0] ?? !!(B.claude_account || {}).auto_switch;
+  h += `<div class="card"><div class="field"><label>Switch to the backup Claude account automatically when the main one is out of usage<br><span class="small muted">Retries the run there at once; the main account is re-checked every 30 minutes and taken back when it answers. Only after both fail do jobs use their local backup model.</span></label>
+    <div><button class="tog ${au ? "on" : ""}" onclick="this.classList.toggle('on');this.textContent=this.classList.contains('on')?'ON':'OFF';setVal('brain.claude_account.auto_switch',this.classList.contains('on'),'bool')">${au ? "ON" : "OFF"}</button></div></div></div>`;
   if (B.status && B.status.down) h += `<div class="banner">⚠ Claude is marked UNAVAILABLE since ${esc((B.status.since || "").slice(0, 16))}: jobs with a backup use it.</div>`;
   h += `<div class="small muted" style="margin-bottom:8px">Claude Code stays the harness; this picks the model behind it. Takes effect from the next run or chat reply after Save.</div><div class="grid2">`;
   const bf = (path, label, val, opts, listId) => {
@@ -768,15 +1061,16 @@ async function testBrain(role, btn) {
   btn.disabled = false;
 }
 async function saveSettings() {
-  try { const r = await post("settings/save", changes);
-        changes = {values:{}, assets:{}, slots:{}}; M = await get("settings"); render(); alert(`Saved ${r.saved} change(s). The Fox uses them from his next run.`); }
+  const body = {...changes, sessions: changes.sessions ? Object.fromEntries(changes.sessions.map(({name, kind, builtin, describe, ...r}) => [name, r])) : null};
+  try { const r = await post("settings/save", body);
+        changes = {values:{}, assets:{}, slots:{}, sessions:null}; M = await get("settings"); render(); alert(`Saved ${r.saved} change(s). The Fox uses them from his next run.` + (r.replanned ? " Today's sessions are being booked again." : "")); }
   catch (e) { alert("Not saved: " + e.message); }
 }
-function discard() { if (confirm("Discard your unsaved changes?")) { changes = {values:{}, assets:{}, slots:{}}; render(); } }
+function discard() { if (confirm("Discard your unsaved changes?")) { changes = {values:{}, assets:{}, slots:{}, sessions:null}; render(); } }
 window.addEventListener("beforeunload", e => { if (nChanges()) { e.preventDefault(); e.returnValue = ""; } });
 
 // ======================= menu, routing, refresh =======================
-const pages = {overview, chat, scanner, battle, warden, champions, workshop, inventory, control};
+const pages = {overview, chat, scanner, battle, warden, items, workshop, inventory, control};
 const REFRESH = {overview: 5000, chat: 3000, battle: 3000, scanner: 60000};   // the others refresh when opened
 let busy = false;
 async function render() {
@@ -788,6 +1082,7 @@ async function render() {
 $("#nav").innerHTML = `<div class="brand">🦊 Dread Fox</div>` + PAGES.map(([k, ic, label]) =>
   `<button data-tab="${k}"><span class="ic">${ic}</span><span>${label}</span></button>`).join("");
 function show(t, push = true) {
+  if (t === "champions") t = "items";                     // the old name of the Enchanted Items page
   if (!pages[t]) t = "overview";
   if (tab === "control" && t !== "control" && nChanges() && !confirm("You have unsaved settings. Leave them for now? (they stay until you Save or Discard)")) return;
   tab = t;

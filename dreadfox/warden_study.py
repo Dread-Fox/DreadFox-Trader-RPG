@@ -109,12 +109,21 @@ Tickers for this session: {', '.join(batch)}
    b. pick 2-4 indicator families that suit that chart (trend tickers: ma/adx/supertrend/donchian/macd;
       ranging or mean-reverting: rsi/bollinger/stochastic/cci/williams; volume tells: obv/cmf/mfi/volume) and a
       timeframe it has history for; add a coarser --filter timeframe when a higher-timeframe trend should agree;
-      `workshop evolve SYM fam1,fam2[,fam3] --tf <tf> [--filter 1d] [--style uptrend_swing]`. The engine breeds
+      `workshop evolve SYM fam1,fam2[,fam3] --tf <tf> [--filter 1d] [--style uptrend_swing|multi_tf]`. The engine breeds
       hundreds of variants and returns the fittest. --style uptrend_swing breeds a "buy the dips, sell the spikes,
       only while the long-term uptrend holds" strategy: give it one trend family (ma, adx, supertrend, ichimoku,
       macd) and one or two oscillator families (rsi, bollinger, stochastic, williams, cci, mfi, vwap), and a
       coarser --filter timeframe for the trend. Use it on tickers in a long-term uptrend with choppy intraday or
-      daily swings. You may try up to 3 times with other families, styles or timeframes; the best try is kept;
+      daily swings. --style multi_tf breeds a council of 2-3 timeframes working together (the trading bars and
+      coarser ones; with no --filter it adds a middle timeframe and the daily): each timeframe gets its own rules
+      (1-3, any block the families allow: comparisons, trends, named setups, price action) and the strategy buys
+      when the timeframes agree (all of them, or any 2 of 3: it breeds both). E.g. a daily trend, an hourly
+      momentum turn and a 30-minute oversold trigger in one strategy. Pin which families each timeframe uses with
+      fam@tf (e.g. `workshop evolve SYM ma@1d,macd@1h,rsi@30m`; at most 3 timeframes; it trades the finest).
+      Try it where a ticker's timeframes tell different stories in `workshop chart SYM`. Intraday strategies are
+      always bred twice, with regular-hours and with 24h indicators (pre-market, after-hours, overnight); the better
+      on the same window is kept and the output shows both.
+      You may try up to 3 times with other families, styles or timeframes; the best try is kept;
    c. name it as an ENCHANTED ITEM and explain it to the Fox: `workshop submit SYM "<Name>" "<explanation>"`.
       Its KIND is fixed by what the ticker is (shown in the briefing and `workshop chart SYM`): a company's stock
       is an Item (a weapon or tool), a dividend stock a Charm, a leveraged ETF a Spell, an inverse ETF a Hex, a
@@ -137,8 +146,15 @@ Tickers for this session: {', '.join(batch)}
 
 def run_owl(day: str, batch: list, log) -> str:
     env, args, _ = brain.resolve("warden")
-    env = {**brain.bridged(env, brain.choice("warden")[0]["provider"]), "DREADFOX_WORKSHOP_SOURCE": "owl"}
-    cmd = ["claude", "-p", owl_prompt(day, batch), "--output-format", "text", "--tools", "Bash",
+    provider = brain.choice("warden")[0]["provider"]
+    env = {**brain.bridged(env, provider), "DREADFOX_WORKSHOP_SOURCE": "owl"}
+    prompt = owl_prompt(day, batch)
+    try:                                                # every workshop command the owl may run
+        from dreadfox import toolbox
+        prompt += toolbox.md("owl", local=provider != "claude")
+    except Exception as e:
+        log(f"tool catalog unavailable: {e}")
+    cmd = ["claude", "-p", prompt, "--output-format", "text", "--tools", "Bash",
            "--allowedTools", "Bash(.venv/bin/python -m dreadfox.workshop:*)", "--strict-mcp-config", *args]
     try:
         p = subprocess.run(cmd, env=brain.child_env(env), capture_output=True, text=True, timeout=45 * 60, cwd=ROOT,
@@ -306,7 +322,7 @@ def start_forge(day: str, log) -> bool:
                                   "tries": tries + 1 if retry else 1}))
     from dreadfox import chat
     chat.append("system", f"🦊 {why[0].upper() + why[1:]}: the Fox's forge is crowning the most effective strategy "
-                          "per ticker (see the Champions page).", note=True)
+                          "per ticker (see the Enchanted Items page).", note=True)
     return True
 
 
@@ -422,6 +438,7 @@ def hunt(force: bool = False, tickers: list | None = None, use_model: bool = Tru
         try:
             log(f"cross-check: {workshop.cross_check_blueprints(day, log)} blueprints, "
                 f"{gadgets.refresh_skill_fits(log)} skills")
+            gadgets.retest_all(force=True, log=log)          # every item on its tickers, on the latest bars
         except Exception as e:
             log(f"cross-check failed: {e}")
         _status("hunting", "writing notes for the Fox", day=day)

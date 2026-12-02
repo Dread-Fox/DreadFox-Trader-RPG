@@ -14,6 +14,11 @@ gadget beats it on the same stretch of history. The Fox keeps using each ticker'
   .venv/bin/python -m dreadfox.gadgets list [stage]
   .venv/bin/python -m dreadfox.gadgets show GID
   .venv/bin/python -m dreadfox.gadgets champions
+  .venv/bin/python -m dreadfox.gadgets catalog                   the Enchanted Items list: every crowned item, ON/off per ticker,
+                                                                  with its current backtest on each ticker (edge vs the alternative)
+  .venv/bin/python -m dreadfox.gadgets retest                    backtest every item on its tickers again now
+  .venv/bin/python -m dreadfox.gadgets on|off GID SYM "why"      switch an item ON (deploy) / OFF (recall) for a ticker;
+                                                                  one item ON per ticker (on ... --replace switches the other off)
   .venv/bin/python -m dreadfox.gadgets deploy GID SYM "why"     (the Fox: a live gadget goes to work)
   .venv/bin/python -m dreadfox.gadgets skills                    saved skills and the other tickers they fit
   .venv/bin/python -m dreadfox.gadgets use GID SYM "why"         use a saved skill on another ticker (must fit)
@@ -32,6 +37,7 @@ from dreadfox import backtest, game, recipes
 LIB = game.STATE / "gadgets.json"
 NOTES = game.STATE / "warden" / "notes.json"
 CHAMPS = game.STATE / "warden" / "champions.json"
+RETEST = game.STATE / "warden" / "retest.json"
 STAGES = ("deployed", "live", "paper", "candidate", "retired")
 
 
@@ -59,7 +65,8 @@ def save(d: dict):
 def cfg() -> dict:
     g = game.cfg().get("gadgets", {})
     lv = g.get("live", {})
-    return {"pct_of_hp": float(lv.get("pct_of_hp", 5)), "max_open": int(lv.get("max_open", 3))}
+    return {"pct_of_hp": float(lv.get("pct_of_hp", 5)), "max_open": int(lv.get("max_open", 3)),
+            "trade_hours": str(lv.get("trade_hours", "regular"))}
 
 
 def key(g: str, sym: str) -> str:
@@ -243,27 +250,177 @@ def retire(g: str, sym: str, why: str = "", by: str = "fox") -> dict:
     return a
 
 
-def deploy(g: str, sym: str, why: str = "", by: str = "fox") -> dict:
+def on_ticker(sym: str, d: dict | None = None) -> dict | None:
+    """The enchanted item switched ON (deployed) on a ticker, if any. Only one item trades a ticker at a time."""
+    d = d or load()
+    return next((a for a in d["assign"].values() if a["symbol"] == sym.upper() and a["stage"] == "deployed"), None)
+
+
+def target_why(sym: str) -> str | None:
+    """Why the Fox is targeting this ticker now (raid.targets), "" when he is not, None when it cannot be told."""
+    try:
+        from dreadfox import raid
+        t = raid.targets()
+    except Exception:
+        return None
+    if t is None:
+        return None
+    return t["tickers"].get(sym.upper(), "")
+
+
+def _target_guard(sym: str, by: str, d: dict | None = None):
+    """The Fox puts items to work only on tickers he is targeting by his own logic (the user's rule, 2026-12-02:
+    no crowd of items fighting for mana). The user's own switches are not limited."""
+    if by == "user":
+        return
+    why = target_why(sym)
+    if why == "":
+        try:
+            from dreadfox import raid
+            funded = ", ".join(f"{s} {w:.0%}" for s, w in (raid.targets() or {}).get("funded", {}).items())
+        except Exception:
+            funded = "?"
+        raise ValueError(f"{sym.upper()} is not a ticker you are targeting now: its sector has no War Council budget "
+                         f"(funded: {funded or 'none'}) and you hold no shares of your own. Items only work where "
+                         "you are targeting; it stays in the arsenal (OFF).")
+
+
+def off_target(d: dict | None = None) -> list:
+    """ON items on tickers the Fox is not targeting now (candidates to put away), except those the user switched
+    on or pinned. [{gid, symbol, title, open_trade}]; [] when the targets cannot be read."""
+    try:
+        from dreadfox import raid
+        t = raid.targets()
+    except Exception:
+        t = None
+    if t is None:
+        return []
+    d = d or load()
+    champs = champions()
+    out = []
+    for a in d["assign"].values():
+        if a["stage"] != "deployed" or a["symbol"] in t["tickers"]:
+            continue
+        if (a.get("deployed") or {}).get("by") == "user" or (champs.get(a["symbol"], {}).get("gid") == a["gid"]
+                                                             and champs[a["symbol"]].get("pinned")):
+            continue
+        out.append({"gid": a["gid"], "symbol": a["symbol"], "title": title(a["gid"], d)})
+    return sorted(out, key=lambda x: x["symbol"])
+
+
+def targets_md() -> str:
+    """`items targets`: where the Fox's items may work now, and which ON items to put away."""
+    from dreadfox import raid
+    t = raid.targets()
+    if t is None:
+        return "The War Council cannot be read yet (no market snapshot): run `raid ingest` / a session first."
+    d = load()
+    lines = ["# Where your enchanted items may work (your targets now)",
+             "Funded sectors (War Council): " + (", ".join(f"{s} {w:.0%}" for s, w in t["funded"].items()) or "none"),
+             "Target tickers: " + (", ".join(f"{s}" for s in t["tickers"]) or "none")]
+    own = [f"{s} ({w})" for s, w in t["tickers"].items() if "shares of your own" in w]
+    if own:
+        lines.append("Targets because you hold them: " + ", ".join(own))
+    off = off_target(d)
+    lines.append("")
+    if off:
+        lines.append(f"## Put away ({len(off)} ON items on tickers you are not targeting)")
+        lines += [f"- {x['symbol']}: {x['title']} ({x['gid']}): `.venv/bin/python -m dreadfox.items recall "
+                  f"{x['gid']} {x['symbol']} \"not a target: <why>\"` (an open trade stays managed until it exits)"
+                  for x in off]
+    else:
+        lines.append("## Put away: none (every ON item works on a target ticker)")
+    can = []
+    for sym in t["tickers"]:
+        if on_ticker(sym, d):
+            continue
+        ch = champions().get(sym) or {}
+        a = d["assign"].get(key(ch.get("gid", ""), sym)) if ch.get("gid") not in (None, "classic") else None
+        if a and a["stage"] == "live" and not a.get("user_off"):
+            can.append(f"- {sym}: its champion {title(a['gid'], d)} ({a['gid']}) is OFF: `items deploy {a['gid']} {sym} "
+                       "\"<why>\"`")
+    lines.append("")
+    lines.append("## Target tickers with no item ON whose champion item is in the arsenal" if can else
+                 "## Target tickers with an OFF champion item: none")
+    lines += can
+    lines.append("\nKeep only the items that serve your plan ON: each ON item spends mana (buying power) on its own.")
+    return "\n".join(lines)
+
+
+def deploy(g: str, sym: str, why: str = "", by: str = "fox", replace: bool = False) -> dict:
+    """Switch an item ON for a ticker: the item watcher trades it there. Only one item is ON per ticker: another
+    item ON there makes this fail unless replace=True (that one is switched off first). An item the user switched
+    off stays off for the Fox: only the user switches it back on."""
+    sym = sym.upper()
     d = load()
     a = d["assign"].get(key(g, sym))
     if not a or a["stage"] not in ("live", "deployed"):
-        raise ValueError(f"{g} on {sym.upper()} is not crowned there (crown it first: workshop crown {g} {sym.upper()})")
+        raise ValueError(f"{g} on {sym} is not crowned there (crown it first: workshop crown {g} {sym})")
+    off = a.get("user_off")
+    if off and by != "user" and a["stage"] != "deployed":
+        raise ValueError(f"{title(g, d)} on {sym} was switched OFF by the user ({str(off.get('at', ''))[:10]}: "
+                         f"{off.get('why', '')}): only the user may switch it back on. Tell the user why you think "
+                         "it should trade again.")
+    if a["stage"] != "deployed":
+        _target_guard(sym, by, d)
+    other = on_ticker(sym, d)
+    if other and other["gid"] != g:
+        if not replace:
+            raise ValueError(f"{title(other['gid'], d)} ({other['gid']}) is already ON for {sym}: one item per ticker. "
+                             f"Switch it off first, or replace it.")
+        recall(other["gid"], sym, f"replaced by {g}: {why}" if why else f"replaced by {g}", by)
+        d = load()
+        a = d["assign"][key(g, sym)]
     a.update(stage="deployed", deployed={"since": _now(), "by": by, "why": why})
+    a.pop("user_off", None)
     save(d)
-    game.append("gadget_deployed", gadget=g, symbol=sym.upper(), why=why, by=by)
+    game.append("gadget_deployed", gadget=g, symbol=sym, why=why, by=by)
     return a
 
 
 def recall(g: str, sym: str, why: str = "", by: str = "fox") -> dict:
+    """Switch an item OFF for a ticker (its open trade stays managed by the item watcher until it exits).
+    Switched off by the user, it stays off for the Fox until the user switches it on again."""
     _guard_pin(g, sym, by, "recall")
     d = load()
     a = d["assign"].get(key(g, sym))
     if not a or a["stage"] != "deployed":
         raise ValueError(f"{g} is not deployed on {sym.upper()}")
     a.update(stage="live", recalled={"at": _now(), "by": by, "why": why})
+    if by == "user":
+        a["user_off"] = {"at": _now(), "why": why}
     save(d)
     game.append("gadget_recalled", gadget=g, symbol=sym.upper(), why=why, by=by)
     return a
+
+
+def switch_item(g: str, on: bool, why: str = "", by: str = "user", replace: bool = False) -> dict:
+    """The item's overall switch: turn it ON or OFF on every ticker it is crowned on.
+    ON skips tickers where another item is ON (listed in "conflicts") unless replace=True, which switches those off.
+    Returns {"changed": [SYM], "conflicts": [{symbol, gid, title}], "skipped": [{symbol, why}]}."""
+    d = load()
+    out = {"changed": [], "conflicts": [], "skipped": []}
+    mine = sorted((a for a in d["assign"].values() if a["gid"] == g and a["stage"] in ("live", "deployed")),
+                  key=lambda a: a["symbol"])
+    if not mine:
+        raise ValueError(f"{title(g, d)} is not crowned on any ticker")
+    for a in mine:
+        sym = a["symbol"]
+        if (a["stage"] == "deployed") == on:
+            continue
+        try:
+            if on:
+                other = on_ticker(sym)
+                if other and other["gid"] != g and not replace:
+                    out["conflicts"].append({"symbol": sym, "gid": other["gid"], "title": title(other["gid"])})
+                    continue
+                deploy(g, sym, why, by, replace=replace)
+            else:
+                recall(g, sym, why, by)
+            out["changed"].append(sym)
+        except ValueError as e:
+            out["skipped"].append({"symbol": sym, "why": str(e)})
+    return out
 
 
 # ---------------- crowning: a challenger takes over a ticker (no paper trial) ----------------
@@ -283,6 +440,10 @@ def crown_challenger(g: str, sym: str, why: str = "", by: str = "fox", force: bo
     if pinned(sym) and by != "user" and old["gid"] != g:
         raise ValueError(f"{sym}'s champion {old.get('title')} was crowned by the user (pinned): only the user may "
                          "replace it. Tell the user why you think it should change.")
+    off = (d["assign"].get(key(g, sym)) or {}).get("user_off")
+    if off and by != "user":
+        raise ValueError(f"{title(g, d)} on {sym} was switched OFF by the user ({str(off.get('at', ''))[:10]}): only "
+                         "the user may put it back to work. Tell the user why you think it should trade again.")
     res = duel(rec["recipe"], sym)
     if not res["beats"] and not force:
         raise ValueError(f"{title(g, d)} does not qualify on {sym}: {shortfall(res) or 'no result'}")
@@ -306,7 +467,16 @@ def crown_challenger(g: str, sym: str, why: str = "", by: str = "fox", force: bo
     save(d)
     game.append("gadget_graduated", gadget=g, symbols=[sym], by=by, why=why, blueprint=rec.get("blueprint"))
     crown(sym, g, res, pin_why=(why or "crowned by the user") if by == "user" else None)
-    return {**deploy(g, sym, why or "crowned champion", by), "replaced": old["gid"]}
+    if by == "user":
+        a.pop("user_off", None)
+        save(d)
+    if by != "user" and target_why(sym) == "":            # crowned, but the Fox is not targeting the ticker: the
+        cur = on_ticker(sym)                              # item waits in the arsenal (and the old one is put away)
+        if cur and cur["gid"] != g:
+            recall(cur["gid"], sym, f"replaced by {g} (kept OFF: not a target now)", by)
+        return {**load()["assign"][key(g, sym)], "replaced": old["gid"],
+                "note": f"crowned, kept OFF: {sym} is not a ticker you are targeting now"}
+    return {**deploy(g, sym, why or "crowned champion", by, replace=True), "replaced": old["gid"]}
 
 
 def formers(d: dict | None = None) -> list:
@@ -376,12 +546,19 @@ def skills(d: dict | None = None) -> dict:
     return {g: d["recipes"][g] for g in saved if g in d["recipes"]}
 
 
+def crafted(d: dict | None = None) -> dict:
+    """{GID: recipe entry} for every item crafted from the user's design (workshop craft): reusable on any ticker
+    where its backtest beats the champion, even before it was crowned anywhere."""
+    d = d or load()
+    return {g: r for g, r in d["recipes"].items() if r.get("crafted")}
+
+
 def refresh_skill_fits(log=lambda m: None) -> int:
-    """Nightly: which tickers does each saved skill fit now (the owl's cross-check)."""
+    """Nightly: which tickers does each saved skill (and each crafted item) fit now (the owl's cross-check)."""
     from dreadfox import workshop
     d = load()
     cache = {}
-    for g, rec in skills(d).items():
+    for g, rec in {**crafted(d), **skills(d)}.items():
         home = sorted({a["symbol"] for a in d["assign"].values() if a["gid"] == g and a["stage"] in ("live", "deployed")})
         rec["fits"] = [f for f in workshop.cross_check(rec["recipe"], home[0] if home else "", cache=cache)
                        if f["symbol"] not in home]
@@ -394,12 +571,17 @@ def use_skill(g: str, sym: str, why: str = "", by: str = "fox") -> dict:
     """Use a saved skill on another ticker: allowed only if the backtest shows it fits there NOW (beats that
     ticker's champion on the same history, also out-of-sample, enough trades). Then it is deployed on it."""
     sym = sym.upper()
+    p = pinned(sym)
+    if p and by != "user" and champion(sym)["gid"] != g:
+        raise ValueError(f"{sym}'s champion {champion(sym).get('title')} was crowned by the user (pinned): only the "
+                         "user may replace it. Tell the user why you think it should change.")
     d = load()
-    if g not in skills(d):
+    if g not in skills(d) and g not in crafted(d):
         raise ValueError(f"{g} is not a skill yet (crown it on a ticker first)")
     a = d["assign"].get(key(g, sym))
     if a and a["stage"] in ("live", "deployed"):
-        return deploy(g, sym, why, by)
+        return deploy(g, sym, why, by, replace=True)
+    _target_guard(sym, by)
     res = duel(d["recipes"][g]["recipe"], sym)
     if not res["beats"]:
         ch, cp = res.get("challenger") or {}, res.get("champion") or {}
@@ -413,11 +595,187 @@ def use_skill(g: str, sym: str, why: str = "", by: str = "fox") -> dict:
     save(d)
     game.append("skill_applied", gadget=g, symbol=sym, why=why, by=by)
     crown(sym, g, res)
-    return deploy(g, sym, why or "skill fits this ticker", by)
+    return deploy(g, sym, why or "skill fits this ticker", by, replace=True)
 
 
 def deployed() -> list:
     return [a for a in load()["assign"].values() if a["stage"] == "deployed"]
+
+
+# ---------------- current backtest of every item on every ticker it is crowned on ----------------
+
+def retest_all(force: bool = False, max_age_min: float = 30, log=lambda m: None) -> dict:
+    """Backtest every crowned item again on each of its tickers, on the latest bars, against what would trade that
+    ticker otherwise: the item ON there (if it is another one), else Fox Classic, on the SAME stretch of history.
+    Raw scores are not comparable between items (bar size and history length differ), so the edge is what counts.
+    Kept in state/warden/retest.json; recomputed when older than max_age_min (or force). Returns {"ts", "rows"}."""
+    try:
+        cur = json.loads(RETEST.read_text())
+    except (OSError, ValueError):
+        cur = {}
+    if not force and cur.get("ts"):
+        age = (datetime.now(timezone.utc) - datetime.fromisoformat(cur["ts"])).total_seconds() / 60
+        if age < max_age_min:
+            return cur
+    d = load()
+    st = backtest.settings()
+    on = {a["symbol"]: a["gid"] for a in d["assign"].values() if a["stage"] == "deployed"}
+    data_c, rows = {}, {}
+    for a in d["assign"].values():
+        if a["stage"] not in ("live", "deployed"):
+            continue
+        g, sym = a["gid"], a["symbol"]
+        rec = d["recipes"].get(g, {}).get("recipe")
+        if not rec:
+            continue
+        try:
+            if sym not in data_c:
+                data_c[sym] = backtest.data_for(sym)
+            me = backtest.evaluate(rec, data_c[sym], st)
+            if not me:
+                rows[key(g, sym)] = {"error": "not enough price history at its bar size"}
+                continue
+            alt_g = on.get(sym) if on.get(sym) not in (None, g) else "classic"
+            alt_rec = (d["recipes"].get(alt_g, {}).get("recipe") if alt_g != "classic" else None) or backtest.fox_classic()
+            alt = backtest.evaluate(alt_rec, data_c[sym], st, since=me["full"]["from"], min_bars=3)
+        except Exception as e:
+            log(f"{g} {sym}: re-test failed ({e})")
+            rows[key(g, sym)] = {"error": f"{type(e).__name__}: {e}"}
+            continue
+        f, o = me["full"], me["out_of_sample"]
+        af, ao = (alt or {}).get("full") or {}, (alt or {}).get("out_of_sample") or {}
+        edge = round(f["score"] - af["score"], 2) if af else None
+        vs_t = "Fox Classic" if alt_g == "classic" else title(alt_g, d)
+        miss = (shortfall({"challenger": me, "champion": alt}).replace("vs champion", f"vs {vs_t}")
+                .replace("than the champion", f"than {vs_t}") if alt else "no comparison possible on this history")
+        rows[key(g, sym)] = {
+            "score": f["score"], "oos": o["score"], "trades": f["trades"], "oos_trades": o["trades"],
+            "win": f.get("win_rate"), "ret": f.get("total_return_pct"), "bh": f.get("buy_hold_pct"),
+            "dd": f.get("max_drawdown_pct"), "from": str(f.get("from", ""))[:10], "to": str(f.get("to", ""))[:10],
+            "open_loss": open_loss(f), "vs": alt_g, "vs_title": "Fox Classic" if alt_g == "classic" else title(alt_g, d),
+            "vs_score": af.get("score"), "vs_oos": ao.get("score"), "edge": edge, "beats": not miss, "missing": miss}
+    out = {"ts": _now(), "rows": rows}
+    RETEST.parent.mkdir(parents=True, exist_ok=True)
+    tmp = RETEST.with_suffix(".tmp")
+    tmp.write_text(json.dumps(out, indent=1))
+    tmp.replace(RETEST)
+    log(f"re-tested {len(rows)} item/ticker pairs")
+    return out
+
+
+def retest_line(r: dict | None) -> str:
+    """One line for a ticker's current backtest (CLI and the Fox's notes)."""
+    if not r:
+        return "not re-tested yet"
+    if r.get("error"):
+        return f"re-test: {r['error']}"
+    v = "BEATS" if r["beats"] else "does not beat"
+    return (f"now {v} {r['vs_title']}{'' if r['beats'] else ' (' + r.get('missing', '') + ')'}: edge {r['edge']:+g} (score {r['score']} vs {r['vs_score']}), out-of-sample "
+            f"{r['oos']} vs {r['vs_oos']}, {r['trades']} trades, win {r['win']}%, return {r['ret']}% vs buy & hold "
+            f"{r['bh']}%, max drawdown {r['dd']}% ({r['from']} to {r['to']})")
+
+
+def catalog(d: dict | None = None, open_trades: list | None = None) -> list:
+    """The Enchanted Items list: every item the Fox has forged and crowned (plus items crafted from the user's
+    designs), one entry per item with each ticker it is crowned on and whether it is ON there (deployed: the item
+    watcher trades it) or OFF (in the arsenal). Waiting challengers and retired items are not in it.
+    [{gid, title, kind, lore, tf, by, created, crafted, on, tickers: [{symbol, on, champion, pinned, user_off,
+      since, by, why, score, baseline, oos, open_trade}]}], ON items first."""
+    d = d or load()
+    champs = champions()
+    ot = {(t["gid"], t["symbol"]): t for t in (open_trades or [])}
+    try:
+        now = json.loads(RETEST.read_text())
+    except (OSError, ValueError):
+        now = {}
+    rt = now.get("rows", {})
+    try:
+        from dreadfox import raid
+        tg = raid.targets()
+    except Exception:
+        tg = None
+    out = {}
+    for a in d["assign"].values():
+        if a["stage"] not in ("live", "deployed"):
+            continue
+        g, sym = a["gid"], a["symbol"]
+        rec = d["recipes"].get(g)
+        if not rec:
+            continue
+        it = out.setdefault(g, _catalog_item(g, rec))
+        bt = a.get("backtest") or {}
+        ev = a.get("deployed") if a["stage"] == "deployed" else (a.get("recalled") or a.get("crowned") or {})
+        ch = champs.get(sym) or {}
+        t = ot.get((g, sym))
+        it["tickers"].append({
+            "symbol": sym, "on": a["stage"] == "deployed", "champion": ch.get("gid") == g,
+            "pinned": bool(ch.get("gid") == g and ch.get("pinned")), "user_off": a.get("user_off"),
+            "former": bool(a.get("former_champion")), "since": str((ev or {}).get("since") or (ev or {}).get("at") or a.get("since", ""))[:16],
+            "by": (ev or {}).get("by", ""), "why": (ev or {}).get("why", ""),
+            "score": (bt.get("full") or {}).get("score"), "baseline": bt.get("baseline_score"),
+            "oos": (bt.get("oos") or {}).get("score"), "trades": (bt.get("full") or {}).get("trades"),
+            "open_trade": {k: t.get(k) for k in ("qty", "entry", "opened")} if t else None,
+            "now": rt.get(key(g, sym)), "now_ts": now.get("ts"),
+            "target": None if tg is None else sym in tg["tickers"],
+            "target_why": (tg or {}).get("tickers", {}).get(sym, "")})
+    for g, rec in d["recipes"].items():                 # crafted from the user's design, not crowned anywhere yet
+        if rec.get("crafted") and g not in out:
+            out[g] = _catalog_item(g, rec)
+    for it in out.values():
+        it["tickers"].sort(key=lambda x: (not x["on"], not x["champion"], x["symbol"]))
+        it["on"] = sum(1 for x in it["tickers"] if x["on"])
+        syms = [x["symbol"] for x in it["tickers"]]               # the ticker its report opens on first: where it was bred
+        it["home"] = it["origin"].get("symbol") if it["origin"].get("symbol") in syms else (syms[0] if syms else "")
+    return sorted(out.values(), key=lambda it: (not it["on"], it["title"].lower()))
+
+
+def _origin(rec: dict) -> dict:
+    """Where an item came from: the owl's blueprint (its hunt day and ticker), a lab run, or the user's design."""
+    bid = rec.get("blueprint") or ""
+    o = {"blueprint": bid, "by": rec.get("forged_by") or rec.get("by", ""), "created": str(rec.get("created", ""))[:10]}
+    if bid.startswith("B-"):                               # B-YYYY-MM-DD-SYM: readable even after the blueprint is pruned
+        parts = bid.split("-")
+        chat = len(parts) > 5 and parts[-1][:1] == "W" and parts[-1][1:].isdigit()   # B-...-SYM-Wn: from a chat
+        o.update(day="-".join(parts[1:4]), symbol="-".join(parts[4:-1] if chat or (len(parts) > 5 and parts[-1].isdigit())
+                                                         else parts[4:]))
+        o["text"] = (f"from the Warden's chat with you on {o['day']} ({o['symbol']}, blueprint {bid})" if chat else
+                     f"from the owl's {o['symbol']} hunt of {o['day']} (blueprint {bid})") + f", forged by the {o['by'] or 'Fox'}"
+    elif rec.get("crafted"):
+        o["text"] = f"crafted from your design by the {rec['crafted'].get('by', 'fox')} on {o['created']}"
+    else:
+        o["text"] = f"made by the {o['by'] or 'Fox'} on {o['created']}" + (f" (lab run {bid})" if bid else "")
+    return o
+
+
+def _catalog_item(g: str, rec: dict) -> dict:
+    r = rec.get("recipe", {})
+    return {"gid": g, "title": r.get("title") or r.get("name") or g, "kind": r.get("kind"), "lore": r.get("lore", ""),
+            "origin": _origin(rec),
+            "tf": r.get("tf", "1d"), "by": rec.get("forged_by") or rec.get("by", ""), "created": str(rec.get("created", ""))[:10],
+            "crafted": bool(rec.get("crafted")), "fits": [f["symbol"] for f in rec.get("fits", [])][:8], "tickers": []}
+
+
+def catalog_md(d: dict | None = None) -> str:
+    """The Enchanted Items list as text (CLI `items catalog`)."""
+    from dreadfox import gadget_exec
+    retest_all()
+    rows = catalog(d, gadget_exec.open_trades())
+    if not rows:
+        return "no enchanted items yet (the Fox forges them from the Warden's blueprints)"
+    out = []
+    for it in rows:
+        out.append(f"{it['gid']} {it['title']} [{it['tf']}]" + (" (crafted from the user's design)" if it["crafted"] else ""))
+        for t in it["tickers"]:
+            flags = [x for x, on in (("champion", t["champion"]), ("pinned by the user", t["pinned"]),
+                                     ("switched off by the user", bool(t["user_off"]) and not t["on"]),
+                                     ("former champion", t["former"])) if on]
+            tr = t["open_trade"]
+            out.append(f"   {'ON ' if t['on'] else 'off'} {t['symbol']:6} {retest_line(t['now'])}"
+                       + (f" · {', '.join(flags)}" if flags else "")
+                       + (f" · open trade {tr['qty']:g} @ {tr['entry']:.2f}" if tr else ""))
+        if not it["tickers"]:
+            out.append("   not crowned on any ticker yet" + (f" · fits {', '.join(it['fits'])}" if it["fits"] else ""))
+    return "\n".join(out)
 
 
 # ---------------- the Warden's notes, for the Fox ----------------
@@ -442,17 +800,35 @@ def notes_md(max_lines: int = 45) -> str:
         out.append("- **Champions** (best strategy so far per ticker; everywhere else Fox Classic, your own rules): " + "; ".join(
             f"{s} → {v['gid']} {v.get('title', '')}{' [deployed]' if s in dep else ' [NOT deployed]'}"
             for s, v in sorted(champs.items())))
-    sk = skills(d)
+    sk = {**crafted(d), **skills(d)}
     if sk:
-        out.append("- **Skills** (saved items; use one on another ticker with `items use GID SYM`, only where it fits): "
+        out.append("- **Skills** (saved items, incl. ones crafted from the user's designs; use one on another ticker with "
+                   "`items use GID SYM`, only where it fits): "
                    + "; ".join(f"{g} {title(g, d)} fits {', '.join(f['symbol'] for f in rec.get('fits', [])[:6]) or 'no other ticker yet'}"
                                for g, rec in sk.items()))
     if live:
-        out.append("- **Arsenal** (crowned, not deployed now): " + "; ".join(
-            f"{a['gid']} {title(a['gid'], d)} on {a['symbol']}" for a in live))
+        out.append("- **Arsenal** (crowned, switched OFF now; ⛔ = switched off by the user: only the user switches it "
+                   "back on): " + "; ".join(
+            f"{a['gid']} {title(a['gid'], d)} on {a['symbol']}{' ⛔' if a.get('user_off') else ''}" for a in live))
     if dep:
         out.append("- **Deployed** (the item watcher trades these): " + "; ".join(
             f"{a['gid']} {title(a['gid'], d)} on {s}" for s, a in sorted(dep.items())))
+    try:
+        rt = retest_all().get("rows", {})
+    except Exception:
+        rt = {}
+    weak = [f"{a['gid']} {title(a['gid'], d)} on {a['symbol']} (edge {rt[k]['edge']:+g} vs {rt[k]['vs_title']})"
+            for k, a in d["assign"].items() if a["stage"] == "deployed" and (rt.get(k) or {}).get("edge") is not None
+            and not rt[k]["beats"]]
+    strong = [f"{a['gid']} {title(a['gid'], d)} on {a['symbol']} (edge {rt[k]['edge']:+g} vs {rt[k]['vs_title']})"
+              for k, a in d["assign"].items() if a["stage"] == "live" and not a.get("user_off")
+              and (rt.get(k) or {}).get("beats")]
+    if weak:
+        out.append("- **ON items whose current backtest no longer beats the alternative** (consider switching OFF; "
+                   "details: `items catalog`): " + "; ".join(weak))
+    if strong:
+        out.append("- **OFF items whose current backtest beats what trades the ticker now** (consider switching ON "
+                   "with `items deploy GID SYM \"why\" --replace`): " + "; ".join(strong))
     waiting = challengers(d)
     if waiting:
         out.append("- **Challengers waiting for your decision** (crown in your forge if they still qualify): " + "; ".join(
@@ -498,13 +874,14 @@ def main(argv):
                               "assignments": [a for a in d["assign"].values() if a["gid"] == argv[1]]}, indent=1))
         elif cmd == "skills":
             d = load()
-            sk = skills(d)
+            sk = {**crafted(d), **skills(d)}
             for g, rec in sk.items():
                 on = sorted(a["symbol"] + ("*" if a["stage"] == "deployed" else "") for a in d["assign"].values()
                             if a["gid"] == g and a["stage"] in ("live", "deployed"))
                 fits = ", ".join(f"{f['symbol']} ({f['score']} vs {f['champion_score']})" for f in rec.get("fits", [])[:8])
-                print(f"{g} {title(g, d)} [{rec['recipe'].get('tf', '1d')}] · saved on {', '.join(on)} (* deployed)"
-                      f" · also fits: {fits or 'no other ticker yet'}")
+                print(f"{g} {title(g, d)} [{rec['recipe'].get('tf', '1d')}] · "
+                      + (f"saved on {', '.join(on)} (* deployed)" if on else "crafted from the user's design, not crowned yet")
+                      + f" · fits: {fits or 'no ticker yet'}")
             if not sk:
                 print("no skills yet (an enchanted item becomes a skill once the Fox crowns it on a ticker)")
         elif cmd == "crown" and len(argv) > 2:
@@ -513,8 +890,19 @@ def main(argv):
             print(json.dumps(use_skill(argv[1], argv[2], " ".join(argv[3:])), indent=1))
         elif cmd == "champions":
             print(json.dumps(champions(), indent=1))
-        elif cmd in ("deploy", "recall", "retire", "scrap") and len(argv) > 2:
-            fn = {"deploy": deploy, "recall": recall, "retire": retire, "scrap": retire}[cmd]
+        elif cmd == "catalog":
+            print(catalog_md())
+        elif cmd == "targets":
+            print(targets_md())
+        elif cmd == "retest":
+            r = retest_all(force=True)
+            print(f"re-tested {len(r['rows'])} item/ticker pairs at {r['ts']}; see `items catalog`")
+        elif cmd in ("deploy", "on") and len(argv) > 2:
+            rep = "--replace" in argv
+            rest = [x for x in argv[3:] if x != "--replace"]
+            print(json.dumps(deploy(argv[1], argv[2], " ".join(rest), replace=rep), indent=1))
+        elif cmd in ("recall", "off", "retire", "scrap") and len(argv) > 2:
+            fn = {"recall": recall, "off": recall, "retire": retire, "scrap": retire}[cmd]
             print(json.dumps(fn(argv[1], argv[2], " ".join(argv[3:])), indent=1))
         elif cmd == "notes-md":
             print(notes_md())

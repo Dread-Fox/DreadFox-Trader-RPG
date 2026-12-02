@@ -2,8 +2,8 @@
 
   Brink Ward     margin-call guard. cushion = equity - sum(maintenance_ratio x position value).
                  cushion < block_pct of equity: no new buys + alert.
-                 cushion < sell_pct: sell positions IN GAIN (biggest gain first, by trailing stop,
-                 overriding Hunter's Patience protection) until the cushion is back at block_pct.
+                 cushion < sell_pct: sell positions IN GAIN (biggest gain first, by trailing stop) until the
+                 cushion is back at block_pct: the Fox's own shares first, the user's only when his can't do it.
   Daily loss     equity down >= pct_of_hp since the day's first poll: no new buys today + alert.
   Windfall       exposure was over the ceiling (or no room) and now has room for a real order:
                  wake the Fox so rising prices are put to work.
@@ -61,12 +61,15 @@ def brink_level(c: dict, cush_pct: float) -> str:
 
 
 def sell_plan(c: dict, cu: dict, positions: dict, prices: dict, ratios: dict, committed: dict,
-              protected: frozenset | set = frozenset()) -> list:
+              protected: frozenset | set = frozenset(), fox_qty: dict | None = None) -> list:
     """Pure: which gains to sell (whole shares) to lift the cushion back to block_pct.
     Selling V of a position lowers the requirement by ratio x V (equity unchanged, loan repaid).
-    Hunter's Patience overrides the ward (the user's rule, 2026-11-30): `protected` winners (strong uptrend) are
-    not sold for the cushion. Last resort, when no unprotected gain is left: a small slice (last_resort_step_pct
-    of the position, at least 1 share) of the LARGEST position in profit, one slice per check."""
+    Whose shares (the user's rule, 2026-12-02): the Fox's own shares first (fox_qty: {SYM: shares the Fox bought};
+    None = every share counts as his); the user's shares only when the Fox's cannot restore the cushion, rows
+    marked "user". Hunter's Patience overrides the ward (the user's rule, 2026-11-30): `protected` winners (strong
+    uptrend) are not sold for the cushion. Last resort, when no unprotected gain is left: a small slice
+    (last_resort_step_pct of the position, at least 1 share) of the LARGEST position in profit, the Fox's before the
+    user's, one slice per check."""
     bw = c.get("brink_ward", {})
     target = bw.get("block_pct", 10.0) / 100 * cu["equity"]
     need = target - cu["cushion"]
@@ -74,30 +77,36 @@ def sell_plan(c: dict, cu: dict, positions: dict, prices: dict, ratios: dict, co
         return []
     min_gain = c.get("iron_purse", {}).get("min_lock_pct", 0.5)
     patience_wins = not bw.get("overrides_patience", False)
-    gains = []
+    gains = {"fox": [], "user": []}
     for s, p in positions.items():
         px, cost = prices.get(s, 0.0), float(p.get("avg_cost") or 0)
         free = math.floor(float(p["qty"])) - int(committed.get(s, 0))
         if px <= 0 or cost <= 0 or free < 1 or (px / cost - 1) * 100 < min_gain:
             continue
-        gains.append((free * (px - cost), s, px, free))
+        fox = free if fox_qty is None else min(free, math.floor(float(fox_qty.get(s, 0))))
+        for who, n in (("fox", fox), ("user", free - fox)):
+            if n >= 1:
+                gains[who].append((n * (px - cost), s, px, n))
     out = []
-    for _, s, px, free in sorted(gains, reverse=True):
-        if patience_wins and s in protected:
-            continue
-        r = max(ratios.get(s, 0.3), 0.05)
-        qty = min(free, math.ceil(need / (r * px)))
-        out.append({"symbol": s, "qty": qty, "price": px})
-        need -= qty * px * r
-        if need <= 0:
-            break
+    for who in ("fox", "user"):
+        for _, s, px, free in sorted(gains[who], reverse=True):
+            if patience_wins and s in protected:
+                continue
+            r = max(ratios.get(s, 0.3), 0.05)
+            qty = min(free, math.ceil(need / (r * px)))
+            out.append({"symbol": s, "qty": qty, "price": px, **({"user": True} if who == "user" else {})})
+            need -= qty * px * r
+            if need <= 0:
+                return out
     if need > 0 and patience_wins and not out:                 # only protected winners left: a small slice
-        largest = max(((free * px, s, px, free) for _, s, px, free in gains), default=None)
-        if largest:
-            _, s, px, free = largest
-            step = float(bw.get("last_resort_step_pct", 10.0))
-            out.append({"symbol": s, "qty": max(1, min(free, math.floor(free * step / 100))), "price": px,
-                        "last_resort": True})
+        for who in ("fox", "user"):
+            largest = max(((free * px, s, px, free) for _, s, px, free in gains[who]), default=None)
+            if largest:
+                _, s, px, free = largest
+                step = float(bw.get("last_resort_step_pct", 10.0))
+                out.append({"symbol": s, "qty": max(1, min(free, math.floor(free * step / 100))), "price": px,
+                            "last_resort": True, **({"user": True} if who == "user" else {})})
+                break
     return out
 
 
@@ -226,16 +235,31 @@ def run(broker, cash: float, positions: dict, quotes: dict, log=print) -> list:
                 protected = {k for k, v in th.items() if v and v.get("trend") in ("up", "strong_up")}
             except Exception as e:
                 log(f"brink ward: trend check failed ({e}); nothing counts as protected this time")
-        for row in sell_plan(c, cu, positions, prices, ratios, committed, protected):
+        try:                                                     # whose shares: the Fox's journal
+            from dreadfox import acquired
+            lots = acquired.fox_lots()
+            fox_qty = {s_: sum(acquired.acquisition(s_, p_["qty"], lots)["fox"].values()) for s_, p_ in positions.items()}
+        except Exception as e:
+            log(f"brink ward: cannot tell the Fox's shares from yours ({e}); yours are not sold this time")
+            fox_qty = {s_: 0.0 for s_ in positions}
+            fox_only = True
+        else:
+            fox_only = False
+        for row in sell_plan(c, cu, positions, prices, ratios, committed, protected, fox_qty):
+            if row.get("user") and fox_only:
+                continue
             try:
                 why = ("Brink Ward (last resort, a small slice of the largest winner)" if row.get("last_resort")
-                       else "Brink Ward: restore the margin cushion")
+                       else "Brink Ward: restore the margin cushion") + (" (your shares: the Fox's could not cover it)"
+                                                                         if row.get("user") else "")
                 broker.scale_out(row["symbol"], row["qty"], "auto", why)
                 log(f"brink ward: selling {row['qty']} {row['symbol']} by trailing stop"
                     + (" (last resort)" if row.get("last_resort") else ""))
-                notify.send("Brink Ward", f"selling {row['qty']} {row['symbol']} (in gain) by trailing stop to "
+                notify.send("Brink Ward", f"selling {row['qty']} {'of YOUR ' if row.get('user') else ''}"
+                            f"{row['symbol']} (in gain) by trailing stop to "
                             "restore the margin cushion" + (": only protected winners were left, so a small slice "
-                            "of the largest" if row.get("last_resort") else "") + ".", "high", "rotating_light")
+                            "of the largest" if row.get("last_resort") else "") + (": the Fox's own shares could not "
+                            "restore it" if row.get("user") else "") + ".", "high", "rotating_light")
             except Exception as e:
                 log(f"brink ward: {row['symbol']} not sold: {e}")
         st["brink_sell_t"] = now

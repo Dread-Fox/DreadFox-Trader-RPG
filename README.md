@@ -12,7 +12,8 @@ his raids. A desktop app shows it all and lets you talk to him.
 
 ## Highlights
 - **Desktop app** (`python -m dreadfox.app`): Overview, Chat, Scanner, Battlefield (live Level 2 as bulls vs
-  bears), Inventory, Control — one resizable window.
+  bears), Warden (with a chat to talk strategy ideas with the owl, who breeds and backtests them), Enchanted Items (every crowned strategy with an ON/OFF switch per ticker), Workshop,
+  Inventory, Control — one resizable window; the same pages in the browser (`python -m dreadfox.web`).
 - **Sector scanner** over a 63-ticker universe: dip + bounce, breakouts, trend pullbacks, support reversals,
   relative strength vs the S&P 500; the **War Council** funds sectors by strength.
 - **Oath of the Iron Purse**: never sells below cost; trend-scaled ATR stops (**Hunter's Patience**) that let

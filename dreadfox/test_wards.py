@@ -100,3 +100,21 @@ def test_hunters_patience_overrides_the_brink_ward():
     assert rows == [{"symbol": "MU", "qty": 1, "price": 700.0, "last_resort": True}]   # largest by value; 10%, min 1
     c["brink_ward"]["overrides_patience"] = True                       # the old behaviour, if switched back
     assert wards.sell_plan(c, cu, pos, px, ratios, {}, protected={"MU", "NVDA"})[0]["symbol"] == "MU"   # biggest gain
+
+
+def test_sell_plan_sells_the_foxs_shares_before_the_users():
+    pos = {"MU": {"qty": 11, "avg_cost": 100}, "FOX": {"qty": 10, "avg_cost": 100}}
+    prices = {"MU": 150.0, "FOX": 110.0}                         # the user's MU has the bigger gain
+    ratios = {"MU": 0.3, "FOX": 0.3}
+    fox = {"FOX": 10}                                            # the Fox's journal: only FOX is his
+    cu = wards.cushion(-2200, pos, prices, ratios)               # a little short: the Fox's FOX covers it
+    plan = wards.sell_plan(C, cu, pos, prices, ratios, {}, fox_qty=fox)
+    assert [r["symbol"] for r in plan] == ["FOX"] and not plan[0].get("user")
+    cu = wards.cushion(-2700, pos, prices, ratios)               # deeper: FOX is not enough, then the user's MU
+    plan = wards.sell_plan(C, cu, pos, prices, ratios, {}, fox_qty=fox)
+    assert [(r["symbol"], bool(r.get("user"))) for r in plan] == [("FOX", False), ("MU", True)]
+    assert plan[0]["qty"] == 10                                  # every share of the Fox's went first
+    split = {"MU": {"qty": 11, "avg_cost": 100}}                  # one position, both owners: his 2 shares first
+    cu = wards.cushion(-1500, split, prices, ratios)
+    plan = wards.sell_plan(C, cu, split, prices, ratios, {}, fox_qty={"MU": 2})
+    assert plan[0] == {"symbol": "MU", "qty": 2, "price": 150.0} and plan[1]["user"]

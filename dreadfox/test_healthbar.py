@@ -81,3 +81,17 @@ def test_a_damaged_account_file_heals_on_the_next_write(tmp_path, monkeypatch):
     snap = game.write_account({"cash": 120.0, "positions": pos})
     assert json.loads(game.ACCOUNT.read_text())["cash"] == 120.0 and snap["buying_power"] == 500.0
     assert not list(tmp_path.glob(".account.json.*.tmp"))                # the temp file was renamed into place
+
+
+def test_one_glitched_reading_never_sets_a_false_peak(tmp_path, monkeypatch):
+    import json
+    from dreadfox import game
+    monkeypatch.setattr(game, "PEAK", tmp_path / "peak.json")
+    t = lambda m: f"2026-12-02T05:{m:02d}:00+00:00"
+    assert game.update_peak(4300.0, t(0)) == 4300.0                  # first reading
+    assert game.update_peak(7241.94, t(1)) == 4300.0                 # a glitch: pending only
+    assert game.update_peak(3621.0, t(2)) == 4300.0                  # the next reading is back down: forgotten
+    assert "pending" not in json.loads(game.PEAK.read_text())
+    assert game.update_peak(4400.0, t(3)) == 4300.0                  # a real new high...
+    assert game.update_peak(4450.0, t(4)) == 4300.0                  # ...not yet held 2 minutes
+    assert game.update_peak(4420.0, t(6)) == 4400.0                  # held: the lowest confirmed reading counts

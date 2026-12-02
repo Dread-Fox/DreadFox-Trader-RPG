@@ -158,6 +158,7 @@ def sandbox(tmp_path, monkeypatch):
     monkeypatch.setattr(gadgets, "LIB", tmp_path / "g.json")
     monkeypatch.setattr(gadgets, "CHAMPS", tmp_path / "champs.json")
     monkeypatch.setattr(gadgets, "NOTES", tmp_path / "notes.json")
+    monkeypatch.setattr(gadgets, "RETEST", tmp_path / "retest.json")
     journal = []
     monkeypatch.setattr(gadgets.game, "append", lambda ev, **k: journal.append((ev, k)))
     monkeypatch.setattr(backtest, "settings", lambda: {"oath": True, "min_lock_pct": 0.5, "cost_bps": 0})
@@ -669,3 +670,232 @@ def test_the_user_can_crown_below_the_bar_and_the_pin_holds(sandbox, monkeypatch
     workshop.crown(strong, "ABC", "back to the strong one", by="user")            # the user can change it any time
     assert gadgets.champion("ABC")["gid"] == strong and gadgets.pinned("ABC")
     gadgets.recall(strong, "ABC", "user recall", by="user")                       # and recall their own pick
+
+
+def test_the_fox_crafts_the_users_idea_into_a_reusable_item(sandbox, tmp_path, monkeypatch):
+    # 2026-12-01: in chat the Fox could only read blueprints; now he turns the user's description into an item
+    from dreadfox import workshop as ws
+    monkeypatch.setattr(ws, "EVENTS", tmp_path / "events.jsonl")
+    monkeypatch.setattr(ws, "cross_check", lambda r, origin, syms=None, cache=None:
+                        [{"symbol": "XYZ", "score": 40.0, "champion_score": 10.0, "margin": 30.0}])
+    out = ws.craft("Dip Fang", ws.EXAMPLE_RECIPE, "bites the oversold dips", "ABC", by="fox")
+    g = out.split("(")[1].split(")")[0]
+    d = gadgets.load()
+    assert d["recipes"][g]["crafted"]["by"] == "fox" and d["recipes"][g]["recipe"]["title"] == "Dip Fang"
+    assert "ABC: score" in out and "XYZ (40.0 vs 10.0)" in out
+    assert d["assign"][gadgets.key(g, "ABC")]["stage"] == "candidate"          # tested, not crowned by itself
+    assert g in gadgets.crafted() and g not in gadgets.skills()               # reusable before any crowning ...
+    monkeypatch.setattr(gadgets, "duel", lambda r, sym, **k: {"beats": False, "challenger": {"full": {"score": 1}},
+                                                               "champion": {"full": {"score": 9}}})
+    with pytest.raises(ValueError, match="does not fit"):                    # ... but only where the evidence holds
+        gadgets.use_skill(g, "QQQ", "user asked")
+
+
+def test_blocks_shows_every_indicator_and_a_valid_example():
+    from dreadfox import workshop as ws
+    text = ws.blocks()
+    assert "rsi" in text and "supertrend" in text and "trail_pct" in text and "workshop craft" in text
+    recipes.validate(ws.EXAMPLE_RECIPE)
+
+
+# ---------------- Enchanted Items page: ON/off switches (2026-12-01) ----------------
+
+def _crowned(g, sym, stage="live"):
+    d = gadgets.load()
+    d["assign"][gadgets.key(g, sym)] = {"gid": g, "symbol": sym, "stage": stage, "since": "2026-12-01T00:00:00+00:00",
+                                        "backtest": {"full": {"score": 30, "trades": 12}, "oos": {"score": 4},
+                                                     "baseline_score": 10}}
+    gadgets.save(d)
+
+
+def test_one_item_on_per_ticker_and_replace_switches_the_other_off(sandbox):
+    a = gadgets.add_recipe({**R, "title": "Axe A", "kind": "item"})
+    b = gadgets.add_recipe({**R, "title": "Blade B", "kind": "item", "exit": {"time_stop_bars": 9}})
+    _crowned(a, "ABC", "deployed")
+    _crowned(b, "ABC")
+    with pytest.raises(ValueError, match="already ON for ABC"):
+        gadgets.deploy(b, "ABC", "try", by="fox")
+    assert gadgets.on_ticker("ABC")["gid"] == a
+    gadgets.deploy(b, "ABC", "better now", by="fox", replace=True)
+    assert [x["gid"] for x in gadgets.deployed()] == [b]
+    assert gadgets.load()["assign"][gadgets.key(a, "ABC")]["stage"] == "live"
+    gadgets.deploy(b, "ABC", "again", by="fox")                                  # switching ON what is ON is fine
+
+
+def test_an_item_the_user_switches_off_stays_off_for_the_fox(sandbox):
+    g = gadgets.add_recipe({**R, "title": "Axe A", "kind": "item"})
+    _crowned(g, "ABC", "deployed")
+    gadgets.recall(g, "ABC", "not now", by="user")
+    assert gadgets.load()["assign"][gadgets.key(g, "ABC")]["user_off"]["why"] == "not now"
+    with pytest.raises(ValueError, match="switched OFF by the user"):
+        gadgets.deploy(g, "ABC", "I like it", by="fox")
+    with pytest.raises(ValueError, match="switched OFF by the user"):
+        gadgets.crown_challenger(g, "ABC", "the rule", by="fox")
+    gadgets.deploy(g, "ABC", "back on", by="user")                              # the user switches it back on
+    a = gadgets.load()["assign"][gadgets.key(g, "ABC")]
+    assert a["stage"] == "deployed" and "user_off" not in a
+    gadgets.recall(g, "ABC", "fox recall", by="fox")                            # the Fox's own OFF does not lock it
+    gadgets.deploy(g, "ABC", "fox on", by="fox")
+
+
+def test_catalog_lists_crowned_items_with_a_switch_per_ticker(sandbox):
+    a = gadgets.add_recipe({**R, "title": "Axe A", "kind": "item"})
+    b = gadgets.add_recipe({**R, "title": "Blade B", "kind": "item", "exit": {"time_stop_bars": 9}})
+    c = gadgets.add_recipe({**R, "title": "Waiting C", "kind": "item", "exit": {"time_stop_bars": 11}})
+    _crowned(a, "ABC", "deployed")
+    _crowned(a, "XYZ")
+    _crowned(b, "QQQ")
+    _crowned(c, "ABC", "candidate")                                             # a challenger: not in the list
+    gadgets.crown("ABC", a)
+    rows = gadgets.catalog(open_trades=[{"gid": a, "symbol": "ABC", "qty": 3, "entry": 10.0, "opened": "x"}])
+    assert [r["title"] for r in rows] == ["Axe A", "Blade B"]                   # ON items first
+    ax = rows[0]
+    assert ax["on"] == 1 and [(t["symbol"], t["on"], t["champion"]) for t in ax["tickers"]] == \
+        [("ABC", True, True), ("XYZ", False, False)]
+    assert ax["tickers"][0]["open_trade"]["qty"] == 3
+    assert rows[1]["on"] == 0
+
+
+
+def test_an_items_overall_switch_turns_every_ticker_on_or_off(sandbox):
+    a = gadgets.add_recipe({**R, "title": "Axe A", "kind": "item"})
+    b = gadgets.add_recipe({**R, "title": "Blade B", "kind": "item", "exit": {"time_stop_bars": 9}})
+    for sym in ("ABC", "XYZ", "QQQ"):
+        _crowned(a, sym)
+    _crowned(b, "QQQ", "deployed")                                             # another item already ON for QQQ
+    r = gadgets.switch_item(a, True, "all on", by="user")
+    assert r["changed"] == ["ABC", "XYZ"] and r["conflicts"] == [{"symbol": "QQQ", "gid": b, "title": "Blade B"}]
+    r = gadgets.switch_item(a, True, "all on", by="user", replace=True)
+    assert r["changed"] == ["QQQ"] and gadgets.on_ticker("QQQ")["gid"] == a
+    r = gadgets.switch_item(a, False, "all off", by="user")
+    assert sorted(r["changed"]) == ["ABC", "QQQ", "XYZ"] and not gadgets.deployed()
+    assert all(x["user_off"] for x in gadgets.load()["assign"].values() if x["gid"] == a)
+
+
+def test_retest_scores_each_item_against_what_would_trade_the_ticker_otherwise(sandbox, tmp_path, monkeypatch):
+    monkeypatch.setattr(gadgets, "RETEST", tmp_path / "retest.json")
+    a = gadgets.add_recipe({**R, "title": "Axe A", "kind": "item"})
+    b = gadgets.add_recipe({**R, "title": "Blade B", "kind": "item", "exit": {"time_stop_bars": 9}})
+    _crowned(a, "ABC", "deployed")
+    _crowned(b, "ABC")                                                          # OFF: compared with Axe A
+    _crowned(b, "XYZ", "deployed")                                              # ON: compared with Fox Classic
+    out = gadgets.retest_all(force=True)
+    rows = out["rows"]
+    assert rows[gadgets.key(b, "ABC")]["vs"] == a and rows[gadgets.key(b, "ABC")]["vs_title"] == "Axe A"
+    assert rows[gadgets.key(b, "XYZ")]["vs"] == "classic" and rows[gadgets.key(a, "ABC")]["vs"] == "classic"
+    r = rows[gadgets.key(b, "XYZ")]
+    assert r["edge"] == round(r["score"] - r["vs_score"], 2) and r["beats"] == (not r["missing"])
+    assert gadgets.retest_all()["ts"] == out["ts"]                              # cached until it is 30 minutes old
+    cat = {(it["gid"], t["symbol"]): t for it in gadgets.catalog() for t in it["tickers"]}
+    assert cat[(b, "XYZ")]["now"]["edge"] == r["edge"]
+    assert "edge" in gadgets.retest_line(r)
+
+
+def test_each_item_knows_its_origin_and_opens_its_report_on_its_home_ticker(sandbox):
+    g = gadgets.add_recipe({**R, "title": "Axe A", "kind": "item"})
+    d = gadgets.load()
+    d["recipes"][g].update(blueprint="B-2026-11-30-NVDA", forged_by="fox")
+    gadgets.save(d)
+    _crowned(g, "PLTR", "deployed")
+    _crowned(g, "NVDA")
+    it = next(i for i in gadgets.catalog() if i["gid"] == g)
+    assert it["origin"]["symbol"] == "NVDA" and it["origin"]["day"] == "2026-11-30"
+    assert "owl's NVDA hunt of 2026-11-30" in it["origin"]["text"]
+    assert it["home"] == "NVDA"                                                # where it was bred, not the first ON one
+
+
+def test_gadget_watcher_scales_in_on_fresh_signals_and_sells_every_layer(sandbox, tmp_path, monkeypatch):
+    monkeypatch.setattr(gadget_exec, "STATE_F", tmp_path / "exec.json")
+    monkeypatch.setattr(gadget_exec, "KILL", tmp_path / "KILL")
+    monkeypatch.setattr(gadget_exec, "_tell", lambda m: None)
+    closed = []
+    monkeypatch.setattr(gadget_exec, "_close", lambda tr, px, why: closed.append([x["trade_id"] for x in tr["layers"]]))
+    g = gadgets.add_recipe({"entry": [{"block": "compare", "left": {"ind": "close"}, "op": "<", "right": 100}],
+                            "exit": {"target_pct": 3, "max_layers": 3}})
+    d = gadgets.load()
+    d["assign"][gadgets.key(g, "ABC")] = {"gid": g, "symbol": "ABC", "stage": "deployed"}
+    gadgets.save(d)
+    days = {"v": None}
+    monkeypatch.setattr(gadget_exec, "_data", lambda rec, sym, ts, cache: {"1d": days["v"]})
+    monkeypatch.setattr(gadget_exec.game, "sync", lambda: {"sheet": {"hp": 60000}})
+    import dreadfox.raid as raid
+    ids = iter(["R-1", "R-2", "R-3"])
+    monkeypatch.setattr(raid, "record_open", lambda *a, **k: next(ids))
+    import dreadfox.wards as wards
+    monkeypatch.setattr(wards, "blocking", lambda: None)
+    b = FakeBroker()
+    now = datetime(2024, 6, 3, 14, 35, tzinfo=timezone.utc)
+    held = {}
+
+    def day(n, last, price):
+        days["v"] = bars_from([100.0] * 99 + [last], start="2024-01-01")
+        gadget_exec.tick(b, held, {"ABC": {"price": price}}, log=lambda m: None, now=now + timedelta(days=n))
+        held["ABC"] = {"qty": sum(q if s == "buy" else -q for s, _, q in b.orders)}
+
+    day(0, 99.0, 99.0)
+    assert b.orders == [("buy", "ABC", 10)]                        # 5% of 60,000 HP, a third of it, at $99
+    day(1, 99.5, 99.5)
+    assert len(b.orders) == 1                                      # still the same signal: no add
+    day(2, 100.5, 100.5)                                           # the signal switches off
+    day(3, 98.0, 98.0)                                             # a fresh signal: second layer
+    assert b.orders[-1] == ("buy", "ABC", 10)
+    tr = gadget_exec._load()[gadgets.key(g, "ABC")]["trade"]
+    assert tr["qty"] == 20 and len(tr["layers"]) == 2 and tr["peak"] == 100.5   # the trail keeps the peak seen before the dip buy
+    day(4, 101.0, tr["entry"] * 1.031)                             # +3% on the average cost
+    assert b.orders[-1] == ("sell", "ABC", 20) and closed == [["R-1", "R-2"]]
+
+
+class SessionBroker(FakeBroker):
+    """A broker that also trades outside regular hours (limit orders) and knows the overnight market."""
+    def __init__(self, all_day=False, px=100.0):
+        super().__init__()
+        self.all_day, self.px = all_day, px
+
+    def session_order(self, side, sym, qty, reason=""):
+        self.orders.append(("limit-" + side, sym, qty))
+        return {"filled": qty, "avg_price": self.px, "order_id": "L1"}
+
+    def price(self, sym):
+        return self.px
+
+    def all_day_tradable(self, sym):
+        return self.all_day
+
+    def overnight_cfg(self):
+        return {"size_pct": 50}
+
+
+def test_items_trade_after_hours_with_limits_and_overnight_only_where_the_ticker_has_it(sandbox, tmp_path, monkeypatch):
+    monkeypatch.setattr(gadget_exec, "STATE_F", tmp_path / "exec.json")
+    monkeypatch.setattr(gadget_exec, "KILL", tmp_path / "KILL")
+    monkeypatch.setattr(gadget_exec, "_tell", lambda m: None)
+    monkeypatch.setattr(gadget_exec, "_close", lambda tr, px, why: None)
+    monkeypatch.setattr(gadgets, "cfg", lambda: {"pct_of_hp": 5.0, "max_open": 3, "trade_hours": "24h"})
+    g = gadgets.add_recipe({"tf": "30m", "entry": [{"block": "compare", "left": {"ind": "close"}, "op": ">", "right": 0}],
+                            "exit": {"target_pct": 2}, "hours": "24h"})          # proven trading outside regular hours
+    d = gadgets.load()
+    d["assign"][gadgets.key(g, "ABC")] = {"gid": g, "symbol": "ABC", "stage": "deployed"}
+    gadgets.save(d)
+    t0 = datetime(2024, 6, 1, 0, 0, tzinfo=timezone.utc)
+    rows = [{"date": (t0 + timedelta(minutes=30 * k)).isoformat().replace("+00:00", "Z"), "open": 100.0, "high": 100.5,
+             "low": 99.5, "close": 100.0, "volume": 1000.0} for k in range(200)]
+    monkeypatch.setattr(gadget_exec, "_data", lambda rec, sym, ts, cache: {"30m": rows})
+    monkeypatch.setattr(gadget_exec.game, "sync", lambda: {"sheet": {"hp": 10000}})
+    import dreadfox.raid as raid
+    monkeypatch.setattr(raid, "record_open", lambda *a, **k: "R-1")
+    import dreadfox.wards as wards
+    monkeypatch.setattr(wards, "blocking", lambda: None)
+    b = SessionBroker(all_day=False)
+    after = datetime(2024, 6, 3, 21, 30, tzinfo=timezone.utc)        # Monday 17:30 ET: after-hours
+    gadget_exec.tick(b, {}, {}, log=lambda m: None, now=after)
+    assert b.orders == [("limit-buy", "ABC", 5)]                    # a limit order, not a market order
+    night = datetime(2024, 6, 4, 2, 0, tzinfo=timezone.utc)          # Monday 22:00 ET: the overnight market
+    b.px = 103.0
+    gadget_exec.tick(b, {"ABC": {"qty": 5}}, {}, log=lambda m: None, now=night)
+    assert len(b.orders) == 1                                       # ABC has no overnight market: it waits
+    b.all_day = True
+    gadget_exec.tick(b, {"ABC": {"qty": 5}}, {}, log=lambda m: None, now=night)
+    assert b.orders[-1] == ("limit-sell", "ABC", 5)                 # target hit overnight: sold there
+    monkeypatch.setattr(gadgets, "cfg", lambda: {"pct_of_hp": 5.0, "max_open": 3, "trade_hours": "regular"})
+    gadget_exec.tick(b, {}, {}, log=lambda m: None, now=after + timedelta(days=1))
+    assert len(b.orders) == 2                                       # regular-only setting: nothing after hours

@@ -220,6 +220,12 @@ def vtrails() -> list:
     return out
 
 
+def warden_chat_view(n: int = 80) -> dict:
+    from dreadfox import brain, warden_chat as wc
+    return {"messages": wc.visible(n), "hidden": wc.hidden_count(), "busy": wc.busy(),
+            "brain": brain.describe("warden", job="warden")}
+
+
 def chat_view(n: int = 80) -> dict:
     from dreadfox import chat
     return {"messages": chat.visible(n), "hidden": chat.hidden_count(), "busy": chat.busy()}
@@ -302,18 +308,36 @@ def settings_model() -> dict:
             "brain": {"roles": {r: b[r] for r in brain.ALL_ROLES}, "role_titles": brain.ALL_ROLES,
                       "backup": b.get("backup", {}), "backup_jobs": brain.BACKUP_JOBS, "local": b["local"],
                       "providers": brain.PROVIDERS, "claude_models": brain.CLAUDE_MODELS, "efforts": brain.EFFORTS,
-                      "status": brain.claude_status()},
+                      "status": brain.claude_status(), "claude_account": b.get("claude_account", {})},
             "assets": assets, "item_types": list(c.get("item_types", {})),
-            "slots": slots, "levels": c.get("levels", []), "unconfirmed": len(unconf)}
+            "slots": slots, "levels": c.get("levels", []), "unconfirmed": len(unconf),
+            "sessions": sessions_model(c)}
+
+
+def sessions_model(c: dict) -> dict:
+    """The Sessions page: every session (scheduled first, in config order) and the choices it offers."""
+    from dreadfox import sessions as sess
+    rows = []
+    for name, m in sess.normalize(c.get("sessions", {})).items():
+        if name.startswith("_"):
+            continue
+        k = sess.kind(name)
+        rows.append({"name": name, "kind": k, "builtin": name in sess.BUILTIN or k == "triggered", **m,
+                     "describe": sess.describe(m) if k == "scheduled" else ""})
+    return {"rows": rows, "days": sess.DAYS, "when": sess.WHEN, "reserved": sorted(sess.RESERVED),
+            "runnable": sess.runnable(c.get("sessions", {}))}
 
 
 def save_settings(body: dict) -> dict:
     from dreadfox import control_panel as cp
     old = cp.load()
     values = {k: (v[0], v[1]) for k, v in (body.get("values") or {}).items()}
-    new = cp.apply_settings(old, values, body.get("assets") or {}, body.get("slots") or {})
+    ss = body.get("sessions")
+    new = cp.apply_settings(old, values, body.get("assets") or {}, body.get("slots") or {},
+                            sessions=ss if isinstance(ss, dict) and ss else None)
     cp.save(new, old, reason="browser app")
-    return {"ok": True, "saved": len(values) + len(body.get("assets") or {}) + len(body.get("slots") or {})}
+    return {"ok": True, "saved": len(values) + len(body.get("assets") or {}) + len(body.get("slots") or {})
+            + (1 if ss else 0), "replanned": new.get("sessions") != old.get("sessions")}
 
 
 # ---------------- actions ----------------
@@ -328,6 +352,15 @@ def act(path: str, body: dict) -> dict:
         return {"ok": True}
     if path == "chat/showall":
         chat.show_all()
+        return {"ok": True}
+    if path in ("warden_chat", "warden_chat/clear", "warden_chat/showall"):
+        from dreadfox import warden_chat as wc
+        if path == "warden_chat":
+            wc.send(str(body.get("text", ""))[:4000])
+        elif path == "warden_chat/clear":
+            wc.clear_view()
+        else:
+            wc.show_all()
         return {"ok": True}
     if path == "run-loop":
         return {"ok": True, "message": actions.start_manual_loop(where="the browser")}
@@ -348,7 +381,8 @@ def act(path: str, body: dict) -> dict:
     if path == "run-session":
         import subprocess
         sess = str(body.get("session", ""))
-        if sess not in ("premarket", "open", "preclose", "close", "event"):
+        from dreadfox import control_panel as cp, sessions as sess_
+        if sess not in sess_.runnable(cp.load().get("sessions", {})):
             raise ValueError("unknown session")
         if actions.running_session():
             raise ValueError("the Fox is already running")
@@ -361,6 +395,18 @@ def act(path: str, body: dict) -> dict:
         from dreadfox import brain
         ok, out = brain.test(str(body.get("role", "chat")))
         return {"ok": ok, "message": out}
+    if path == "brain/account":
+        from dreadfox import brain
+        return {"ok": True, **brain.set_account(str(body.get("name")), by="user", why="switched in the browser app")}
+    if path == "brain/logout":
+        from dreadfox import brain
+        return {"ok": True, "message": brain.logout(str(body.get("name")))}
+    if path == "brain/login":
+        from dreadfox import brain
+        return {"ok": True, **brain.login_start(str(body.get("name")), open_browser=False)}
+    if path == "brain/login/code":
+        from dreadfox import brain
+        return {"ok": True, **brain.login_code(str(body.get("id")), str(body.get("code", "")))}
     if path == "vtrail/cancel":
         from rh_individual import vtrail
         v = vtrail.cancel(str(body["id"]), "cancelled by the user in the browser")
@@ -371,6 +417,15 @@ def act(path: str, body: dict) -> dict:
 
 
 # ---------------- the desktop pages ----------------
+
+def accounts_view() -> dict:
+    from concurrent.futures import ThreadPoolExecutor
+    from dreadfox import brain
+    with ThreadPoolExecutor(2) as ex:
+        st = dict(zip(brain.ACCOUNTS, ex.map(brain.account_status, brain.ACCOUNTS)))
+    return {"active": brain.account_state(), "labels": brain.ACCOUNTS, "accounts": st,
+            "auto_switch": bool(brain.cfg()["claude_account"].get("auto_switch"))}
+
 
 def _job(name: str, fn, *a, **k) -> str:
     """Run fn in the background; returns a job id (poll /api/job?id=)."""
@@ -503,6 +558,36 @@ def champions_view() -> dict:
                                                        "max_open_loss": gadgets.open_loss_limit()}}
 
 
+def items_view() -> dict:
+    """The 🗡 Enchanted Items page: every item the Fox forged and crowned, with an ON/off switch per ticker, plus the
+    challengers waiting to be crowned (the owl's blueprints and forged items)."""
+    from dreadfox import gadget_exec, gadgets, kinds
+    from dreadfox.staging_page import challenger_rows
+    c = game.cfg()
+    d = gadgets.load()
+    rt = gadgets.retest_all()                              # fresh every 30 minutes (under a second for all items)
+    items = gadgets.catalog(d, gadget_exec.open_trades())
+    for it in items:
+        it["icon"], it["kind_name"] = kinds.icon(it.get("kind"), "✦"), kinds.name_of(it.get("kind"))
+        it["rules"] = __import__("dreadfox.recipes", fromlist=["describe"]).describe(d["recipes"][it["gid"]]["recipe"])
+    ch = challenger_rows(d)
+    chal = [{k: x.get(k) for k in ("src", "symbol", "title", "kind", "tf", "from", "trades", "oos_trades", "ret", "bh",
+                                   "score", "champ", "qualifies", "missing", "lore")} for x in ch]
+    for x in chal:
+        x["icon"] = kinds.icon(x.get("kind"), "·")
+    universe = {t for t, a in c["assets"].items() if a.get("enabled", True) and not a.get("unknown")}
+    on_syms = {t["symbol"] for it in items for t in it["tickers"] if t["on"]}
+    beat_by, mt, mo = gadgets.evidence_bar()
+    gl = gadgets.cfg()
+    return {"items": items, "challengers": chal,
+            "summary": {"items": len(items), "on": sum(it["on"] for it in items), "tickers_on": len(on_syms),
+                        "classic": len(universe - on_syms), "open_trades": len(gadget_exec.open_trades()),
+                        "max_open": gl["max_open"], "pct_of_hp": gl["pct_of_hp"],
+                        "paused": (HERE / "KILL").exists()},
+            "retest_ts": rt.get("ts"), "bar": {"beat_by": beat_by, "min_trades": mt, "min_oos": mo, "max_open_loss": gadgets.open_loss_limit()},
+            "forge": _read(__import__("dreadfox.warden_study", fromlist=["FORGE_STATUS"]).FORGE_STATUS, {})}
+
+
 def workshop_view() -> dict:
     from dreadfox import evolve, workshop
     from dreadfox import warden_study as ws
@@ -542,7 +627,8 @@ def results_view(src: str, sym: str) -> dict:
     st = backtest.settings()
     try:
         m = backtest.run(recipe, data, start=backtest.WARMUP, oath=st["oath"], min_lock_pct=st["min_lock_pct"],
-                         cost_bps=st["cost_bps"], keep_curve=True)
+                         cost_bps=st["cost_bps"], keep_curve=True, hours=backtest.hours_of(recipe, st),
+                         ext_cost_bps=st.get("ext_cost_bps", 0.0))
         s_ = workshop.stats(recipe, sym, data)
     except IndexError:
         raise ValueError(f"no stored price history for {sym} on {recipe.get('tf', '1d')} bars yet") from None
@@ -625,8 +711,19 @@ def item_action(body: dict) -> dict:
     why = str(body.get("why") or f"{a} by the user in the browser app")
     if a == "crown":
         return {"ok": True, "message": workshop.crown(src, sym, why, by="user", force=bool(body.get("force")))}
+    if a == "retest":
+        r = gadgets.retest_all(force=True)
+        return {"ok": True, "message": f"re-tested {len(r['rows'])} item/ticker pairs"}
+    if a in ("item_on", "item_off"):
+        r = gadgets.switch_item(src, a == "item_on", why, by="user", replace=bool(body.get("replace")))
+        t = gadgets.title(src)
+        msg = (f"{t}: turned {'ON' if a == 'item_on' else 'OFF'} for {', '.join(r['changed'])}" if r["changed"]
+               else f"{t}: nothing changed")
+        if r["skipped"]:
+            msg += "; not changed: " + "; ".join(f"{x['symbol']} ({x['why']})" for x in r["skipped"])
+        return {"ok": True, "message": msg, **r}
     if a == "deploy":
-        gadgets.deploy(src, sym, why, by="user")
+        gadgets.deploy(src, sym, why, by="user", replace=bool(body.get("replace")))
     elif a == "recall":
         gadgets.recall(src, sym, why, by="user")
     elif a == "retire":
@@ -635,7 +732,9 @@ def item_action(body: dict) -> dict:
         return {"ok": True, "message": gadget_exec.takeover(src, sym, why, by="user")}
     else:
         raise ValueError(f"unknown item action {a}")
-    return {"ok": True, "message": f"{gadgets.title(src)} {a}ed on {sym}".replace("eed", "ed")}
+    return {"ok": True, "message": {"deploy": f"{gadgets.title(src)} is ON for {sym}: the item watcher trades it",
+                                    "recall": f"{gadgets.title(src)} is OFF for {sym} (an open trade still exits by its rules)",
+                                    "retire": f"{gadgets.title(src)} retired on {sym}"}[a]}
 
 
 # ---------------- HTTP ----------------
@@ -700,13 +799,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, data, "image/webp", cache="private, max-age=604800")
             api = {
                 "/api/state": lambda: state(), "/api/chat": lambda: chat_view(),
+                "/api/warden_chat": lambda: warden_chat_view(),
                 "/api/balance": lambda: __import__("dreadfox.balance", fromlist=["view"]).view(),
-                "/api/champions": lambda: champions_view(), "/api/inventory": lambda: inventory_view(),
+                "/api/champions": lambda: champions_view(), "/api/items": lambda: items_view(), "/api/inventory": lambda: inventory_view(),
                 "/api/settings": lambda: settings_model(), "/api/scanner": lambda: scanner_view(),
                 "/api/battle": lambda: battle_view(q.get("sym")), "/api/warden": lambda: warden_view(),
                 "/api/workshop": lambda: workshop_view(),
                 "/api/results": lambda: results_view(q.get("src", "champion"), q.get("sym", "")),
                 "/api/job": lambda: JOBS.get(q.get("id", ""), {"state": "unknown"}),
+                "/api/accounts": lambda: accounts_view(),
+                "/api/login": lambda: __import__("dreadfox.brain", fromlist=["login_poll"]).login_poll(q.get("id", "")),
                 "/api/explain": lambda: {"text": __import__("dreadfox.acquired", fromlist=["explain"]).explain(
                     unquote(q.get("key", "classic")), unquote(q.get("sym", "")) or None)},
             }

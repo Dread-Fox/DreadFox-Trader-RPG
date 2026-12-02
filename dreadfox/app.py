@@ -6,7 +6,7 @@ sprites, bars and the inventory rescale with the space they get. Text follows th
 scaling; Ctrl + / Ctrl - / Ctrl 0 zoom the whole app. Text size alone (on top of the zoom) is set in
 Control > Controls > Interface, or with Ctrl ] / Ctrl [ (Ctrl \\ resets it).
 
-  .venv/bin/python -m dreadfox.app [--page=chat|scanner|inventory|control]
+  .venv/bin/python -m dreadfox.app [--page=chat|scanner|items|inventory|control]
 """
 import json
 import os
@@ -30,7 +30,7 @@ PREFS = game.STATE / "app_window.json"
 KILL = HERE / "KILL"
 ICON = HERE / "assets" / "icon.png"
 PAGES = [("overview", "🦊", "Overview"), ("chat", "💬", "Chat"), ("scanner", "📡", "Scanner"),
-         ("battle", "⚔", "Battlefield"), ("warden", "🦉", "Warden"), ("staging", "🏆", "Champions"), ("workshop", "⚗", "Workshop"), ("inventory", "🎒", "Inventory"), ("control", "⚙", "Control")]
+         ("battle", "⚔", "Battlefield"), ("warden", "🦉", "Warden"), ("staging", "🗡", "Enchanted Items"), ("workshop", "⚗", "Workshop"), ("inventory", "🎒", "Inventory"), ("control", "⚙", "Control")]
 BATTLE_ART = HERE / "assets" / "battle"
 VW, VH, GROUND = 960, 480, 300          # battlefield design size (scaled to the page)
 
@@ -82,6 +82,117 @@ def run_trading_loop(app):
         actions.start_manual_loop(where="the app")
     except RuntimeError as e:
         messagebox.showinfo("Fox run", str(e), parent=app.root)
+
+
+class WardenChatView:
+    """Talk to the Warden (on the Warden page): strategy ideas he breeds and backtests in the lab."""
+
+    def __init__(self, parent, app):
+        from dreadfox import warden_chat as wc
+        self.wc = wc
+        F, px = app.F, app.px
+        self.app = app
+        self.box = tk.Frame(parent, bg=BG)
+        head = tk.Frame(self.box, bg=BG)
+        head.pack(fill="x")
+        tk.Label(head, text="💬 Talk to the Warden", fg=WARDEN_C, bg=BG, font=F(11, "bold")).pack(side="left")
+        tk.Button(head, text="Clear", bg=PANEL, fg=TEXT, font=F(9), command=self._clear).pack(side="right")
+        self.note = tk.Label(self.box, text="", fg=MUTED, bg=BG, font=F(9), justify="left", anchor="w")
+        self.note.pack(fill="x", pady=(px(2), 0))
+        self.note.bind("<Configure>", lambda e: self.note.config(wraplength=max(100, e.width - px(4))))
+        self.log = tk.Text(self.box, width=1, height=10, wrap="word", bg=PANEL, fg=TEXT, relief="flat", font=F(10),
+                           padx=px(6), pady=px(4), highlightthickness=0, cursor="arrow")
+        self.log.pack(fill="both", expand=True, pady=(px(4), px(4)))
+        self.log.tag_configure("user", foreground="#9fd0f0")
+        self.log.tag_configure("warden", foreground=TEXT)
+        self.log.tag_configure("system", foreground=MUTED)
+        self.log.tag_configure("who_user", foreground="#9fd0f0", font=F(10, "bold"))
+        self.log.tag_configure("who_warden", foreground=WARDEN_C, font=F(10, "bold"))
+        self.log.tag_configure("gap", spacing1=px(6))
+        self.log.tag_configure("bold", font=F(10, "bold"))
+        self.log.tag_configure("showall", foreground="#9fd0f0", underline=True)
+        self.log.tag_bind("showall", "<Button-1>", lambda e: (wc.show_all(), self.refresh(True)))
+        self.log.config(state="disabled")
+        self.status = tk.Label(self.box, text="", fg=GOLD_T, bg=BG, font=F(9), anchor="w")
+        self.status.pack(fill="x")
+        row = tk.Frame(self.box, bg=BG)
+        row.pack(fill="x", pady=(px(4), 0))
+        self.entry = tk.Text(row, width=1, height=3, wrap="word", bg=PANEL, fg=TEXT, insertbackground=GOLD_T,
+                             relief="flat", font=F(10), highlightthickness=1, highlightcolor=GOLD_T,
+                             highlightbackground="#3a2a3f", padx=px(4), pady=px(3))
+        self.entry.pack(side="left", fill="x", expand=True)
+        self.entry.bind("<Return>", self._enter)
+        tk.Button(row, text="Send", command=self.send, bg=GOLD_T, fg=BG, relief="flat", activebackground="#f0c060",
+                  font=F(10, "bold")).pack(side="left", fill="y", padx=(px(4), 0))
+        tk.Label(self.box, text="Enter sends · Shift+Enter = new line", fg=MUTED, bg=BG, font=F(8),
+                 anchor="w").pack(fill="x")
+        self._seen = None
+        self.refresh(True)
+
+    def _enter(self, e):
+        if e.state & 0x1:                                    # Shift+Enter: a new line
+            return None
+        self.send()
+        return "break"
+
+    def send(self):
+        text = self.entry.get("1.0", "end").strip()
+        if not text:
+            return
+        self.entry.delete("1.0", "end")
+        try:
+            self.wc.send(text)
+        except Exception as e:
+            self.status.config(text=f"⚠ {e}")
+        self.refresh(True)
+
+    def _clear(self):
+        self.wc.clear_view()
+        self.refresh(True)
+
+    def refresh(self, force=False):
+        from dreadfox import brain
+        wc = self.wc
+        busy = wc.busy()
+        m = (wc.HISTORY.stat().st_mtime if wc.HISTORY.exists() else 0, wc.view_from(), busy)
+        self.status.config(text="the Warden is working (breeding and backtesting can take a few minutes)…" if busy else "")
+        if not force and m == self._seen:
+            return
+        self._seen = m
+        try:
+            desc = brain.describe("warden", job="warden")
+        except Exception:
+            desc = "?"
+        self.note.config(text="He breeds and backtests strategies in the lab (no quota; tonight's hunt is untouched) and "
+                              "hands one to the Fox as a blueprint only when you agree. He never trades or switches "
+                              f"items. Brain: {desc}")
+        log = self.log
+        at_end = log.yview()[1] > 0.98
+        log.config(state="normal")
+        log.delete("1.0", "end")
+        hid = wc.hidden_count()
+        if hid:
+            log.insert("end", f"· {hid} earlier messages hidden (the Warden still remembers them) — ", "system")
+            log.insert("end", "show them", "showall")
+            log.insert("end", "\n", "system")
+        rows = wc.visible(60)
+        for h in rows:
+            if h["role"] == "user":
+                log.insert("end", "You: ", ("who_user", "gap"))
+                log.insert("end", h["text"] + "\n", "user")
+            elif h["role"] == "warden":
+                log.insert("end", "🦉 Warden: ", ("who_warden", "gap"))
+                for i, part in enumerate((h["text"] + "\n").replace("`", "").split("**")):   # **bold** as bold
+                    log.insert("end", part, ("warden", "bold") if i % 2 else "warden")
+            else:
+                log.insert("end", "· " + h["text"] + "\n", ("system", "gap"))
+        if not rows:
+            log.insert("end", "Ask him what he would try on a ticker, describe an idea for him to build and backtest, "
+                              "or ask why a strategy won.", "system")
+        log.tag_raise("showall")
+        log.config(state="disabled")
+        if at_end or force:
+            log.see("end")
 
 
 class ChatView:
@@ -1164,6 +1275,21 @@ class App:
         F, px = self.F, self.px
         pg = tk.Frame(self.body, bg=BG)
         self.pages["warden"] = pg
+        hp = tk.PanedWindow(pg, orient="horizontal", bg=BG, sashwidth=px(5), bd=0)
+        hp.pack(fill="both", expand=True)
+        owl = tk.Frame(hp, bg=BG)                             # right: talk to the Warden
+        pg = tk.Frame(hp, bg=BG)                              # left: the hunt, waiting items, blueprints
+        hp.add(pg, stretch="always", minsize=px(500))
+        hp.add(owl, stretch="never", minsize=px(320), width=max(px(420), int(self.root.winfo_width() * 0.3)))
+        self.owl_chat = WardenChatView(owl, self)
+        self._owl_w = 0
+
+        def _sash(e):                                         # the chat takes about 30% of the width (drag to change;
+            if e.width > px(900) and abs(e.width - self._owl_w) > px(80):    # resizing the window resets it)
+                self._owl_w = e.width
+                hp.after_idle(lambda w=e.width: hp.sash_place(0, int(w * 0.7), 0))
+        hp.bind("<Configure>", _sash, add="+")
+        self.owl_chat.box.pack(fill="both", expand=True, padx=(0, px(10)), pady=px(10))
         head = tk.Frame(pg, bg=BG)
         head.pack(fill="x", padx=px(10), pady=(px(8), px(2)))
         tk.Label(head, text="🦉 The Warden", fg=WARDEN_C, bg=BG, font=F(13, "bold")).pack(side="left")
@@ -1181,11 +1307,11 @@ class App:
         self.wd_sum.bind("<Configure>", lambda e: self.wd_sum.config(wraplength=max(100, e.width - px(24))))
         bar = tk.Frame(pg, bg=BG)
         bar.pack(fill="x", padx=px(10))
-        tk.Label(bar, text="The Fox's enchanted items: challenger → crowned (arsenal) → deployed  (♛ = champion; elsewhere Fox Classic)", fg=GOLD_T, bg=BG,
+        tk.Label(bar, text="Forged items waiting to be crowned  (crowned items and their ON/off switches: 🗡 Enchanted Items)", fg=GOLD_T, bg=BG,
                  font=F(10, "bold")).pack(side="left")
         self.wd_msg = tk.Label(bar, text="", fg=MUTED, bg=BG, font=F(9))
         self.wd_msg.pack(side="left", padx=px(8))
-        for text, cmd in (("Retire", "retire"), ("Recall", "recall"), ("Deploy", "deploy"), ("Crown…", "crown")):
+        for text, cmd in (("Retire", "retire"), ("Crown…", "crown")):
             tk.Button(bar, text=text, bg=PANEL, fg=TEXT, font=F(9),
                       command=lambda c=cmd: self._warden_act(c)).pack(side="right", padx=(px(4), 0))
         pw = tk.PanedWindow(pg, orient="vertical", bg=BG, sashwidth=px(5), bd=0)
@@ -1394,6 +1520,7 @@ class App:
     def _warden_tick(self):
         if self.page == "warden":
             self._warden_load()
+            self.owl_chat.refresh()
         self.root.after(4000, self._warden_tick)
 
     def _warden_load(self, force=False):
@@ -1425,6 +1552,8 @@ class App:
         self.wd_tv.delete(*self.wd_tv.get_children())
         order = {s: i for i, s in enumerate(gadgets.STAGES)}
         for k, a in sorted(d["assign"].items(), key=lambda kv: (order[kv[1]["stage"]], kv[1]["symbol"])):
+            if a["stage"] in ("live", "deployed"):      # crowned: on the Enchanted Items page
+                continue
             rec = d["recipes"].get(a["gid"], {})
             r = rec.get("recipe", {})
             bt = a.get("backtest") or {}
@@ -1761,6 +1890,7 @@ def main(argv):
         print("Dread Fox Trader is already running.")
         return 0
     page = next((a.split("=", 1)[1] for a in argv if a.startswith("--page=")), "overview")
+    page = {"items": "staging", "champions": "staging"}.get(page, page)
     App(page).run()
     return 0
 

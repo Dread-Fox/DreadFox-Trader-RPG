@@ -21,7 +21,8 @@ open), flat_eod = sell at the session's last close. Under the Oath nothing is so
 import bisect
 import hashlib
 import json
-from datetime import datetime
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 from dreadfox import indicators as ind
 from dreadfox import ta
@@ -78,7 +79,16 @@ EXIT = {"stop_pct": (0, 30, 0, float), "atr_stop": (0, 10, 0, float), "target_pc
 # trend; never below the Oath floor; the time stop is skipped while the trend is up (protect_uptrend)
 PATIENCE = {"act_atr": (0.2, 5, 1.0, float), "k_strong": (0.5, 8, 3.0, float), "k_up": (0.5, 8, 2.5, float),
             "k_weak": (0.3, 6, 1.5, float), "k_down": (0.2, 5, 1.0, float)}
-MAX_ENTRY, MAX_EXIT_ON = 6, 3
+MAX_ENTRY, MAX_EXIT_ON = 9, 3
+# optional behaviours (0 / absent = off; stored only when on, so older recipes keep their ids)
+BEHAVIOR = {"min_hold_bars": (0, 500, 0, int), "cooldown_bars": (0, 500, 0, int),
+            # scaling in: up to max_layers buys per position, each 1/max_layers of the full size; a new layer needs a
+            # FRESH buy signal (off at the previous decision bar), layer_gap_bars since the last buy, and, if set,
+            # a price at least add_below_pct % under the last buy
+            "max_layers": (1, 5, 1, int), "layer_gap_bars": (0, 500, 0, int), "add_below_pct": (0, 50, 0, float)}
+LOGIC = ("any", "all", "not", "within", "held_for")      # blocks that combine other blocks (nest up to 3 deep)
+MAX_DEPTH = 3
+MAX_TFS, MAX_PER_TF = 3, 6          # a strategy reads at most 3 timeframes, each with up to 6 entry rules
 
 
 def catalog() -> str:
@@ -95,6 +105,31 @@ def catalog() -> str:
     lines.append("Exit levels (0 = off): " + ", ".join(f"{n} {lo}..{hi}" for n, (lo, hi, _, _) in EXIT.items()))
     lines.append("trail_pct starts once the position is up trail_after_pct; atr_stop = multiples of ATR(14) "
                  "below the entry. At most %d entry blocks and %d exit_on blocks." % (MAX_ENTRY, MAX_EXIT_ON))
+    lines.append("Logic (combine any blocks, nest up to %d deep): any {of: [..]} = at least one holds; all {of: [..]} = "
+                 "every one holds; not {of: block} = it does NOT hold; within {bars: N, of: block} = it held at least once "
+                 "in the last N bars (this one included); held_for {bars: N, of: block} = it held on every one of the "
+                 "last N bars." % MAX_DEPTH)
+    lines.append("Sell rules (exit_on, any one fires a sell at the next open; at most %d): any block, all {of:[..]} "
+                 "for 'sell only when A and B hold at the same bar', or armed {arm: [..], then: [..]} = a precondition: "
+                 "once every arm block has held at a bar's close since the buy, sell when every then block holds (at "
+                 "that bar or later; it stays armed)." % MAX_EXIT_ON)
+    lines.append("trend takes an optional min_slope: the average change per bar over `bars` must be at least this "
+                 "(rising) or at most minus this (falling); 0 = any change.")
+    lines.append("Behaviours (exit fields, 0 = off): min_hold_bars = sell rules (exit_on) and the time stop wait this "
+                 "many bars after the buy; cooldown_bars = after a sell, no new buy for this many bars.")
+    lines.append("Scaling in (exit fields): max_layers 2..5 = keep buying on each NEW buy signal while the position "
+                 "is open (a signal that was off at the previous bar), up to this many buys, each 1/max_layers of the "
+                 "full size; layer_gap_bars = at least this many bars between buys; add_below_pct = only add when the "
+                 "price is at least this % under the last buy. Targets, trails and the Oath floor use the average "
+                 "cost; the trailing stop works as if the dip buys had not happened: it keeps the peak since the first buy and switches on from the first buy's price (a dip buy neither restarts it nor switches it on); any sell sells every layer.")
+    lines.append("Trading hours: \"hours\": \"24h\" = the strategy also trades pre-market (7:00-9:30 ET) and after-hours "
+                 "(16:00-20:00), and the overnight market on tickers that have it, with limit orders (as far as the "
+                 "items' trading-hours setting allows); absent = regular hours only. Intraday only. Tests and breeding "
+                 "try both when you don't say; the outside-hours version wins only if it is at least as good on the "
+                 "whole history AND out of sample.")
+    lines.append("Timeframes: ANY block can carry tf (the recipe's tf or coarser; at most %d timeframes per recipe). "
+                 "The rules on each timeframe form that timeframe's vote; by default every timeframe must agree. "
+                 "\"agree\": 2 on a 3-timeframe recipe buys when any 2 of the 3 timeframes agree." % MAX_TFS)
     return "\n".join(lines)
 
 
@@ -127,7 +162,42 @@ def _tf(c: dict, base: str):
     return tf
 
 
-def _cond(c: dict, base: str = "1d") -> dict:
+def children(c: dict) -> list:
+    """The blocks inside a logic or armed block."""
+    b = c.get("block")
+    if b in ("any", "all"):
+        return list(c["of"])
+    if b in ("not", "within", "held_for"):
+        return [c["of"]]
+    if b == "armed":
+        return list(c["arm"]) + list(c["then"])
+    return []
+
+
+def _cond(c: dict, base: str = "1d", depth: int = 0, sell: bool = False) -> dict:
+    if depth > MAX_DEPTH:
+        raise ValueError(f"logic blocks nest at most {MAX_DEPTH} deep")
+    b = c.get("block") if isinstance(c, dict) else None
+    if b == "armed":
+        if not sell or depth:
+            raise ValueError("armed is a sell rule: put it straight in exit_on")
+        arm, then = c.get("arm") or [], c.get("then") or []
+        if not (isinstance(arm, list) and isinstance(then, list) and 1 <= len(arm) <= 4 and 1 <= len(then) <= 4):
+            raise ValueError("armed: 'arm' and 'then' take 1..4 blocks each")
+        return {"block": "armed", "arm": [_cond(x, base, depth + 1) for x in arm],
+                "then": [_cond(x, base, depth + 1) for x in then]}
+    if b in ("not", "within", "held_for"):
+        if not isinstance(c.get("of"), dict):
+            raise ValueError(f"{b}: 'of' takes one block")
+        out = {"block": b, "of": _cond(c["of"], base, depth + 1)}
+        if b != "not":
+            out["bars"] = _num(c.get("bars", 3), 1, 100, int)
+        return out
+    if b == "all":
+        of = c.get("of") or []
+        if not isinstance(of, list) or not 1 <= len(of) <= 6:
+            raise ValueError("all: 'of' takes 1..6 blocks")
+        return {"block": "all", "of": [_cond(x, base, depth + 1) for x in of]}
     if isinstance(c, dict) and c.get("block") == "compare":
         if c.get("op") not in OPS:
             raise ValueError(f"compare: op must be one of {OPS}")
@@ -140,24 +210,63 @@ def _cond(c: dict, base: str = "1d") -> dict:
         if c.get("dir") not in ("rising", "falling"):
             raise ValueError("trend: dir must be rising or falling")
         out = {"block": "trend", "ind": _ref(c.get("ind")), "dir": c["dir"], "bars": _num(c.get("bars", 3), 1, 50, int)}
+        if c.get("min_slope"):
+            out["min_slope"] = _num(c["min_slope"], 0, 1e6, float)
         tf = _tf(c, base)
         return {**out, "tf": tf} if tf != base else out
     if isinstance(c, dict) and c.get("block") == "any":
         of = c.get("of") or []
-        if not isinstance(of, list) or not 1 <= len(of) <= 6 or any(isinstance(x, dict) and x.get("block") == "any"
-                                                                      for x in of):
-            raise ValueError("any: 'of' takes 1..6 conditions (no nested any)")
-        return {"block": "any", "of": [_cond(x, base) for x in of]}
+        if not isinstance(of, list) or not 1 <= len(of) <= 6:
+            raise ValueError("any: 'of' takes 1..6 blocks")
+        return {"block": "any", "of": [_cond(x, base, depth + 1) for x in of]}
     if not isinstance(c, dict) or c.get("block") not in BLOCKS:
         raise ValueError(f"unknown block {c.get('block') if isinstance(c, dict) else c!r}")
     _, ps = BLOCKS[c["block"]]
-    extra = set(c) - set(ps) - {"block"}
+    extra = set(c) - set(ps) - {"block", "tf"}
     if extra:
         raise ValueError(f"{c['block']}: unknown parameter(s) {sorted(extra)}")
     out = {"block": c["block"]}
     for n, (lo, hi, df, typ) in ps.items():
         out[n] = _num(c.get(n, df), lo, hi, typ)
-    return out
+    tf = _tf(c, base)
+    return {**out, "tf": tf} if tf != base else out
+
+
+def cond_tf(c: dict, base: str) -> str:
+    """The timeframe a condition votes for (an 'any' block: its members' timeframe when they share one)."""
+    if c.get("tf"):
+        return c["tf"]
+    kids = children(c)
+    if kids:
+        ts = {cond_tf(x, base) for x in kids}
+        if len(ts) == 1:
+            return ts.pop()
+    return base
+
+
+def _all_tfs(c: dict, base: str) -> set:
+    kids = children(c)
+    if kids:
+        return {t for x in kids for t in _all_tfs(x, base)}
+    return {c.get("tf") or base}
+
+
+def timeframes(r: dict) -> list:
+    """Every timeframe a recipe reads (its trading timeframe first, then coarser), entries and exit signals."""
+    base = r.get("tf", "1d")
+    ts = {base}
+    for c in r["entry"] + r["exit"].get("exit_on", []):
+        ts |= _all_tfs(c, base)
+    return sorted(ts, key=TFS.index)
+
+
+def legs(r: dict) -> dict:
+    """{timeframe: [entry rules]} coarse first: each timeframe's vote."""
+    base = r.get("tf", "1d")
+    out = {}
+    for c in r["entry"]:
+        out.setdefault(cond_tf(c, base), []).append(c)
+    return dict(sorted(out.items(), key=lambda kv: -TFS.index(kv[0])))
 
 
 def validate(r: dict) -> dict:
@@ -175,19 +284,25 @@ def validate(r: dict) -> dict:
         raise ValueError("exit must be an object")
     if "time_stop_days" in ex:                                 # older recipes: days on daily bars
         ex["time_stop_bars"] = ex.pop("time_stop_days")
-    extra = set(ex) - set(EXIT) - {"exit_on", "flat_eod", "patience", "protect_uptrend"}
+    extra = set(ex) - set(EXIT) - set(BEHAVIOR) - {"exit_on", "flat_eod", "patience", "protect_uptrend"}
     if extra:
         raise ValueError(f"exit: unknown field(s) {sorted(extra)}")
     exit_ = {n: _num(ex.get(n, df), lo, hi, typ) for n, (lo, hi, df, typ) in EXIT.items()}
     on = ex.get("exit_on") or []
     if not isinstance(on, list) or len(on) > MAX_EXIT_ON:
         raise ValueError(f"exit_on takes at most {MAX_EXIT_ON} blocks")
-    exit_["exit_on"] = [_cond(c, base) for c in on]
+    exit_["exit_on"] = [_cond(c, base, sell=True) for c in on]
     exit_["flat_eod"] = bool(ex.get("flat_eod")) and base != "1d"
     if ex.get("patience"):
         pin = ex["patience"] if isinstance(ex["patience"], dict) else {}
         exit_["patience"] = {n: _num(pin.get(n, df), lo, hi, typ) for n, (lo, hi, df, typ) in PATIENCE.items()}
     exit_["protect_uptrend"] = bool(ex.get("protect_uptrend"))
+    for n, (lo, hi, df, typ) in BEHAVIOR.items():
+        if ex.get(n) and _num(ex[n], lo, hi, typ) != df:
+            exit_[n] = _num(ex[n], lo, hi, typ)
+    if exit_.get("max_layers", 1) == 1:                         # the add rules mean nothing without layers
+        exit_.pop("layer_gap_bars", None)
+        exit_.pop("add_below_pct", None)
     if not (exit_["stop_pct"] or exit_["atr_stop"] or exit_["target_pct"] or exit_["trail_pct"]
             or exit_["time_stop_bars"] or exit_["exit_on"] or exit_["flat_eod"] or exit_.get("patience")):
         raise ValueError("the recipe needs at least one way out")
@@ -200,6 +315,22 @@ def validate(r: dict) -> dict:
             ents.append(c)
     out = {"name": str(r.get("name") or "unnamed")[:60], "idea": str(r.get("idea") or "")[:300],
            "tf": base, "entry": ents, "exit": exit_}
+    tfs = sorted({t for c in ents + exit_["exit_on"] for t in _all_tfs(c, base)}, key=TFS.index)
+    if len(tfs) > MAX_TFS:                                      # the trading bars alone (price exits) don't count
+        raise ValueError(f"a recipe reads at most {MAX_TFS} timeframes (this one reads {', '.join(tfs)})")
+    lg = legs(out)
+    big = [t for t, cs in lg.items() if len(cs) > MAX_PER_TF]
+    if big:
+        raise ValueError(f"at most {MAX_PER_TF} entry rules per timeframe ({big[0]} has {len(lg[big[0]])})")
+    if r.get("agree") and len(lg) > 1:                          # a vote: N of the timeframes must agree
+        a = int(r["agree"])
+        if 1 <= a < len(lg):
+            out["agree"] = a
+    intraday = base != "1d" or any(c.get("tf") not in (None, "1d") for c in ents + exit_["exit_on"])
+    if r.get("session") == "24h" and intraday:                  # indicators on around-the-clock bars (bars.py)
+        out["session"] = "24h"
+    if r.get("hours") == "24h" and base != "1d":               # trades outside regular hours too (gadgets.live)
+        out["hours"] = "24h"
     for k, n in (("kind", 20), ("lore", 300), ("title", 60)):
         if r.get(k):
             out[k] = str(r[k])[:n]
@@ -208,7 +339,10 @@ def validate(r: dict) -> dict:
 
 def gid(r: dict) -> str:
     """Stable id from the rules only (same rules = same gadget, whatever the name)."""
-    core = json.dumps({"tf": r.get("tf", "1d"), "entry": r["entry"], "exit": r["exit"]}, sort_keys=True)
+    core = json.dumps({"tf": r.get("tf", "1d"), "entry": r["entry"], "exit": r["exit"],
+                       **({"session": "24h"} if r.get("session") == "24h" else {}),
+                       **({"agree": r["agree"]} if r.get("agree") else {}),
+                       **({"hours": "24h"} if r.get("hours") == "24h" else {})}, sort_keys=True)
     return "G-" + hashlib.sha1(core.encode()).hexdigest()[:6]
 
 
@@ -221,16 +355,29 @@ def _ref_text(r) -> str:
 
 
 def _cond_text(c: dict) -> str:
-    if c["block"] == "any":
+    b = c["block"]
+    if b == "any":
         return "ANY(" + " | ".join(_cond_text(x) for x in c["of"]) + ")"
+    if b == "all":
+        return "ALL(" + " & ".join(_cond_text(x) for x in c["of"]) + ")"
+    if b == "not":
+        return "NOT(" + _cond_text(c["of"]) + ")"
+    if b == "within":
+        return f"WITHIN {c['bars']} bars(" + _cond_text(c["of"]) + ")"
+    if b == "held_for":
+        return f"FOR {c['bars']} bars(" + _cond_text(c["of"]) + ")"
+    if b == "armed":
+        return "ONCE(" + " & ".join(_cond_text(x) for x in c["arm"]) + ") THEN(" + \
+            " & ".join(_cond_text(x) for x in c["then"]) + ")"
     tf = f"[{c['tf']}] " if c.get("tf") else ""
     if c["block"] == "compare":
         op = {"crosses_above": "↗", "crosses_below": "↘"}.get(c["op"], c["op"])
         return f"{tf}{_ref_text(c['left'])} {op} {_ref_text(c['right'])}"
     if c["block"] == "trend":
-        return f"{tf}{_ref_text(c['ind'])} {c['dir']} {c['bars']}"
-    ps = {k: v for k, v in c.items() if k != "block"}
-    return c["block"] + ("(" + ", ".join(f"{k}={v:g}" for k, v in ps.items()) + ")" if ps else "")
+        sl = f" ≥{c['min_slope']:g}/bar" if c.get("min_slope") else ""
+        return f"{tf}{_ref_text(c['ind'])} {c['dir']} {c['bars']}{sl}"
+    ps = {k: v for k, v in c.items() if k not in ("block", "tf")}
+    return tf + c["block"] + ("(" + ", ".join(f"{k}={v:g}" for k, v in ps.items()) + ")" if ps else "")
 
 
 def describe(r: dict) -> str:
@@ -245,7 +392,33 @@ def describe(r: dict) -> str:
                     f"{pp['k_weak']:g}/{pp['k_down']:g} by trend)")
     if e.get("protect_uptrend"):
         outs.append("no time stop in an uptrend")
-    return f"[{r.get('tf', '1d')}] IN: " + " & ".join(_cond_text(c) for c in r["entry"]) + " | OUT: " + ", ".join(outs)
+    if e.get("min_hold_bars"):
+        outs.append(f"sell rules wait {e['min_hold_bars']} bars")
+    if e.get("cooldown_bars"):
+        outs.append(f"no new buy for {e['cooldown_bars']} bars after a sell")
+    if e.get("max_layers", 1) > 1:
+        outs.append(f"scale in up to {e['max_layers']} buys on fresh signals"
+                    + (f" {e['layer_gap_bars']}+ bars apart" if e.get("layer_gap_bars") else "")
+                    + (f" each {e['add_below_pct']:g}%+ under the last" if e.get("add_below_pct") else ""))
+    sess = (" · 24h indicators" if r.get("session") == "24h" else "") + \
+        (" · trades outside regular hours" if r.get("hours") == "24h" else "")
+    return f"[{r.get('tf', '1d')}{sess}] IN: " + entry_text(r) + " | OUT: " + ", ".join(outs)
+
+
+def agree_words(r: dict) -> str:
+    n = len(legs(r))
+    if n < 2:
+        return ""
+    a = r.get("agree") or n
+    return f"all {n} timeframes agree" if a >= n else f"any {a} of {n} timeframes agree"
+
+
+def entry_text(r: dict) -> str:
+    lg = legs(r)
+    if len(lg) < 2:
+        return " & ".join(_cond_text(c) for c in r["entry"])
+    return " + ".join("{" + " & ".join(_cond_text(c) for c in cs) + "}" for cs in lg.values()) + f" ({agree_words(r)})"
+
 
 
 # ---------------- evaluation on bars ----------------
@@ -255,6 +428,28 @@ def _epoch(d: str, tf: str) -> float:
     if len(d) <= 10:
         return datetime.fromisoformat(d + "T21:00:00+00:00").timestamp()
     return datetime.fromisoformat(d.replace("Z", "+00:00")).timestamp() + TF_MIN[tf] * 60
+
+
+_ET = ZoneInfo("America/New_York")
+
+
+def phase_of(when) -> str:
+    """Robinhood's trading session at a moment (a datetime or an ISO time, UTC if no zone): regular 9:30-16:00
+    Mon-Fri; extended 7:00-9:30 and 16:00-20:00 Mon-Fri; overnight 20:00-4:00 from Sunday night to Friday morning
+    (the 24 Hour Market); otherwise closed. The same clock as rh_individual.broker.phase()."""
+    if isinstance(when, str):
+        when = datetime.fromisoformat(when.replace("Z", "+00:00"))
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    t = when.astimezone(_ET)
+    hm, wd = (t.hour, t.minute), t.weekday()
+    if wd < 5 and (9, 30) <= hm < (16, 0):
+        return "regular"
+    if wd < 5 and ((7, 0) <= hm < (9, 30) or (16, 0) <= hm < (20, 0)):
+        return "extended"
+    if (hm >= (20, 0) and wd in (6, 0, 1, 2, 3)) or (hm < (4, 0) and wd in (0, 1, 2, 3, 4)):
+        return "overnight"
+    return "closed"
 
 
 class Series:
@@ -268,12 +463,20 @@ class Series:
         self.l = [float(b["low"]) for b in bars]
         self.c = [float(b["close"]) for b in bars]
         self.v = [float(b.get("volume") or 0) for b in bars]
+        self.rth = [b.get("rth", True) for b in bars]        # overlaps the regular session (orders can fill)
+        self.judge = [b.get("judge", True) for b in bars]    # ends during regular hours (a decision can be acted on)
         self._m = {}
 
     def _memo(self, key, fn):
         if key not in self._m:
             self._m[key] = fn()
         return self._m[key]
+
+    def phases(self) -> list:
+        """The trading session each bar starts in (phase_of); daily bars are 'regular'."""
+        if self.tf == "1d":
+            return ["regular"] * len(self.d)
+        return self._memo(("phases",), lambda: [phase_of(d) for d in self.d])
 
     def ind(self, r: dict) -> list:
         """The series for an indicator reference {"ind": name, params..., "scale"?}."""
@@ -528,16 +731,20 @@ class Multi:
     """A recipe's view of one ticker: its base timeframe plus any coarser timeframes it reads.
     Coarser bars are aligned so that base bar i only sees coarser bars that had CLOSED by bar i's end."""
 
-    def __init__(self, data: dict, base: str):
-        """data: {tf: bars}; base: the recipe's timeframe."""
+    def __init__(self, data: dict, base: str, fill: list | None = None):
+        """data: {tf: bars} the indicators read; base: the recipe's timeframe. fill: other bars of the base timeframe
+        that trades happen on (around-the-clock bars for a strategy whose indicators read regular hours, when items
+        trade outside them): the indicators then see only regular bars that have closed."""
         self.base = base
-        self.S = {tf: Series(b, tf) for tf, b in data.items() if b}
-        self.b = self.S.get(base) or Series([], base)
+        self.S = {tf: Series(b, tf) for tf, b in data.items() if isinstance(b, list) and b}
+        self.split = bool(fill)
+        self.b = Series(fill, base) if fill else (self.S.get(base) or Series([], base))
+        self.hours = None                                   # the sessions trades may fill in (None: regular hours)
         self._map = {}
 
     def idx(self, tf: str, i: int):
         """Index of the last bar of `tf` that has closed by the end of base bar i (None if none)."""
-        if tf == self.base:
+        if tf == self.base and not self.split:
             return i
         if tf not in self._map:
             S = self.S.get(tf)
@@ -556,19 +763,32 @@ class Multi:
         blk = c["block"]
         if blk == "any":
             return any(self.check(x, i) for x in c["of"])
-        if blk not in ("compare", "trend"):
-            return self.b.check(c, i)
+        if blk == "all":
+            return all(self.check(x, i) for x in c["of"])
+        if blk == "not":
+            return i >= 1 and not self.check(c["of"], i)
+        if blk == "within":
+            return any(self.check(c["of"], i - k) for k in range(c["bars"]) if i - k >= 1)
+        if blk == "held_for":
+            return i - c["bars"] + 1 >= 1 and all(self.check(c["of"], i - k) for k in range(c["bars"]))
+        if blk == "armed":
+            raise ValueError("armed is a sell rule: use exit_hit")
         tf = c.get("tf") or self.base
+        if blk not in ("compare", "trend") and tf == self.base and not self.split:
+            return self.b.check(c, i)
         j = self.idx(tf, i)
         if j is None or j < 1:
             return False
         S = self.S[tf]
+        if blk not in ("compare", "trend"):
+            return S.check(c, j)
         if blk == "trend":
             v = S.ind(c["ind"])
             n = c["bars"]
             if j < n or v[j] is None or v[j - n] is None:
                 return False
-            return v[j] > v[j - n] if c["dir"] == "rising" else v[j] < v[j - n]
+            m = c.get("min_slope", 0) * n
+            return v[j] - v[j - n] > m if c["dir"] == "rising" else v[j] - v[j - n] < -m
         a = S.ind(c["left"])
         if isinstance(c["right"], dict):
             b = S.ind(c["right"])
@@ -577,6 +797,38 @@ class Multi:
 
     def all(self, conds: list, i: int) -> bool:
         return all(self.check(c, i) for c in conds)
+
+    def exit_hit(self, rules: list, i: int, mem: dict) -> bool:
+        """The sell rules at bar i of an open trade. mem (kept with the trade) remembers which armed rules have
+        armed since the buy; call it at every decision bar of the trade so arming is never missed."""
+        hit = False
+        for k, c in enumerate(rules):
+            if c["block"] == "armed":
+                key = str(k)
+                if not mem.get(key) and self.all(c["arm"], i):
+                    mem[key] = True
+                if mem.get(key) and self.all(c["then"], i):
+                    hit = True
+            elif not hit and self.check(c, i):
+                hit = True
+        return hit
+
+    def entry(self, r: dict, i: int) -> bool:
+        """The recipe's entry at bar i: every rule (default), or with "agree": N, at least N timeframes whose rules
+        all hold (each timeframe votes with all of its own rules)."""
+        a = r.get("agree")
+        if not a:
+            return self.all(r["entry"], i)
+        yes = 0
+        lg = legs(r)
+        for k, cs in enumerate(lg.values()):
+            if self.all(cs, i):
+                yes += 1
+            if yes >= a:
+                return True
+            if yes + len(lg) - k - 1 < a:
+                return False
+        return False
 
 
 # ---------------- a recipe, rule by rule, in plain words (for the app) ----------------
@@ -613,17 +865,29 @@ def cond_words(c: dict) -> str:
     b = c["block"]
     if b == "any":
         return "any one of: " + "; ".join(cond_words(x) for x in c["of"])
+    if b == "all":
+        return "all of: " + "; ".join(cond_words(x) for x in c["of"])
+    if b == "not":
+        return "NOT (" + cond_words(c["of"]) + ")"
+    if b == "within":
+        return f"at least once in the last {c['bars']} bars: " + cond_words(c["of"])
+    if b == "held_for":
+        return f"on each of the last {c['bars']} bars: " + cond_words(c["of"])
+    if b == "armed":
+        return (" and ".join(cond_words(x) for x in c["then"]) + ", but only after this has held at a bar's close "
+                "since the buy (it then stays armed): " + " and ".join(cond_words(x) for x in c["arm"]))
     if b == "compare":
         return f"{_ref_words(c['left'])} {OP_WORDS.get(c['op'], c['op'])} {_ref_words(c['right'])}"
     if b == "trend":
-        return f"{_ref_words(c['ind'])} is {c['dir']} over {c['bars']} bars"
+        sl = f" by at least {c['min_slope']:g} a bar on average" if c.get("min_slope") else ""
+        return f"{_ref_words(c['ind'])} is {c['dir']} over {c['bars']} bars{sl}"
     return BLOCKS.get(b, (b,))[0] + " (" + ", ".join(f"{k} {v:g}" for k, v in c.items() if k != "block") + ")" \
         if len(c) > 1 else BLOCKS.get(b, (b,))[0]
 
 
 def _inds(c: dict) -> list:
-    if c["block"] == "any":
-        return [i for x in c["of"] for i in _inds(x)]
+    if children(c):
+        return [i for x in children(c) for i in _inds(x)]
     if c["block"] == "compare":
         return [c["left"]["ind"]] + ([c["right"]["ind"]] if isinstance(c["right"], dict) else [])
     if c["block"] == "trend":
@@ -635,26 +899,45 @@ def parts(r: dict) -> list:
     """[(role, timeframe, exact rule, plain words)] for every rule of a recipe, entries first then exits."""
     base = r.get("tf", "1d")
     out = []
-    k = 0
-    for n, c in enumerate(r["entry"], 1):
-        tf = c.get("tf") or base
-        if tf != base:
-            role = "Trend filter"
-        else:
-            k += 1
-            role = f"Entry {k}"
-        out.append((role, tf, _cond_text(c), ("all entry rules must hold at a bar's close; " if n == 1 else "") + cond_words(c)))
+    lg = legs(r)
+    if len(lg) > 1:                                             # one vote per timeframe
+        n = 0
+        for tf, cs in lg.items():
+            for k, c in enumerate(cs, 1):
+                n += 1
+                head = (f"buy when {agree_words(r)} (a timeframe agrees when all its rules hold); " if n == 1 else "")
+                out.append((f"{tf} vote, rule {k}", tf, _cond_text(c), head + cond_words(c)))
+    else:
+        k = 0
+        for n, c in enumerate(r["entry"], 1):
+            tf = c.get("tf") or base
+            if tf != base:
+                role = "Trend filter"
+            else:
+                k += 1
+                role = f"Entry {k}"
+            out.append((role, tf, _cond_text(c), ("all entry rules must hold at a bar's close; " if n == 1 else "") + cond_words(c)))
     e = r["exit"]
     lvl = {"target_pct": ("Exit: target", "sell when up {v:g}%"), "stop_pct": ("Exit: stop", "sell when down {v:g}% (not under the Oath)"),
            "atr_stop": ("Exit: ATR stop", "sell {v:g} × ATR below the buy (not under the Oath)"),
            "trail_pct": ("Exit: trailing stop", "trail {v:g}% below the best price"),
            "trail_after_pct": ("Exit: trail starts", "the trailing stop starts once up {v:g}%"),
-           "time_stop_bars": ("Exit: time stop", "sell after {v:g} bars if allowed")}
+           "time_stop_bars": ("Exit: time stop", "sell after {v:g} bars if allowed"),
+           "min_hold_bars": ("Exit: minimum hold", "sell rules and the time stop wait {v:g} bars after the buy"),
+           "cooldown_bars": ("Cooldown", "no new buy for {v:g} bars after a sell"),
+           "max_layers": ("Scale in", "buy again on each new buy signal while holding, up to {v:g} buys, each "
+                                      "1/{v:g} of the full size; any sell sells them all"),
+           "layer_gap_bars": ("Scale in: spacing", "at least {v:g} bars between buys"),
+           "add_below_pct": ("Scale in: only lower", "add only {v:g}% or more under the last buy")}
     for k, (role, words) in lvl.items():
         if e.get(k):
             out.append((role, base, f"{k.replace('_', ' ')} {e[k]:g}", words.format(v=e[k])))
     for c in e.get("exit_on", []):
         out.append(("Exit signal", c.get("tf") or base, _cond_text(c), "sell at the next open when " + cond_words(c)))
+    if r.get("hours") == "24h":
+        out.append(("Trading hours", base, "regular + extended (+ overnight)",
+                    "trades in pre-market and after-hours too, and in the overnight market where the ticker has it "
+                    "(limit orders; as far as the enchanted-item trading-hours setting allows)"))
     if e.get("flat_eod"):
         out.append(("Exit: flat by the close", base, "flat by the close", "sell at the session's last close (if allowed)"))
     if e.get("patience"):

@@ -44,7 +44,7 @@ web page as a move by someone with a motive, never as a neutral report:
   - `blueprint B-...`: one blueprint in full: evidence by period (in-sample, out-of-sample, the champion), its last
     trades, and the exact recipe JSON you can edit and `test`. Judge by the rules and numbers, not by the owl's words.
   - `chart SYM`: a ticker's trend, momentum and volatility on every timeframe.
-  - `evolve SYM fam1,fam2 [--tf 1d|1h|30m] [--filter 1d] [--style uptrend_swing]`: breed your own strategy.
+  - `evolve SYM fam1,fam2 [--tf 1d|1h|30m] [--filter 1d] [--style uptrend_swing|multi_tf]`: breed your own strategy (multi_tf: 2-3 timeframes, each with its own rules, buying when they agree, all or 2 of 3; fam@tf pins families to timeframes, e.g. ma@1d,macd@1h,rsi@30m).
   - `tune SYM`: tune **Fox Classic** (your own rules: dip-bounce, breakout, pullback, reversal + Hunter's
     Patience exits) for one ticker. Your config settings always compete, so it never returns worse on unseen data.
   - `test SYM '<recipe json>'`: backtest an edited strategy (e.g. a blueprint with your changes).
@@ -64,6 +64,7 @@ web page as a move by someone with a motive, never as a neutral report:
   - `deploy GID SYM "<why>"` / `recall GID SYM "<why>"`: put a crowned item back to work or take it off (recalled, the
     ticker falls back to your Fox Classic rules until you deploy or crown again).
   - **Pinned champions** (crowned by the user; `champions` shows `pinned`): the user chose them on purpose, even if their backtest is weaker. Never recall, retire, take over or replace a pinned champion (the commands refuse it); if you think it should change, say so in your report or with `chat tell`, with your reasons. The crown-qualifying rule skips pinned tickers.
+  - `targets`: where items may work now (see **Items only work on your targets** below).
   - `retire GID SYM "<why>"`: drop an item for good on that ticker.
   - `use GID SYM "<why>"`: use a crowned item (a skill) on another ticker where it fits (see Skills below).
 - Settings: `.venv/bin/python -m dreadfox.settings get PATH` · `set PATH VALUE "<why>"` changes an **unlocked** setting now
@@ -89,14 +90,16 @@ web page as a move by someone with a motive, never as a neutral report:
    as a former champion and takes the crown back whenever it beats the new one again. You may still crown a
    challenger the rule could not (your own `test`/`tune`/`evolve` lab runs: `crown L-...`). Recall a crowned item
    only for a concrete outside fact you name in your report (a trading halt, a pending merger or delisting, a
-   corporate action that breaks the history), never for doubting its backtest. Where nothing better is proven,
+   corporate action that breaks the history) or because the ticker is not one of your targets (below), never for
+   doubting its backtest. Where nothing better is proven,
    Fox Classic (your own rules) stays in charge.
 3. **Fox Classic itself:** where your rules fit a ticker but its settings don't, `tune` it and crown the tuned version
    if it clears the bar.
 4. **Skills on new tickers:** `items skills` shows each skill (every crowned item) and the other tickers it fits (the Warden's
    nightly cross-check; his blueprints also list "also works on"). Where a skill fits a ticker's use case better than
    what governs it now, `items use <GID> <SYM> "<why>"` (refused where it doesn't fit).
-5. **Tomorrow's line-up:** deploy champions in your arsenal that are not deployed (unless you have a reason not
+5. **Tomorrow's line-up:** **Items only work on your targets** (the user's rule: no crowd of items fighting for mana): an item may be ON only on a ticker you are targeting now by your own logic: a ticker in a sector the War Council funds (`raid council`), or one you hold shares of your own in. `.venv/bin/python -m dreadfox.items targets` lists your targets, the ON items to put away (with the `recall` command for each) and target tickers whose champion is OFF. Put away every listed item (reason "not a target: ..."; its open trade stays managed until it exits) and switch on champions on target tickers. `deploy` and `use` refuse a ticker that is not a target; an item crowned on one stays in the arsenal OFF until its sector is funded or you hold the ticker. Items the user switched on, and pinned champions, are the user's choice: leave them.
+   Deploy champions in your arsenal that are not deployed on your target tickers (unless you have a reason not
    to); replaced champions are recalled automatically (they stay as former champions). Remember that a deployed enchanted item places real
    orders by itself tomorrow (see **Your enchanted items at work** below): deploy only what you are willing to let trade
    unattended, and remember which tickers your enchanted items own so your own trades don't double them.

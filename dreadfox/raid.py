@@ -143,8 +143,7 @@ def services_md() -> str:
     for unit, what in (("dreadfox-watcher.service", "watcher: triggers + enchanted items (item watcher)"),
                        ("dreadfox-vtrail.service", "virtual trailing orders (every 10 s)"),
                        ("dreadfox-warden.timer", "the Warden's hunts"),
-                       ("dreadfox-scheduler.timer", "daily session scheduler"),
-                       ("dreadfox-overnight.timer", "Sunday overnight session")):
+                       ("dreadfox-scheduler.timer", "daily session scheduler (books every scheduled session)")):
         st = subprocess.run(["systemctl", "--user", "is-active", unit], capture_output=True, text=True).stdout.strip()
         rows.append(f"- {unit}: **{st or 'unknown'}** ({what})")
     try:
@@ -171,6 +170,48 @@ def open_raids() -> list:
     return [{**o, "trailing": o["trade_id"] in trailing} for tid, o in opens.items() if tid not in closed]
 
 
+ADOPTED = "adopted: bought by the user"
+ADOPT_SEEN = STATE / "adopt_seen.json"
+ADOPT_AFTER_SEC = 180
+
+
+def adopt_user_shares(positions: dict, now: float | None = None, log=print) -> list:
+    """One pool of shares (the user's rule, 2026-12-02): shares the user bought are the Fox's to manage too. Held
+    shares his journal does not account for are recorded as an open raid at the position's average cost
+    (rationale ADOPTED), so the plan manages them, the Oath judges them by that cost, and every report counts them.
+    positions: {SYM: {"qty", "avg_cost"}}. A share is adopted only once it has stayed unaccounted for over two
+    checks ADOPT_AFTER_SEC apart, so a buy that filled but is not recorded yet is never taken twice.
+    Returns [{trade_id, symbol, qty, entry}] adopted now."""
+    import time as _t
+    from dreadfox import acquired
+    now = now or _t.time()
+    try:
+        seen = json.loads(ADOPT_SEEN.read_text())
+    except (OSError, ValueError):
+        seen = {}
+    lots = acquired.fox_lots()
+    out, keep = [], {}
+    for sym, p in positions.items():
+        user = acquired.acquisition(sym, p["qty"], lots)["user"]
+        cost = float(p.get("avg_cost") or 0)
+        if user < 1e-6 or cost <= 0:
+            continue
+        prev = seen.get(sym)
+        if prev and now - prev["t"] >= ADOPT_AFTER_SEC:
+            q = round(min(user, prev["qty"]), 6)              # only what was unaccounted for both times
+            tid = record_open(sym, q, cost, "none", "adopted", rationale=f"{ADOPTED} ({q:g} sh at their average "
+                                                                        f"cost {cost:.4f})")
+            out.append({"trade_id": tid, "symbol": sym, "qty": q, "entry": cost})
+            log(f"adopted {q:g} {sym} bought by the user at {cost:.2f} ({tid})")
+            if user - q >= 1e-6:
+                keep[sym] = {"qty": user - q, "t": now}
+        else:
+            keep[sym] = prev if prev else {"qty": user, "t": now}
+    STATE.mkdir(exist_ok=True)
+    ADOPT_SEEN.write_text(json.dumps(keep))
+    return out
+
+
 def plan(session: str = "preclose") -> dict:
     c = game.cfg()
     entries_allowed = c.get("sessions", {}).get(session, {}).get("entries", session == "preclose")
@@ -183,6 +224,10 @@ def plan(session: str = "preclose") -> dict:
     acct = json.loads((STATE / "account.json").read_text())
     held = {p["symbol"]: float(p["qty"]) for p in acct["positions"]}
     bp = float(acct.get("buying_power", acct["cash"]))
+    try:                                          # the user's shares are his too (one pool)
+        adopt_user_shares({p["symbol"]: p for p in acct["positions"]}, log=lambda m: None)
+    except Exception:
+        pass
 
     manage, raids = [], open_raids()
     # trend data first: managing open raids below needs it (it was loaded after them: UnboundLocalError)
@@ -331,7 +376,7 @@ def plan(session: str = "preclose") -> dict:
                                      "trades it by the enchanted item's rules")
             if row["action"] in ("candidate", "harvest_buy") and not entries_allowed:
                 row["action"] = "watch"
-                row["blocked_by"] = f"entries only in the preclose/event sessions (this is '{session}')"
+                row["blocked_by"] = f"the '{session}' session may not buy (Control -> Sessions)"
             entries.append(row)
     holdings = holdings_review(c, acct, budgets, atrs, divcal, health, lim)
     gadget_view = {"deployed": [], "open_trades": []}
@@ -394,6 +439,42 @@ def council_report(c: dict, mk: dict, acct: dict) -> dict:
         strengths.setdefault(sec, []).append(signals.sector_strength(mk[sym]["bars"], mk[sym]["last"], lb))
     rows = signals.council_weights(strengths, tilts)
     return _budgets(c, rows, acct)
+
+
+def targets() -> dict | None:
+    """The tickers the Fox is targeting by his own logic, where his enchanted items may work: every ticker in a
+    sector the War Council funds now (weight > 0), and every ticker he holds shares of his own in (bought by him,
+    not by an item, not by the user).
+    {"tickers": {SYM: why}, "funded": {sector: weight}} or None when the War Council cannot be read (no market
+    snapshot or account file yet): nothing is then held back."""
+    c = game.cfg()
+    try:
+        mk = json.loads(MARKET.read_text())["market"]
+        acct = json.loads((STATE / "account.json").read_text())
+        rep = council_report(c, mk, acct)
+    except Exception:
+        return None
+    funded = {s: r["weight"] for s, r in rep["sectors"].items() if r.get("weight", 0) > 0}
+    item_qty, own = {}, {}
+    try:
+        from dreadfox import acquired, gadget_exec
+        for t in gadget_exec.open_trades():                 # shares that belong to items' open trades
+            item_qty[t["symbol"]] = item_qty.get(t["symbol"], 0) + float(t.get("qty", 0))
+        lots = acquired.fox_lots()                          # his journal: the user's own shares are not his
+        for p in acct["positions"]:
+            fox = sum(acquired.acquisition(p["symbol"], p["qty"], lots)["fox"].values())
+            own[p["symbol"]] = fox - item_qty.get(p["symbol"], 0)
+    except Exception:
+        pass
+    syms = {s for s, a in c.get("assets", {}).items() if a.get("enabled", True)} | set(own)
+    out = {}
+    for sym in sorted(syms):
+        sec = game.asset_info(sym, c)["sector"]
+        if sec in funded:
+            out[sym] = f"its sector {sec} has a War Council budget ({funded[sec]:.0%})"
+        elif own.get(sym, 0) >= 1:
+            out[sym] = f"you hold {own[sym]:g} shares of your own"
+    return {"tickers": out, "funded": funded}
 
 
 def _budgets(c: dict, rows: dict, acct: dict) -> dict:
@@ -717,7 +798,7 @@ def pyramid_candidates(c, acct, health, budgets, lim, cap_room, bp, entries_allo
             blocked = "not enough buying power"
         act = "blocked" if blocked else ("pyramid_add" if entries_allowed else "watch")
         out.append({**row, "action": act, "qty": qty, "base_qty": base, "price": px,
-                    "blocked_by": blocked or (None if entries_allowed else f"adds only in preclose/event ('{session}')")})
+                    "blocked_by": blocked or (None if entries_allowed else f"the '{session}' session may not buy (Control -> Sessions)")})
     return out
 
 

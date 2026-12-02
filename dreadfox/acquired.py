@@ -18,6 +18,8 @@ SETUPS = (("dip", "dip-bounce"), ("breakout", "breakout"), ("pullback", "trend p
 def label_for(rationale: str = "", event: str = "open") -> str:
     r = (rationale or "").strip()
     low = r.lower()
+    if low.startswith("adopted"):                       # the user's shares, adopted into the Fox's pool
+        return MASTER
     if r.startswith("gadget:"):
         try:
             from dreadfox import gadgets, kinds
@@ -75,7 +77,9 @@ def fox_lots(journal: list | None = None) -> dict:
 
 
 def acquisition(sym: str, held_qty: float, lots: dict | None = None) -> dict:
-    """{"label", "master", "fox": {label: shares}, "user": shares} for one holding."""
+    """{"label", "master", "fox": {label: shares}, "user": shares} for one holding. "user" = shares the journal does
+    not account for yet; shares adopted from the user (raid.adopt_user_shares) are in "fox" under MASTER, and still
+    make the holding a Master acquisition when they are most of it."""
     lots = lots if lots is not None else fox_lots()
     held = float(held_qty or 0)
     fox = {k: v for k, v in (lots.get(sym) or {}).items() if v > 0}
@@ -86,9 +90,10 @@ def acquisition(sym: str, held_qty: float, lots: dict | None = None) -> dict:
     user = max(0.0, held - fox_total)
     if held <= 0:
         return {"label": "", "master": False, "fox": fox, "user": 0.0}
-    if user > held / 2:
+    if user + fox.get(MASTER, 0) > held / 2:
         return {"label": MASTER, "master": True, "fox": fox, "user": user}
-    return {"label": max(fox, key=fox.get), "master": False, "fox": fox, "user": user}
+    return {"label": max((k for k in fox if k != MASTER), key=fox.get, default=MASTER), "master": False, "fox": fox,
+            "user": user}
 
 
 def main(argv):

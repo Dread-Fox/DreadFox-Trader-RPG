@@ -21,6 +21,7 @@ CHANGES = game.STATE / "config_changes.jsonl"
 KILL = HERE / "KILL"
 
 BG, PANEL, GOLD, TEXT, MUTED, WARN = "#0d0a12", "#17121f", "#d9a441", "#e8d9b0", "#a08f9f", "#e0904a"
+GOOD = "#7ed957"
 BAR = {"cash": "#3fa34d", "gold": "#d9a441", "red": "#c0302a", "mana": "#2f6fe0"}
 
 # (tab, path, label, kind, options)  kind: num | int | bool | text | choice | time
@@ -99,6 +100,8 @@ FIELDS = [
     ("Warden", "warden.study.min_oos_trades", "Beat the champion: at least this many out-of-sample trades", "int", None),
     ("Warden", "warden.study.beat_by", "Beat the champion: score higher by", "num", None),
     ("Warden", "warden.study.cost_bps", "Backtest costs per side (basis points)", "num", None),
+    ("Warden", "warden.study.extended_hours_indicators",
+     "Also breed and test strategies whose indicators read pre-market, after-hours and overnight bars", "bool", None),
     ("Warden", "warden.study.min_history_days.1m", "History needed before using 1m bars (trading days)", "int", None),
     ("Warden", "warden.study.min_history_days.5m", "History needed before using 5m bars (trading days)", "int", None),
     ("Warden", "warden.study.min_history_days.10m", "History needed before using 10m bars (trading days)", "int", None),
@@ -107,6 +110,11 @@ FIELDS = [
     ("Warden", "warden.study.min_history_days.1d", "History needed before using 1d bars (trading days)", "int", None),
     ("Warden", "gadgets.live.pct_of_hp", "Deployed enchanted item buy size (% of HP)", "num", None),
     ("Warden", "gadgets.live.max_open", "Deployed enchanted-item trades open at once", "int", None),
+    ("Warden", "gadgets.live.trade_hours",
+     "Enchanted items trade in (24h: the overnight market too where the ticker has it, else pre-market and "
+     "after-hours)", "choice", ["regular", "extended", "24h"]),
+    ("Warden", "gadgets.live.extended_cost_bps",
+     "Extra backtest cost per side for fills outside regular hours (basis points; wider spreads)", "num", None),
     ("Warden", "warden.xp_gadget_graduated", "Warden XP when an item from his blueprint is crowned", "int", None),
     ("Warden", "warden.xp_gadget_retired_live", "Warden XP when a live enchanted item is retired", "int", None),
     ("Warden", "warden.review_chat_orders", "Check orders I give in chat (Fox, with the old veto grounds)", "bool", None),
@@ -183,7 +191,7 @@ FIELDS = [
     ("Alerts", "notifications.pushover_user", "Pushover user key", "text", None),
     ("Alerts", "notifications.telegram_chat", "Telegram chat id", "text", None),
 ]
-TABS = ["Controls", "Strategy", "Iron Purse", "Patience", "Warden", "Risk", "Skills", "After hours", "Levels", "Sectors",
+TABS = ["Controls", "Sessions", "Strategy", "Iron Purse", "Patience", "Warden", "Risk", "Skills", "After hours", "Levels", "Sectors",
         "Triggers", "Alerts", "Brain", "All settings"]
 
 # settings that exist in config.json but that no code acts on yet (shown with a warning in the panel)
@@ -193,7 +201,6 @@ NOT_ENFORCED = ("daily_loss_limit.scope", "daily_loss_limit.on_hit", "leveraged_
                 "gadgets.trial.max_rule_breaks", "warden.strictness", "warden.veto_", "warden.review_tide_harvest",
                 "warden.review_war_council_sells", "day_trading", "display", "web_game",
                 "loss_review", "skills", "skills_control", "dividends", "starting_grounds", "exposure.mode",
-                "sessions.premarket.time_mt", "sessions.open.time_mt", "sessions.preclose.time_mt", "sessions.close.time_mt",
                 "notifications.reply_method", "notifications.ntfy_reply_topic", "notifications.pushover_user",
                 "notifications.telegram_chat", "sizing.margin_borrow_limit",
                 "sector_weights.mode", "scale_out", "dividend_capture.budget", "dividend_capture.sell_rule",
@@ -231,7 +238,8 @@ def kind_of(v) -> str:
 
 def covered_elsewhere(path: str) -> bool:
     """Edited by a dedicated table instead of a field."""
-    return path.startswith("assets.") or path.startswith("brain.") or (path.startswith("slots.") and path.endswith(".capacity_by_level"))
+    return (path.startswith("assets.") or path.startswith("brain.") or path.startswith("sessions.")
+            or (path.startswith("slots.") and path.endswith(".capacity_by_level")))
 
 
 def get_path(d, path):
@@ -258,6 +266,12 @@ def save(cfg, old, reason="control panel"):
     with CHANGES.open("a") as f:
         f.write(json.dumps({"ts": ts, "by": "user", "via": reason}) + "\n")
     game.sync()
+    if cfg.get("sessions") != old.get("sessions"):        # new times / days / sessions: book today again
+        try:
+            from dreadfox import schedule_today
+            schedule_today.replan_soon()
+        except Exception:
+            pass
 
 
 def toggle(parent, var, F):
@@ -275,11 +289,18 @@ def toggle(parent, var, F):
 
 
 def apply_settings(old: dict, values: dict, assets: dict | None = None, slots: dict | None = None,
-                   reviewed_all: bool = False) -> dict:
+                   reviewed_all: bool = False, sessions: dict | None = None) -> dict:
     """The Control page's rules for saving (shared by the desktop app and the phone app). values: {path: (raw, kind)};
-    assets: {TICKER: {enabled, leveraged, trades_24h ('yes'|'no'|'?'), dividend, item_type}}; slots: {slot: [caps]}.
+    assets: {TICKER: {enabled, leveraged, trades_24h ('yes'|'no'|'?'), dividend, item_type}}; slots: {slot: [caps]};
+    sessions: the whole Sessions page ({name: {...}}, see sessions.py), when it was edited.
     Returns the new config; raises ValueError with a readable reason."""
     new = json.loads(json.dumps(old))
+    if sessions is not None:
+        from dreadfox import sessions as sess
+        note = old.get("sessions", {}).get("_note")
+        new["sessions"] = sess.validate({k: v for k, v in sessions.items() if not k.startswith("_")})
+        if note:
+            new["sessions"] = {"_note": note, **new["sessions"]}
     try:
         for path, (raw, kind) in values.items():
             if kind == "num":
@@ -394,6 +415,7 @@ class ControlPanel:
         for tab, path, label, kind, opts in FIELDS:
             self._field(self.frames[tab], path, label, kind, opts)
         self._skills(self.frames["Skills"])
+        self._sessions(self.frames["Sessions"])
         self._brain(self.frames["Brain"])
         self._all_settings(self.frames["All settings"])
         self._assets(self.frames["Sectors"])
@@ -437,6 +459,145 @@ class ControlPanel:
                      insertbackground=TEXT, font=self.F(10)).pack(side="left")
         self.vars[path] = (v, kind)
 
+    # ---------- sessions: when each loop runs ----------
+    def _sessions(self, fr):
+        from dreadfox import sessions as sess
+        self.sess_fr = fr
+        self.sess_model = {k: dict(v) for k, v in sess.normalize(self.cfg.get("sessions", {})).items()
+                           if not k.startswith("_")}
+        self.sess_vars = {}
+        self._sessions_draw()
+
+    def _sessions_collect(self):
+        """The Sessions page as shown (unsaved edits included)."""
+        for name, vs in self.sess_vars.items():
+            m = self.sess_model.get(name)
+            if m is None:
+                continue
+            for k, v in vs.items():
+                m[k] = [d for d, dv in v.items() if dv.get()] if k == "days" else v.get()
+        return self.sess_model
+
+    def _sessions_draw(self):
+        from dreadfox import sessions as sess
+        fr = self.sess_fr
+        for w in fr.winfo_children():
+            w.destroy()
+        self.sess_vars = {}
+        wrap = tkfont.Font(font=self.F(9)).measure("0") * 110
+
+        def note(parent, text, fg=MUTED, bg=BG):
+            tk.Label(parent, text=text, bg=bg, fg=fg, font=self.F(9), justify="left", anchor="w",
+                     wraplength=wrap).pack(anchor="w", padx=10, pady=(0, 4))
+        note(fr, "When the Fox runs his loops. Scheduled sessions are booked every day at 00:05 MT (and again when you "
+                 "Save here). Time: HH:MM Mountain, or minutes from the market's open/close (open-45, close+10: half days "
+                 "shift with it). Runs on: market days only, the evening before a market day (like Sunday's overnight "
+                 "session), or any day. May buy: whether the run may open new trades (managing exits is always allowed). "
+                 "Focus: what the run is for; the Fox reads it at the start of the run.")
+        for name, m in self.sess_model.items():
+            box = tk.Frame(fr, bg=PANEL)
+            box.pack(fill="x", padx=10, pady=4)
+            head = tk.Frame(box, bg=PANEL)
+            head.pack(fill="x", padx=8, pady=(6, 2))
+            tk.Label(head, text=name, bg=PANEL, fg=GOLD, font=self.F(11, "bold")).pack(side="left")
+            scheduled = sess.kind(name) == "scheduled"
+            tag = ("built-in" if name in sess.BUILTIN else "yours") if scheduled else {
+                "event": "triggered: the watcher wakes the Fox", "forge": "triggered: after the Warden's hunt",
+                "manual": "triggered: Run trading loop"}[name]
+            tk.Label(head, text=f"  {tag}", bg=PANEL, fg=MUTED, font=self.F(9)).pack(side="left")
+            vs = {}
+            if scheduled and name not in sess.BUILTIN:
+                tk.Button(head, text="Delete", bg=BG, fg=WARN, font=self.F(9),
+                          command=lambda n=name: self._session_delete(n)).pack(side="right")
+            if scheduled:
+                vs["enabled"] = tk.BooleanVar(value=bool(m["enabled"]))
+                toggle(head, vs["enabled"], self.F).pack(side="right", padx=(10, 0))
+                row = tk.Frame(box, bg=PANEL)
+                row.pack(fill="x", padx=8, pady=2)
+                tk.Label(row, text="Time", bg=PANEL, fg=TEXT, font=self.F(10), width=8, anchor="w").pack(side="left")
+                vs["at"] = tk.StringVar(value=m["at"])
+                tk.Entry(row, textvariable=vs["at"], width=10, bg=BG, fg=TEXT, insertbackground=TEXT,
+                         font=self.F(10)).pack(side="left")
+                tk.Label(row, text="Runs on", bg=PANEL, fg=TEXT, font=self.F(10)).pack(side="left", padx=(14, 4))
+                vs["when"] = tk.StringVar(value=m["when"])
+                ttk.Combobox(row, textvariable=vs["when"], values=sess.WHEN, state="readonly", width=22,
+                             font=self.F(10)).pack(side="left")
+                row = tk.Frame(box, bg=PANEL)
+                row.pack(fill="x", padx=8, pady=2)
+                tk.Label(row, text="Days", bg=PANEL, fg=TEXT, font=self.F(10), width=8, anchor="w").pack(side="left")
+                vs["days"] = {}
+                for d in sess.DAYS:
+                    dv = tk.BooleanVar(value=d in m["days"])
+                    vs["days"][d] = dv
+                    b = tk.Button(row, text=d, width=4, relief="flat", font=self.F(9))
+
+                    def paint(*_, b=b, dv=dv):
+                        b.config(bg=GOLD if dv.get() else BG, fg=BG if dv.get() else MUTED,
+                                 activebackground=GOLD if dv.get() else BG)
+                    b.config(command=lambda dv=dv: dv.set(not dv.get()))
+                    dv.trace_add("write", paint)
+                    paint()
+                    b.pack(side="left", padx=1)
+                desc = tk.Label(box, text="", bg=PANEL, fg=MUTED, font=self.F(9), anchor="w")
+                desc.pack(anchor="w", padx=8)
+
+                def show(*_, desc=desc, vs=vs):
+                    try:
+                        cur = {"at": vs["at"].get(), "when": vs["when"].get(),
+                               "days": [d for d, dv in vs["days"].items() if dv.get()]}
+                        sess.parse_at(cur["at"])
+                        desc.config(text="→ " + sess.describe(cur) + ("" if vs["enabled"].get() else "  (OFF)"), fg=MUTED)
+                    except ValueError as e:
+                        desc.config(text="⚠ " + str(e), fg=WARN)
+                for v in (vs["at"], vs["when"], vs["enabled"], *vs["days"].values()):
+                    v.trace_add("write", show)
+                show()
+            row = tk.Frame(box, bg=PANEL)
+            row.pack(fill="x", padx=8, pady=2)
+            tk.Label(row, text="May buy", bg=PANEL, fg=TEXT, font=self.F(10), width=8, anchor="w").pack(side="left")
+            vs["entries"] = tk.BooleanVar(value=bool(m["entries"]))
+            toggle(row, vs["entries"], self.F).pack(side="left")
+            row = tk.Frame(box, bg=PANEL)
+            row.pack(fill="x", padx=8, pady=(2, 8))
+            tk.Label(row, text="Focus", bg=PANEL, fg=TEXT, font=self.F(10), width=8, anchor="w").pack(side="left")
+            vs["focus"] = tk.StringVar(value=m["focus"])
+            tk.Entry(row, textvariable=vs["focus"], bg=BG, fg=TEXT, insertbackground=TEXT,
+                     font=self.F(10)).pack(side="left", fill="x", expand=True)
+            self.sess_vars[name] = vs
+        add = tk.Frame(fr, bg=BG)
+        add.pack(fill="x", padx=10, pady=(10, 12))
+        tk.Label(add, text="Add a session:", bg=BG, fg=GOLD, font=self.F(10, "bold")).pack(side="left")
+        nm = tk.StringVar()
+        tk.Entry(add, textvariable=nm, width=18, bg=PANEL, fg=TEXT, insertbackground=TEXT,
+                 font=self.F(10)).pack(side="left", padx=6)
+        tk.Button(add, text="+ Add", bg=GOLD, fg=BG, font=self.F(10, "bold"),
+                  command=lambda: self._session_add(nm.get())).pack(side="left")
+        tk.Label(add, text="  name: lowercase letters/digits (e.g. lunch, midday2)", bg=BG, fg=MUTED,
+                 font=self.F(9)).pack(side="left")
+
+    def _session_add(self, name):
+        from dreadfox import sessions as sess
+        name = name.strip().lower()
+        self._sessions_collect()
+        if name in self.sess_model or name in sess.RESERVED:
+            messagebox.showerror("Add a session", f"'{name}' is already taken.", parent=self.top)
+            return
+        if not sess.NAME_RE.match(name):
+            messagebox.showerror("Add a session", "Use 2-20 lowercase letters or digits, starting with a letter.",
+                                 parent=self.top)
+            return
+        self.sess_model[name] = sess.normalize({name: {"entries": False, "at": "12:00", "focus": ""}})[name]
+        self._sessions_draw()
+        self._say(f"Session '{name}' added: set its time and focus, then Save.")
+
+    def _session_delete(self, name):
+        if not messagebox.askyesno("Delete session", f"Delete the '{name}' session? (takes effect when you Save)",
+                                   parent=self.top):
+            return
+        self._sessions_collect()
+        self.sess_model.pop(name, None)
+        self._sessions_draw()
+
     # ---------- skills ----------
     def _skills(self, fr):
         tk.Label(fr, text="Skill labels (not enforced yet: use each feature's own switch, e.g. Risk → Quick Strikes)",
@@ -445,6 +606,160 @@ class ControlPanel:
             self._field(fr, f"skills.{key}.active", f"{sk.get('label', key)}: {sk.get('desc', '')[:60]}", "bool", None)
 
     # ---------- brain: which model answers ----------
+    def _claude_accounts(self, fr, var, note):
+        """Which Claude account pays for the brains: main (your usual login) or backup, with Log in / Log out."""
+        from dreadfox import brain
+        tk.Label(fr, text="— Claude account (whose usage the brains use) —", bg=BG, fg=GOLD,
+                 font=self.F(10, "bold")).pack(anchor="w", padx=10, pady=(10, 2))
+        note("Main = your usual Claude login (shared with your own Claude Code on this PC). Backup = a second Claude "
+             "account signed in only for the Fox. Switching takes effect from the next run or chat reply. Connect the "
+             "Robinhood connector in the backup account's claude.ai settings too, or the trading loops' portfolio "
+             "steps fail while it is in use.")
+        box = tk.Frame(fr, bg=BG)
+        box.pack(fill="x", padx=10)
+        rows = {}
+        for name, label in brain.ACCOUNTS.items():
+            r = tk.Frame(box, bg=PANEL)
+            r.pack(fill="x", pady=2)
+            tk.Label(r, text=label, bg=PANEL, fg=TEXT, font=self.F(10, "bold"), anchor="w").pack(anchor="w", padx=8,
+                                                                                               pady=(4, 0))
+            st = tk.Label(r, text="checking…", bg=PANEL, fg=MUTED, font=self.F(9), anchor="w")
+            st.pack(anchor="w", padx=8)
+            btns = tk.Frame(r, bg=PANEL)
+            btns.pack(anchor="w", padx=8, pady=(2, 6))
+            rows[name] = (st, btns)
+
+        def in_background(fn, done):
+            """Run fn off the window thread; the window polls for the result (no Tk calls from the thread)."""
+            box_ = {}
+            threading.Thread(target=lambda: box_.update(v=fn()), daemon=True).start()
+
+            def check():
+                if "v" in box_:
+                    done(box_["v"])
+                elif fr.winfo_exists():
+                    fr.after(150, check)
+            fr.after(150, check)
+
+        def refresh():
+            in_background(lambda: ({n: brain.account_status(n) for n in brain.ACCOUNTS}, brain.account_state()),
+                          lambda v: draw(*v))
+
+        def draw(info, active):
+            for name, (st, btns) in rows.items():
+                if not st.winfo_exists():
+                    return
+                i = info[name]
+                on = active["active"] == name
+                txt = (f"signed in as {i.get('email')} ({i.get('plan') or i.get('method')})" if i.get("logged_in")
+                       else "not signed in")
+                if on:
+                    txt = "● IN USE · " + txt + (f" · switched {active.get('by', 'user')} {str(active.get('at', ''))[:16]}"
+                                                 if active.get("at") else "")
+                st.config(text=txt, fg=GOOD if on and i.get("logged_in") else (WARN if on else MUTED))
+                for w in btns.winfo_children():
+                    w.destroy()
+                if not on:
+                    tk.Button(btns, text="Use this account", font=self.F(9), bg=GOLD, fg=BG,
+                              state="normal" if i.get("logged_in") else "disabled",
+                              command=lambda n=name: use(n)).pack(side="left", padx=(0, 6))
+                tk.Button(btns, text="Log in…" if not i.get("logged_in") else "Log in again…", font=self.F(9),
+                          bg=BG, fg=TEXT, command=lambda n=name: login(n)).pack(side="left", padx=(0, 6))
+                if i.get("logged_in"):
+                    tk.Button(btns, text="Log out", font=self.F(9), bg=BG, fg=WARN,
+                              command=lambda n=name: logout(n)).pack(side="left")
+
+        def use(name):
+            brain.set_account(name, by="user", why="switched in Control → Brain")
+            refresh()
+
+        def logout(name):
+            from tkinter import messagebox
+            extra = ("\n\nThis is your usual Claude login: it also logs out your own Claude Code on this PC."
+                     if name == "main" else "")
+            if not messagebox.askyesno("Log out", f"Log out of the {name} Claude account?" + extra, parent=self.top):
+                return
+            try:
+                brain.logout(name)
+            except Exception as e:
+                messagebox.showerror("Log out", str(e), parent=self.top)
+            refresh()
+
+        def login(name):
+            import webbrowser
+            w = tk.Toplevel(self.top, bg=BG)
+            w.title(f"Sign in: {name} Claude account")
+            msg = tk.Label(w, text="Starting Claude's sign-in…", bg=BG, fg=TEXT, font=self.F(10), justify="left",
+                           wraplength=560)
+            msg.pack(anchor="w", padx=12, pady=(12, 4))
+            url = tk.Entry(w, font=self.F(9), width=70, bg=PANEL, fg=TEXT, relief="flat")
+            url.pack(fill="x", padx=12)
+            bar = tk.Frame(w, bg=BG)
+            bar.pack(fill="x", padx=12, pady=6)
+            tk.Button(bar, text="Open the link", font=self.F(9), bg=GOLD, fg=BG,
+                      command=lambda: url.get() and webbrowser.open(url.get())).pack(side="left")
+            tk.Label(w, text="If Claude shows you a code instead of finishing by itself, paste it here:", bg=BG,
+                     fg=MUTED, font=self.F(9)).pack(anchor="w", padx=12)
+            code = tk.Entry(w, font=self.F(10), width=50, bg=PANEL, fg=TEXT, relief="flat")
+            code.pack(fill="x", padx=12, pady=(2, 4))
+            state = {"id": None}
+
+            def send():
+                if state["id"] and code.get().strip():
+                    try:
+                        brain.login_code(state["id"], code.get())
+                        msg.config(text="Code sent; finishing…", fg=TEXT)
+                    except Exception as e:
+                        msg.config(text=str(e), fg=WARN)
+            tk.Button(w, text="Submit code", font=self.F(9), bg=BG, fg=TEXT, command=send).pack(anchor="w", padx=12,
+                                                                                               pady=(0, 12))
+
+            def poll():
+                if not w.winfo_exists() or not state["id"]:
+                    return
+                r = brain.login_poll(state["id"])
+                if r["state"] == "done":
+                    msg.config(text=f"Signed in to the {name} account. You can close this window.", fg=GOOD)
+                    refresh()
+                    return
+                if r["state"] in ("failed", "timed out"):
+                    msg.config(text=f"Sign-in {r['state']}: {r.get('last_line', '')}", fg=WARN)
+                    return
+                w.after(1000, poll)
+
+            def started(r):
+                state["id"] = r["id"]
+                url.delete(0, "end")
+                url.insert(0, r.get("url") or "")
+                msg.config(text="Your browser should open Claude's sign-in page. Sign in with the "
+                                f"{name} account (choose the right one if several are signed in). If it didn't open, "
+                                "use the button or copy the link.", fg=TEXT)
+                poll()
+
+            def work():
+                try:
+                    return brain.login_start(name, open_browser=True)
+                except Exception as e:
+                    return e
+
+            def got(r):
+                if not w.winfo_exists():
+                    return
+                if isinstance(r, Exception):
+                    msg.config(text=f"Could not start the sign-in: {r}", fg=WARN)
+                else:
+                    started(r)
+            in_background(work, got)
+
+        b = brain.cfg()
+        auto = var("brain.claude_account.auto_switch", b["claude_account"].get("auto_switch"), "bool")
+        row = self._row(fr, "Switch to the backup account automatically when the main one is out of usage", False)
+        toggle(row, auto, self.F).pack(side="left")
+        note("When on: a run that fails because the main account's usage ran out retries at once on the backup "
+             "(if it is signed in); the main account is re-checked every 30 minutes and taken back when it answers. "
+             "Only after both accounts fail do jobs fall back to their local backup model.")
+        refresh()
+
     def _brain(self, fr):
         from dreadfox import brain
         b = brain.cfg()
@@ -478,6 +793,7 @@ class ControlPanel:
         if st.get("down"):
             note("⚠ Claude is marked UNAVAILABLE since " + str(st.get("since", ""))[:16] + " (" + st.get("reason", "")[:90]
                  + "): jobs with a backup model use it; re-checked every 10 minutes when a job starts.", WARN)
+        self._claude_accounts(fr, var, note)
         lv = {}
         for role, title in brain.ALL_ROLES.items():
             c = b[role]
@@ -679,7 +995,8 @@ class ControlPanel:
         row = tk.Frame(fr, bg=BG)
         row.pack(anchor="w", padx=10, pady=4)
         self.sess = tk.StringVar(value="event")
-        ttk.Combobox(row, textvariable=self.sess, values=["premarket", "open", "preclose", "close", "event"],
+        from dreadfox import sessions as sess_
+        ttk.Combobox(row, textvariable=self.sess, values=sess_.runnable(self.cfg.get("sessions", {})),
                      state="readonly", width=12, font=self.F(10)).pack(side="left")
         tk.Button(row, text="Run session now", command=self._run_now, bg=PANEL, fg=TEXT,
                   font=self.F(11)).pack(side="left", padx=6)
@@ -875,13 +1192,14 @@ class ControlPanel:
                       "item_type": vs["item_type"].get()} for t, vs in self.asset_vars.items()}
         slots = {slot: [v.get() for v in vs] for slot, vs in self.slot_vars.items()}
         try:
-            new = apply_settings(old, values, assets, slots, reviewed_all=True)
+            new = apply_settings(old, values, assets, slots, reviewed_all=True, sessions=self._sessions_collect())
         except ValueError as e:
             messagebox.showerror("Not saved", str(e), parent=self.top)
             return
         save(new, old)
         self.cfg = new
-        self._say(f"Saved {datetime.now():%H:%M:%S}. The Fox uses these from his next run.")
+        self._say(f"Saved {datetime.now():%H:%M:%S}. The Fox uses these from his next run."
+                  + (" Today's sessions are being booked again." if new.get("sessions") != old.get("sessions") else ""))
 
     def select(self, tab):
         if tab in self.outer:

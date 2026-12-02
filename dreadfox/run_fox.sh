@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # One Dread Fox run: headless Claude Code with a narrow tool allowlist.
-# Usage: run_fox.sh <premarket|open|preclose|close|event> [trigger.json]
+# Usage: run_fox.sh <session> [trigger.json]   (premarket, open, preclose, close, overnight, event, manual, forge,
+#        or a session the user added in Control -> Sessions)
 set -uo pipefail
 cd "$HOME/Zenko_Agent"
 # claude lives in ~/.local/bin. Services started at boot, before the desktop session sets PATH (the watcher),
@@ -37,7 +38,13 @@ $(if ! $PY -c 'import sys, rh_individual.broker as b; sys.exit(0 if b.regular_ho
 fi)
 
 ## This run
-- session: **$SESSION** ($(case "$SESSION" in forge) echo "forge loop: no orders";; manual) echo "manual loop: the user pressed Run trading loop: do the full checklist under The manual loop";; overnight) echo "overnight loop: Robinhood 24 Hour Market, limit orders only (overnight-buy / overnight-sell), half size";; event) [ "$($PY -c 'import rh_individual.broker as b; print(b.phase())' 2>/dev/null)" = overnight ] && echo "event loop during the overnight 24 Hour Market: follow the overnight session rules (overnight-buy / overnight-sell, half size)" || echo "event loop: respond to the trigger";; *) echo "scheduled loop";; esac))
+- session: **$SESSION** ($(case "$SESSION" in forge) echo "forge loop: no orders";; manual) echo "manual loop: the user pressed Run trading loop: do the full checklist under The manual loop";; overnight) echo "overnight loop: Robinhood 24 Hour Market, limit orders only (overnight-buy / overnight-sell), half size";; event) [ "$($PY -c 'import rh_individual.broker as b; print(b.phase())' 2>/dev/null)" = overnight ] && echo "event loop during the overnight 24 Hour Market: follow the overnight session rules (overnight-buy / overnight-sell, half size)" || echo "event loop: respond to the trigger";; premarket|open|preclose|close) echo "scheduled loop";; *) [ "$($PY -c 'import rh_individual.broker as b; print(b.phase())' 2>/dev/null)" = overnight ] && echo "scheduled loop (the user's own) during the overnight 24 Hour Market: follow the overnight session rules (overnight-buy / overnight-sell, half size)" || echo "scheduled loop (the user's own): follow its focus";; esac))
+$($PY -c 'import sys; from dreadfox import game, sessions as S
+n = sys.argv[1]; m = S.normalize(game.cfg().get("sessions", {})).get(n)
+if m is None: print("- (this session is not in Control -> Sessions: no new trades)"); sys.exit()
+if S.kind(n) == "scheduled" and n not in S.BUILTIN: print("- a session the user added (Control -> Sessions): " + S.describe(m))
+print("- may buy (open new trades): " + ("yes" if m.get("entries") else "no, manage what is held only"))
+if m.get("focus"): print("- focus (the user'"'"'s words for this session): " + m["focus"])' "$SESSION" 2>>"$LOG")
 - local time: $(date '+%F %H:%M %Z')"
 FENCE='```'
 if [ -n "$TRIGGER" ] && [ -f "$TRIGGER" ]; then
@@ -50,6 +57,7 @@ fi
 BRAIN_ARGS=(); BRAIN_DESC="claude:default"; BRAIN_LOCAL=0
 JOB=run; [ "$SESSION" = forge ] && JOB=forge                 # the forge has its own backup model
 eval "$($PY -m dreadfox.brain shell run $JOB 2>>"$LOG")"     # model / effort / provider (Control → Brain)
+PROMPT="$PROMPT$($PY -m dreadfox.toolbox md $JOB $BRAIN_LOCAL 2>>"$LOG")"   # every command this loop may run
 [ "$BRAIN_LOCAL" = 1 ] && PROMPT="$PROMPT$($PY -m dreadfox.brain local-note)"
 echo "=== $(date '+%F %T') session=$SESSION trigger=${TRIGGER:-none} brain=$BRAIN_DESC ===" >> "$LOG"
 if [ -e rh_individual/KILL ] || [ -e dreadfox/KILL ]; then
@@ -58,8 +66,8 @@ fi
 R="mcp__claude_ai_Robinhood"
 export DREADFOX_WORKSHOP_SOURCE=fox
 export DREADFOX_SESSION="$SESSION"                 # the broker allows overnight-buy/-sell only in the overnight loop
-if { [ "$SESSION" = event ] || [ "$SESSION" = manual ]; } && [ "$($PY -c 'import rh_individual.broker as b; print(b.phase())' 2>/dev/null)" = overnight ]; then
-  export DREADFOX_SESSION=overnight                # an event in the 24 Hour Market: overnight orders only
+if [ "$SESSION" != forge ] && [ "$SESSION" != overnight ] && [ "$($PY -c 'import rh_individual.broker as b; print(b.phase())' 2>/dev/null)" = overnight ]; then
+  export DREADFOX_SESSION=overnight                # any run in the 24 Hour Market (event, manual, the user's own): overnight orders only
 fi
 if [ "$SESSION" = forge ]; then                    # the evening forge: workshop, enchanted items, settings; no orders
   if $PY -m dreadfox.brain forge-waits 2>>"$LOG"; then   # Claude unavailable: wait for it, not the local backup
@@ -120,7 +128,7 @@ timeout --kill-after=60 40m claude -p "$PROMPT" "${BRAIN_ARGS[@]}" \
     "Bash(.venv/bin/python -m dreadfox.settings standing)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.settings standing)" \
     "Bash(.venv/bin/python -m dreadfox.game status)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.game status)" \
     "Bash(.venv/bin/python -m dreadfox.universe add:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.universe add:*)" "Bash(.venv/bin/python -m dreadfox.items list:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.items list:*)" "Bash(.venv/bin/python -m dreadfox.items status)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.items status)" "Bash(.venv/bin/python -m dreadfox.items show:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.items show:*)" \
-    "Bash(.venv/bin/python -m dreadfox.items champions)" "Bash(.venv/bin/python -m dreadfox.items takeover:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.items takeover:*)" "Bash(.venv/bin/python -m dreadfox.items release:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.items release:*)" "Bash(.venv/bin/python -m dreadfox.items skills)" "Bash(.venv/bin/python -m dreadfox.items use:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.items use:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.items champions)" "Bash(.venv/bin/python -m dreadfox.items deploy:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.items deploy:*)" \
+    "Bash(.venv/bin/python -m dreadfox.items champions)" "Bash(.venv/bin/python -m dreadfox.items catalog)" "Bash(.venv/bin/python -m dreadfox.items retest)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.items retest)" "Bash(.venv/bin/python -m dreadfox.items targets)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.items targets)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.items catalog)" "Bash(.venv/bin/python -m dreadfox.items takeover:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.items takeover:*)" "Bash(.venv/bin/python -m dreadfox.items release:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.items release:*)" "Bash(.venv/bin/python -m dreadfox.items skills)" "Bash(.venv/bin/python -m dreadfox.items use:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.items use:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.items champions)" "Bash(.venv/bin/python -m dreadfox.items deploy:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.items deploy:*)" \
     "Bash(.venv/bin/python -m dreadfox.items recall:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.items recall:*)" "Bash(.venv/bin/python -m dreadfox.items retire:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.items retire:*)" \
     "Bash(.venv/bin/python -m dreadfox.settings get:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.settings get:*)" "Bash(.venv/bin/python -m dreadfox.settings set:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.settings set:*)" \
     "Bash(.venv/bin/python -m dreadfox.settings propose:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.settings propose:*)" \
