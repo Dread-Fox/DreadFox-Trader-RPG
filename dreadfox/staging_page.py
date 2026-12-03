@@ -28,7 +28,7 @@ def _when(ts: str) -> str:
         return str(ts or "")[:10]
 
 
-def _assign_shortfall(a: dict) -> str:
+def _assign_shortfall(a: dict, d: dict | None = None) -> str:
     """The evidence-bar shortfall from an assignment's stored backtest (no new backtest)."""
     bt = a.get("backtest") or {}
     if not bt.get("full"):
@@ -36,7 +36,9 @@ def _assign_shortfall(a: dict) -> str:
     champ = None
     if bt.get("baseline_score") is not None:
         champ = {"full": {"score": bt["baseline_score"]}, "out_of_sample": {"score": bt.get("baseline_oos_score") or 0}}
-    return gadgets.shortfall({"challenger": {"full": bt["full"], "out_of_sample": bt.get("oos") or {}}, "champion": champ})
+    d = d or gadgets.load()
+    tf = (d["recipes"].get(a.get("gid"), {}).get("recipe") or {}).get("tf")
+    return gadgets.shortfall({"challenger": {"full": bt["full"], "out_of_sample": bt.get("oos") or {}}, "champion": champ}, tf)
 
 
 def challenger_rows(d: dict | None = None) -> list:
@@ -47,7 +49,7 @@ def challenger_rows(d: dict | None = None) -> list:
         r = d["recipes"].get(a["gid"], {}).get("recipe", {})
         bt = a.get("backtest") or {}
         f, o = bt.get("full") or {}, bt.get("oos") or {}
-        miss = _assign_shortfall(a)
+        miss = _assign_shortfall(a, d)
         out.append({"src": a["gid"], "symbol": a["symbol"], "title": r.get("title") or r.get("name") or a["gid"],
                     "kind": r.get("kind"), "tf": r.get("tf", "1d"),
                     "from": "former champion" if a.get("former_champion") else "enchanted item",

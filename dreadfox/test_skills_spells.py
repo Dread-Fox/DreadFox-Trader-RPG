@@ -159,7 +159,7 @@ def test_hall_of_fame_keeps_the_best_finds_for_good(monkeypatch, tmp_path):
     monkeypatch.setattr(workshop, "_hall_from_items", lambda: [])
     monkeypatch.setattr(gadgets, "load", lambda: {"assign": {}, "recipes": {}})
     monkeypatch.setattr(gadgets, "champions", lambda: {})
-    monkeypatch.setattr(gadgets, "evidence_bar", lambda: (5.0, 10, 3))
+    monkeypatch.setattr(gadgets, "evidence_bar", lambda tf=None: (5.0, 10, 3))
 
     def bp(i, sym, score, champ, tf="1h", trades=12, oos=4, beats=True, rule=1):
         return {"id": f"B-{i}-{sym}", "symbol": sym, "title": f"T{i}", "tf": tf, "day": f"2026-12-0{i}",

@@ -405,12 +405,12 @@ def hall(limit: int = 25, tf: str | None = None) -> list:
     history and intraday ones on weeks, so their edges are not on the same scale: filter by tf to compare."""
     from dreadfox import gadgets
     rows = hall_update() if not _hall_file().exists() else _hall_load()
-    _, min_trades, min_oos = gadgets.evidence_bar()
     bps = {b["id"]: b for b in blueprints()}
     d = gadgets.load()
     champs = gadgets.champions()
     out = []
     for e in rows:
+        _, min_trades, min_oos = gadgets.evidence_bar(e.get("tf"))
         if (e.get("trades") or 0) < min_trades or (e.get("oos_trades") or 0) < min_oos or not e.get("beats"):
             continue
         if tf and e.get("tf") != tf:
@@ -629,8 +629,20 @@ def propose(lid: str, title: str, explanation: str = "") -> str:
     _save_blueprints(blueprints() + [bp])
     log_event("submit", sym, f"{title} ({kinds.KINDS[kind][0]}, {bid}, from a chat with the user): {bp['comment']}",
               beats=bool(bp["beats"]))
+    try:                                                   # straight to the Fox's forge, not the next hunt
+        from dreadfox import warden_study
+        started = warden_study.forge_proposals()
+    except Exception:
+        started = False
+    _, mt, mo = gadgets.evidence_bar(bp["tf"])
+    thin = (bp.get("trades") or 0) < mt or (bp.get("oos_trades") or 0) < mo
     return (f"{title} ({kinds.label(kind)}) handed to the Fox as blueprint {bid} for {sym}: score {bp['score']} vs "
-            f"champion {bp['champion_score']}" + (" (beats it)." if bp["beats"] else " (the champion holds)."))
+            f"champion {bp['champion_score']}" + (" (beats it)." if bp["beats"] else " (the champion holds).")
+            + (f" Too few trades to be crowned on {bp['tf'] or '1d'} bars: {bp.get('trades')} ({bp.get('oos_trades')} "
+               f"out-of-sample); the bar is {mt} ({mo})." if thin else "")
+            + (" The Fox's forge started on it now." if started else
+               " The Fox's forge takes it as soon as the running forge or hunt is done (the watcher checks every few "
+               "minutes)."))
 
 
 # ---------------- the lab: your own evolutions from the app (no quota, no tries used) ----------------
@@ -707,7 +719,8 @@ def _lab_summary(rec: dict) -> str:
                f"{rec.get('dd')}%, win rate {rec.get('win')}%\n" if rec.get("from") else "")
             + 
             f"trades {rec.get('trades', '?')} ({rec.get('oos_trades', '?')} out-of-sample)"
-            + (" THIN EVIDENCE" if (rec.get("trades") or 0) < 10 or (rec.get("oos_trades") or 0) < 3 else "")
+            + (" THIN EVIDENCE" if (rec.get("trades") or 0) < gadgets.evidence_bar(rec.get("tf"))[1]
+               or (rec.get("oos_trades") or 0) < gadgets.evidence_bar(rec.get("tf"))[2] else "")
             + f"; score {rec['score']} (out-of-sample {rec['oos']}) vs the champion "
             f"({gadgets.champion(rec['symbol']).get('title') or 'Fox Classic'}) {rec['champion_score']} on the same bars -> "
             + ("BEATS the champion" if rec["beats"] else "the champion holds")

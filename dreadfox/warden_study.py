@@ -141,8 +141,10 @@ Tickers for this session: {', '.join(batch)}
       line: which way each comparison points, e.g. `obv > obv_ema` means OBV above its average, not below).
       The explanation (1-2 sentences, plain words): what it does, when it fires and exits, why it might suit this
       ticker, and any warning (few trades, short history, a fit that looks too good). The Fox decides what goes
-      crown: a strategy can take over a ticker only with enough backtest evidence (at least 10 trades, 3 out-of-sample,
-      positive out-of-sample, clearly better than the champion), so prefer strategies that trade often enough.
+      crown: a strategy can take over a ticker only with enough backtest evidence (at least 10 trades, 3 out-of-sample
+      on daily bars; fewer on short charts: 5 trades on 1m-10m, 7 on 30m, 8 on 1h, 2 out-of-sample;
+      warden.study.min_trades_by_tf), positive out-of-sample, clearly better than the champion), so prefer
+      strategies that trade often enough.
 3. Every ticker in this session must be submitted before you finish. Be brief: no commentary between tool calls.
    When all are submitted, reply with one line: done."""
 
@@ -326,6 +328,40 @@ def start_forge(day: str, log) -> bool:
     from dreadfox import chat
     chat.append("system", f"🦊 {why[0].upper() + why[1:]}: the Fox's forge is crowning the most effective strategy "
                           "per ticker (see the Enchanted Items page).", note=True)
+    return True
+
+
+def forge_proposals(log=lambda m: None) -> bool:
+    """The Warden's chat proposals (`workshop propose`) go to the Fox's forge at once, not at the next hunt: start a
+    forge when a chat blueprint for the current line-up arrived after the last forge started. Not during a hunt (its
+    own forge follows) nor while a forge runs (the watcher asks again every few minutes, so none is missed)."""
+    day = workshop.current()["day"]
+    try:
+        if json.loads(STATUS.read_text()).get("state") == "hunting":
+            return False
+    except (OSError, ValueError, AttributeError):
+        pass
+    if forge_running():
+        return False
+    marker = workshop.DIR / day / "_forge_started"
+    since = marker.stat().st_mtime if marker.exists() else 0.0
+    new = [b for b in workshop.blueprints() if b["day"] == day and b.get("by") == "warden-chat"
+           and b.get("status") == "new" and _ts(b.get("ts") or "1970-01-01T00:00:00+00:00").timestamp() > since]
+    if not new:
+        return False
+    if brain.forge_waits_for_claude():
+        log("forge: the Warden's proposal waits for Claude (unavailable)")
+        return False
+    names = ", ".join(f"{b.get('title') or b['id']} ({b['symbol']})" for b in new[:3]) + (" and more" if len(new) > 3 else "")
+    why = f"the Warden proposed {names} from a chat with the user"
+    if not launch_forge(why, log):
+        return False
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(json.dumps({"ts": datetime.now().isoformat(), "tries": 1,
+                                  "blueprints": sum(1 for b in workshop.blueprints() if b["day"] == day)}))
+    from dreadfox import chat
+    chat.append("system", f"🦊 {why[0].upper() + why[1:]}: the Fox's forge is testing it against the champion and "
+                          "crowns it if the evidence clears the bar (see the Enchanted Items page).", note=True)
     return True
 
 

@@ -110,10 +110,31 @@ def champion_recipe(sym: str) -> dict:
     return backtest.fox_classic()
 
 
-def evidence_bar() -> tuple:
-    """(beat_by, min_trades, min_oos_trades): what a strategy needs to take over a ticker (no paper trial)."""
+def evidence_bar(tf: str | None = None) -> tuple:
+    """(beat_by, min_trades, min_oos_trades): what a strategy needs to take over a ticker (no paper trial).
+    tf: the bars it trades on. Short charts see only weeks of history, so a good intraday strategy may make just 5
+    or 7 trades: warden.study.min_trades_by_tf / min_oos_trades_by_tf lower the counts per bar size (a bar size not
+    listed, and daily, use min_trades / min_oos_trades)."""
     c = game.cfg().get("warden", {}).get("study", {})
-    return float(c.get("beat_by", 5.0)), int(c.get("min_trades", 10)), int(c.get("min_oos_trades", 3))
+    mt, mo = int(c.get("min_trades", 10)), int(c.get("min_oos_trades", 3))
+    tf = str(tf or "1d").split(":")[-1]
+    mt = int((c.get("min_trades_by_tf") or {}).get(tf, mt))
+    mo = int((c.get("min_oos_trades_by_tf") or {}).get(tf, mo))
+    return float(c.get("beat_by", 5.0)), mt, mo
+
+
+def bar_by_tf() -> dict:
+    """{bar size: [min_trades, min_oos_trades]} for every bar size whose counts differ from daily's."""
+    d = evidence_bar("1d")[1:]
+    return {tf: list(evidence_bar(tf)[1:]) for tf in ("1m", "5m", "10m", "30m", "1h") if evidence_bar(tf)[1:] != d}
+
+
+def bar_text() -> str:
+    """The trade counts in words: 'at least 10 trades (3 out-of-sample); 5m: 5 (2) ...'."""
+    _, mt, mo = evidence_bar("1d")
+    by = bar_by_tf()
+    return (f"≥{mt} trades ({mo} out-of-sample)"
+            + ("; shorter charts: " + ", ".join(f"{tf} ≥{a} ({b})" for tf, (a, b) in by.items()) if by else ""))
 
 
 def open_loss_limit() -> float:
@@ -126,9 +147,9 @@ def open_loss(m: dict) -> float:
     return float(((m or {}).get("open") or {}).get("unrealized_pct", 0.0) or 0.0)
 
 
-def shortfall(res: dict) -> str:
-    """Why a duel result does not qualify (empty if it does)."""
-    beat_by, mt, mo = evidence_bar()
+def shortfall(res: dict, tf: str | None = None) -> str:
+    """Why a duel result does not qualify (empty if it does). tf: the challenger's bar size (else the duel's)."""
+    beat_by, mt, mo = evidence_bar(tf or res.get("tf"))
     ch, cp = res.get("challenger") or {}, res.get("champion") or {}
     f, o = ch.get("full") or {}, ch.get("out_of_sample") or {}
     why = []
@@ -156,7 +177,7 @@ def duel(challenger: dict, sym: str, data: dict | None = None, st: dict | None =
     st = st or backtest.settings()
     ch = backtest.evaluate(challenger, data, st)
     if not ch:
-        return {"challenger": None, "champion": None, "beats": False}
+        return {"challenger": None, "champion": None, "beats": False, "tf": challenger.get("tf", "1d")}
     since = ch["full"]["from"]
     ck = (sym, str(since)[:10])
     if champ_cache is not None and ck in champ_cache:
@@ -166,15 +187,16 @@ def duel(challenger: dict, sym: str, data: dict | None = None, st: dict | None =
         if champ_cache is not None:
             champ_cache[ck] = champ
     if not champ:                                     # no fair comparison possible: no crown
-        return {"challenger": ch, "champion": None, "beats": False, "since": since, "margin": None}
-    beat_by, min_trades, min_oos = evidence_bar()
+        return {"challenger": ch, "champion": None, "beats": False, "since": since, "margin": None,
+                "tf": challenger.get("tf", "1d")}
+    beat_by, min_trades, min_oos = evidence_bar(challenger.get("tf"))
     b_full = champ["full"]["score"] if champ else 0.0
     b_oos = champ["out_of_sample"]["score"] if champ else 0.0
     beats = (open_loss(ch["full"]) >= -open_loss_limit()
              and ch["full"]["trades"] >= min_trades and ch["out_of_sample"]["trades"] >= min_oos
              and ch["full"]["score"] > 0 and ch["out_of_sample"]["score"] > 0
              and ch["full"]["score"] - b_full >= beat_by and ch["out_of_sample"]["score"] > b_oos)
-    return {"challenger": ch, "champion": champ, "beats": beats, "since": since,
+    return {"challenger": ch, "champion": champ, "beats": beats, "since": since, "tf": challenger.get("tf", "1d"),
             "margin": round(ch["full"]["score"] - b_full, 2)}
 
 
@@ -647,7 +669,7 @@ def retest_all(force: bool = False, max_age_min: float = 30, log=lambda m: None)
         af, ao = (alt or {}).get("full") or {}, (alt or {}).get("out_of_sample") or {}
         edge = round(f["score"] - af["score"], 2) if af else None
         vs_t = "Fox Classic" if alt_g == "classic" else title(alt_g, d)
-        miss = (shortfall({"challenger": me, "champion": alt}).replace("vs champion", f"vs {vs_t}")
+        miss = (shortfall({"challenger": me, "champion": alt}, rec.get("tf")).replace("vs champion", f"vs {vs_t}")
                 .replace("than the champion", f"than {vs_t}") if alt else "no comparison possible on this history")
         rows[key(g, sym)] = {
             "score": f["score"], "oos": o["score"], "trades": f["trades"], "oos_trades": o["trades"],

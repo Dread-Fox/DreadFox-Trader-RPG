@@ -530,7 +530,7 @@ def warden_view() -> dict:
         ev = ""
         if a["stage"] in ("candidate", "paper"):
             from dreadfox.staging_page import _assign_shortfall
-            miss = _assign_shortfall(a)
+            miss = _assign_shortfall(a, d)
             ev = "✓ qualifies" if not miss else f"missing: {miss}"
         elif a.get("crowned"):
             ev = f"crowned {str(a['crowned'].get('at', ''))[:10]}"
@@ -585,7 +585,7 @@ def champions_view() -> dict:
     chal = [{k: x.get(k) for k in ("src", "symbol", "title", "kind", "tf", "from", "trades", "oos_trades", "ret", "bh",
                                    "score", "champ", "qualifies", "missing", "lore")} for x in ch]
     beat_by, mt, mo = gadgets.evidence_bar()
-    return {"rows": rows, "challengers": chal, "bar": {"beat_by": beat_by, "min_trades": mt, "min_oos": mo,
+    return {"rows": rows, "challengers": chal, "bar": {"beat_by": beat_by, "min_trades": mt, "min_oos": mo, "by_tf": gadgets.bar_by_tf(),
                                                        "max_open_loss": gadgets.open_loss_limit()}}
 
 
@@ -615,7 +615,7 @@ def items_view() -> dict:
                         "classic": len(universe - on_syms), "open_trades": len(gadget_exec.open_trades()),
                         "max_open": gl["max_open"], "pct_of_hp": gl["pct_of_hp"],
                         "paused": (HERE / "KILL").exists()},
-            "retest_ts": rt.get("ts"), "bar": {"beat_by": beat_by, "min_trades": mt, "min_oos": mo, "max_open_loss": gadgets.open_loss_limit()},
+            "retest_ts": rt.get("ts"), "bar": {"beat_by": beat_by, "min_trades": mt, "min_oos": mo, "by_tf": gadgets.bar_by_tf(), "max_open_loss": gadgets.open_loss_limit()},
             "forge": _read(__import__("dreadfox.warden_study", fromlist=["FORGE_STATUS"]).FORGE_STATUS, {})}
 
 

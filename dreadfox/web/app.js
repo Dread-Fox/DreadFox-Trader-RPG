@@ -564,7 +564,7 @@ async function items() {
   }).join("") || `<div class="card muted">${all.length ? "Nothing matches." : "No enchanted items yet: the Fox forges them from the Warden's blueprints."}</div>`;
   const ch = c.challengers, bar = c.bar, nq = ch.filter(x => x.qualifies).length;
   h += `<details class="card ei-chal"><summary><b class="gold">Waiting to be crowned</b> <span class="muted">${ch.length} challengers · ${nq} qualify</span></summary>
-    <div class="muted small" style="margin:8px 0">Must beat the ticker's champion by ${bar.beat_by} with ≥${bar.min_trades} trades (${bar.min_oos} out-of-sample). Crowning turns it ON.
+    <div class="muted small" style="margin:8px 0">Must beat the ticker's champion by ${bar.beat_by} with ≥${bar.min_trades} trades (${bar.min_oos} out-of-sample)${Object.keys(bar.by_tf||{}).length ? "; shorter charts: " + Object.entries(bar.by_tf).map(([t,[a,b]]) => `${t} ≥${a} (${b})`).join(", ") : ""}. Crowning turns it ON.
       <button class="sm" style="margin-left:8px" onclick="doAct('forge','Start the Fox\\'s forge on the Warden\\'s last hunt now?')">⚒ Forge now</button>
       <span>forge ${esc(fg.state || "–")} ${when(fg.ts)}</span></div>` +
     table(["Challenger", "Ticker", ["Score", 1], ["Champion", 1], "Verdict", ""], ch.sort((a, b) => b.qualifies - a.qualifies).map(x =>

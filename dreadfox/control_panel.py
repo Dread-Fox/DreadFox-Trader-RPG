@@ -97,8 +97,12 @@ FIELDS = [
     ("Warden", "warden.study.tickers_per_session", "Tickers per owl session", "int", None),
     ("Warden", "warden.study.max_sessions_per_night", "At most owl sessions per night (usage cap)", "int", None),
     ("Warden", "warden.study.stop_before_open_min", "Stop hunting this many minutes before the open", "int", None),
-    ("Warden", "warden.study.min_trades", "Beat the champion: at least this many backtest trades", "int", None),
+    ("Warden", "warden.study.min_trades", "Beat the champion: at least this many backtest trades (daily)", "int", None),
     ("Warden", "warden.study.min_oos_trades", "Beat the champion: at least this many out-of-sample trades", "int", None),
+    *[("Warden", f"warden.study.min_trades_by_tf.{tf}", f"Beat the champion on {tf} bars: at least this many trades", "int", None)
+      for tf in ("1m", "5m", "10m", "30m", "1h")],
+    *[("Warden", f"warden.study.min_oos_trades_by_tf.{tf}", f"Beat the champion on {tf} bars: out-of-sample trades", "int", None)
+      for tf in ("1m", "5m", "10m", "30m", "1h")],
     ("Warden", "warden.study.beat_by", "Beat the champion: score higher by", "num", None),
     ("Warden", "warden.study.cost_bps", "Backtest costs per side (basis points)", "num", None),
     ("Warden", "warden.study.extended_hours_indicators",

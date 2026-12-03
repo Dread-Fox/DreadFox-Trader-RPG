@@ -57,7 +57,17 @@ def test_a_proposal_becomes_a_blueprint_in_the_current_line_up(tmp_path, monkeyp
     rec = {"id": "L-1", "symbol": "MU", "recipe": {"tf": "1h"}, "tf": "1h", "score": 12.0, "oos": 2.0,
            "champion_score": 5.0, "beats": True, "rules": "x", "trades": 14, "oos_trades": 4}
     (tmp_path / "lab" / "L-1.json").write_text(json.dumps(rec))
+    from dreadfox import brain, chat, warden_study as ws
+    started = []
+    monkeypatch.setattr(workshop, "DIR", tmp_path / "hunts")
+    monkeypatch.setattr(ws, "STATUS", tmp_path / "status.json")
+    monkeypatch.setattr(ws, "FORGE_STATUS", tmp_path / "forge_status.json")
+    monkeypatch.setattr(ws, "launch_forge", lambda why, log=None: started.append(why) or True)
+    monkeypatch.setattr(brain, "forge_waits_for_claude", lambda: False)
+    monkeypatch.setattr(chat, "append", lambda *a, **k: None)
     out = workshop.propose("L-1", "Siliconforged Test Blade", "from our talk")
+    assert started and "Siliconforged Test Blade (MU)" in started[0] and "forge started on it now" in out
+    assert not ws.forge_proposals()                     # already forged: no second forge for it
     bp = workshop.blueprints()[0]
     assert bp["id"] == "B-2026-12-02-MU-W1" and bp["status"] == "new" and bp["lab"] == "L-1" and "B-2026-12-02-MU-W1" in out
     assert "already" in workshop.propose("L-1", "Again", "")

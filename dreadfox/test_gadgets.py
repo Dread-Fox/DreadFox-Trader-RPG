@@ -6,7 +6,7 @@ from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
-from dreadfox import backtest, evolve, gadget_exec, gadgets, indicators, kinds, recipes, ta, workshop
+from dreadfox import backtest, evolve, gadget_exec, gadgets, game, indicators, kinds, recipes, ta, workshop
 
 
 def bars_from(closes, start="2024-01-01", spread=0.01):
@@ -231,7 +231,7 @@ def test_fox_crowns_a_blueprint_only_with_backtest_evidence(sandbox, monkeypatch
 
 
 def test_shortfall_names_every_missing_piece(monkeypatch):
-    monkeypatch.setattr(gadgets, "evidence_bar", lambda: (5.0, 10, 3))
+    monkeypatch.setattr(gadgets, "evidence_bar", lambda tf=None: (5.0, 10, 3))
     res = _duel(False, trades=12, oos_trades=4, score=10, oos=-1, champ=8)(None, "X")
     assert gadgets.shortfall(res) == "out-of-sample not positive; score 10 vs champion 8"
     assert gadgets.shortfall(_duel(True)(None, "X")) == ""
@@ -594,7 +594,7 @@ def test_the_forge_waits_for_claude_instead_of_running_on_the_local_backup(tmp_p
 
 
 def test_a_deep_open_loss_cannot_be_crowned_and_a_champion_with_one_steps_down(sandbox, monkeypatch):
-    monkeypatch.setattr(gadgets, "evidence_bar", lambda: (5.0, 10, 3))
+    monkeypatch.setattr(gadgets, "evidence_bar", lambda tf=None: (5.0, 10, 3))
     monkeypatch.setattr(gadgets, "open_loss_limit", lambda: 10.0)
     res = {"challenger": {"full": {"score": 90, "trades": 33, "open": {"unrealized_pct": -40.2}},
                           "out_of_sample": {"score": 30, "trades": 6}},
@@ -899,3 +899,25 @@ def test_items_trade_after_hours_with_limits_and_overnight_only_where_the_ticker
     monkeypatch.setattr(gadgets, "cfg", lambda: {"pct_of_hp": 5.0, "max_open": 3, "trade_hours": "regular"})
     gadget_exec.tick(b, {}, {}, log=lambda m: None, now=after + timedelta(days=1))
     assert len(b.orders) == 2                                       # regular-only setting: nothing after hours
+
+
+def test_short_charts_need_fewer_trades(monkeypatch):
+    """A good 5m or 10m strategy may make only 5 or 7 trades in its weeks of history: the bar asks for fewer there."""
+    study = {"min_trades": 10, "min_oos_trades": 3, "beat_by": 5.0,
+             "min_trades_by_tf": {"5m": 5, "10m": 5, "30m": 7}, "min_oos_trades_by_tf": {"5m": 2, "10m": 2}}
+    monkeypatch.setattr(game, "cfg", lambda: {"warden": {"study": study}})
+    assert gadgets.evidence_bar() == (5.0, 10, 3) and gadgets.evidence_bar("1d") == (5.0, 10, 3)
+    assert gadgets.evidence_bar("5m") == (5.0, 5, 2) and gadgets.evidence_bar("24h:10m") == (5.0, 5, 2)
+    assert gadgets.evidence_bar("30m") == (5.0, 7, 3) and gadgets.evidence_bar("1h") == (5.0, 10, 3)
+    res = _duel(False, trades=6, oos_trades=2, score=20, oos=3, champ=8)(None, "X")
+    assert gadgets.shortfall(res) == "6/10 trades; 2/3 out-of-sample trades"          # daily: not enough
+    assert gadgets.shortfall({**res, "tf": "5m"}) == ""                                 # a 5m duel: it qualifies
+    assert gadgets.shortfall(res, "10m") == ""
+    assert gadgets.bar_by_tf() == {"5m": [5, 2], "10m": [5, 2], "30m": [7, 3]}
+
+    ch = {"full": {"trades": 6, "score": 20, "from": "2030-01-01"}, "out_of_sample": {"trades": 2, "score": 3}}
+    champ = {"full": {"score": 8}, "out_of_sample": {"score": 1}}
+    monkeypatch.setattr(gadgets.backtest, "evaluate", lambda r, *a, **k: champ if k.get("since") else ch)
+    monkeypatch.setattr(gadgets, "champion_recipe", lambda s: {})
+    assert gadgets.duel({"tf": "5m"}, "X", data={}, st={})["beats"]
+    assert not gadgets.duel({"tf": "1d"}, "X", data={}, st={})["beats"]

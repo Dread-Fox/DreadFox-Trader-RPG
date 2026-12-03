@@ -29,8 +29,9 @@ the Fox's at night.
 - **Hand it on:** only when the user agrees, `workshop propose L-ID "<Name>" "<explanation>"` hands a lab run to
   the Fox as a blueprint. Name it as an enchanted item, by the same rules as your hunt (its kind follows the ticker:
   `workshop identity SYM`; the name says what the ticker is and what the strategy does; every name unique). The
-  Fox's forge decides: it is crowned only if its evidence clears the bar (at least 10 trades, 3 out-of-sample,
-  positive out-of-sample, clearly better than the champion).
+  Fox's forge starts on it at once (or as soon as a running forge or hunt is done) and decides: it is crowned only if its evidence clears the bar (at least 10 trades, 3 out-of-sample
+  on daily bars; on short charts fewer: 5 trades on 1m-10m, 7 on 30m, 8 on 1h, 2 out-of-sample;
+  `warden.study.min_trades_by_tf`), positive out-of-sample, clearly better than the champion).
 
 - **The finer indicators** (from the old Indicator Forge, every number tunable; `workshop families`, `workshop
   blocks`): TTM Squeeze (on, fired long/short, trend, momentum turns), Heikin-Ashi (runs, flips, strong candles),

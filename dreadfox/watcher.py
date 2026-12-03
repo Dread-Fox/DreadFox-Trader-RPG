@@ -293,6 +293,17 @@ def _load_state(today: str) -> dict:
     return st
 
 
+def _proposal_forge():
+    """The Warden's chat proposals reach the Fox's forge even when a forge or hunt was running when he proposed."""
+    while True:
+        try:
+            from dreadfox import warden_study
+            warden_study.forge_proposals(log=lambda m: print(f"watcher: {m}", flush=True))
+        except Exception as e:
+            print(f"watcher: proposal forge check failed: {e}", flush=True)
+        time.sleep(180)
+
+
 def main():
     import rh_individual.broker as broker
     cfg = game.cfg()
@@ -300,6 +311,7 @@ def main():
     proc = None
     pending = []
     threading.Thread(target=_news_desk, args=(broker,), daemon=True, name="news-desk").start()
+    threading.Thread(target=_proposal_forge, daemon=True, name="proposal-forge").start()
     logged_in = False
     last_ward_check = 0.0
     while True:
