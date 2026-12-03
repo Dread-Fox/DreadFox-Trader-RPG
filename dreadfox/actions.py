@@ -72,8 +72,10 @@ def forge_now(why: str = "started by hand") -> bool:
     return warden_study.launch_forge(why)
 
 
-def hunt_now() -> str:
-    """The owl's hunt for the tickers still missing a strategy (then the forge, as after every hunt)."""
+def hunt_now(mode: str = "missing", tickers: list | None = None) -> str:
+    """Start the owl's hunt (then the forge, as after every hunt).
+    mode: missing = only tickers still missing a strategy for the next trading day; all = re-hunt every ticker;
+    held = re-hunt the tickers held; custom = re-hunt `tickers`. Refuses, saying why, when there is nothing to do."""
     from dreadfox import brain, warden_study
     try:
         hunting = json.loads(warden_study.STATUS.read_text()).get("state") == "hunting"
@@ -81,7 +83,32 @@ def hunt_now() -> str:
         hunting = False
     if hunting:
         raise RuntimeError("the owl is already hunting")
-    subprocess.Popen([sys.executable, "-m", "dreadfox.warden_study", "--force"], cwd=HERE.parent,
+    args = ["--force"]
+    if mode == "missing":
+        p = warden_study.pending()
+        if not p["todo"]:
+            raise ValueError(f"Nothing to hunt: every ticker already has a strategy for {p['day']} ({p['done']} of "
+                             f"{p['total']}" + (f", {len(p['deferred'])} deferred for lack of history: "
+                                                f"{', '.join(p['deferred'])}" if p["deferred"] else "")
+                             + "). Choose a re-hunt to breed fresh strategies.")
+        what = f"{len(p['todo'])} ticker(s) still missing a strategy for {p['day']}"
+    elif mode in ("all", "held", "custom"):
+        args.append("--redo")
+        if mode == "held":
+            tickers = warden_study.symbols("held")
+            if not tickers:
+                raise ValueError("you hold nothing right now")
+        if mode in ("held", "custom"):
+            tickers = [t.strip().upper() for t in tickers or [] if t.strip()]
+            if not tickers:
+                raise ValueError("type at least one ticker")
+            args += ["--tickers", ",".join(tickers)]
+            what = f"a re-hunt of {', '.join(tickers)}"
+        else:
+            what = "a re-hunt of every ticker"
+    else:
+        raise ValueError(f"unknown hunt mode {mode}")
+    subprocess.Popen([sys.executable, "-m", "dreadfox.warden_study", *args], cwd=HERE.parent,
                      env=brain.child_env(), start_new_session=True, stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    return "hunt started"
+    return f"Hunt started: {what}. Progress shows on the Warden page; the forge follows when it is done."

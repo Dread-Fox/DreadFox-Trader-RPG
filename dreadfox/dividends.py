@@ -9,10 +9,17 @@ To receive a dividend you must own the shares before the ex-date, so the buy win
 last N trading days *before* it (weekdays; market holidays are not subtracted, so the window
 can be a day early around holidays).
 
+Every ticker in the universe is fetched too (not only income ETFs), so the Sectors page can show each one's next
+ex-dividend date (upcoming(): cache only; refreshed by the daily scheduler, the Fox's plan, and in the background
+when the pages find the cache stale).
+
   python -m dreadfox.dividends            refresh and show the calendar
+  python -m dreadfox.dividends all        refresh every ticker and show each next ex-date
 """
 import json
 import sys
+import threading
+import time
 from datetime import date, datetime, timedelta, timezone
 
 from dreadfox import game
@@ -120,8 +127,115 @@ def calendar(c: dict, prices: dict, today: date | None = None, rh=None) -> dict:
     return out
 
 
+def universe(c: dict) -> list:
+    return sorted(t for t in c.get("assets", {}))
+
+
+def is_stale(c: dict, max_age_hours: float = 20) -> bool:
+    cal = json.loads(CAL.read_text()) if CAL.exists() else {}
+    if not cal.get("ts"):
+        return True
+    old = datetime.now(timezone.utc) - datetime.fromisoformat(cal["ts"]) >= timedelta(hours=max_age_hours)
+    return old or any(s not in cal.get("funds", {}) for s in universe(c))
+
+
+def refresh_all(c: dict | None = None, rh=None) -> dict:
+    """Fetch every universe ticker (plus anything already cached) from Robinhood, then set each ticker's
+    "pays a dividend" flag from what came back."""
+    c = c or game.cfg()
+    cal = json.loads(CAL.read_text()) if CAL.exists() else {}
+    cal = refresh(sorted(set(universe(c)) | set(cal.get("funds", {}))), rh)
+    sync_flags(cal)
+    return cal
+
+
+def pays(f: dict | None, today: date | None = None):
+    """Does it pay a dividend now? Yes when its last ex-date is within ~13 months (an annual payer counts) or ahead;
+    Robinhood keeps long-stopped dividends (e.g. a 2012 payout), which do not count. None = no data (left as is)."""
+    if not f:
+        return None
+    ex = f.get("ex_dividend_date")
+    if not ex:
+        return False
+    return date.fromisoformat(ex[:10]) >= (today or date.today()) - timedelta(days=400)
+
+
+_cfg_lock = threading.Lock()
+
+
+def sync_flags(cal: dict | None = None) -> list:
+    """assets.<SYM>.dividend follows Robinhood's dividend data (Control -> Sectors shows it, read-only).
+    Returns [(sym, new value)] for the flags it changed; config.json is written only when something changed."""
+    cal = cal if cal is not None else (json.loads(CAL.read_text()) if CAL.exists() else {})
+    with _cfg_lock:
+        c = game.cfg()
+        changed = []
+        for sym, a in c.get("assets", {}).items():
+            p = pays(cal.get("funds", {}).get(sym))
+            if p is not None and bool(a.get("dividend")) != p:
+                a["dividend"] = p
+                changed.append((sym, p))
+        if changed:
+            game.CONFIG.write_text(json.dumps(c, indent=2) + "\n")
+            with (game.STATE / "config_changes.jsonl").open("a") as fh:
+                fh.write(json.dumps({"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                                     "by": "dividend data", "via": "dividends.sync_flags",
+                                     "changes": {f"assets.{s}.dividend": v for s, v in changed}}) + "\n")
+    return changed
+
+
+_bg = {"t": 0.0, "lock": threading.Lock()}
+
+
+def refresh_in_background(c: dict, every_s: float = 600) -> bool:
+    """For the pages: refresh a stale cache off the window/request thread (at most once per every_s)."""
+    if not is_stale(c) or time.time() - _bg["t"] < every_s or not _bg["lock"].acquire(blocking=False):
+        return False
+    _bg["t"] = time.time()
+
+    def work():
+        try:
+            refresh_all(c)
+        except Exception:
+            pass
+        finally:
+            _bg["lock"].release()
+    threading.Thread(target=work, daemon=True).start()
+    return True
+
+
+def upcoming(c: dict, today: date | None = None) -> dict:
+    """Cache only (never calls Robinhood): {sym: {ex_date, estimated, days_to_ex, dividend_per_share, frequency,
+    label}} for every universe ticker Robinhood gave a dividend for."""
+    today = today or date.today()
+    cal = json.loads(CAL.read_text()) if CAL.exists() else {}
+    out = {}
+    for s in universe(c):
+        f = cal.get("funds", {}).get(s)
+        if not pays(f, today):                        # none, or a dividend stopped years ago
+            continue
+        nx = next_ex_date(f.get("ex_dividend_date"), f.get("distribution_frequency"), today)
+        if not nx.get("ex_date"):
+            continue
+        ex = date.fromisoformat(nx["ex_date"])
+        days = trading_days_between(today, ex)
+        dps = float(f.get("dividend_per_share") or 0)
+        amt = (f"${dps:.2f}" if dps >= 0.1 else f"${dps:.4f}".rstrip("0")) if dps else ""
+        label = (f"ex-div {ex:%b} {ex.day}" + (" (est.)" if nx["estimated"] else "")
+                 + (" · today" if ex == today else f" · in {days} trading day{'s' if days != 1 else ''}")
+                 + (f" · {amt}/sh" if amt else ""))
+        out[s] = {**nx, "days_to_ex": days, "dividend_per_share": dps,
+                  "frequency": f.get("distribution_frequency"), "label": label}
+    return out
+
+
 def main(argv):
     c = game.cfg()
+    if argv[:1] == ["all"]:
+        refresh_all(c)
+        for s_, r in sorted(upcoming(c).items(), key=lambda x: x[1]["ex_date"]):
+            print(f"{s_:5} {r['label']}  ({r.get('frequency') or '?'})")
+        return 0
     prices = json.loads((game.STATE / "prices.json").read_text()) if (game.STATE / "prices.json").exists() else {}
     if CAL.exists():
         CAL.unlink()                                 # force a refresh

@@ -381,15 +381,10 @@ async function warden() {
   let h = `<div class="grid2"><div class="card"><h2 class="owl">🦉 The Warden · Lv${w.warden.level ?? "?"} ${esc(w.warden.title || "")}</h2>
       <div>hunt: <b>${esc(st.state)}</b> <span class="muted">${esc(st.detail || "")} · ${when(st.ts)}</span></div>
       <div>forge: <b class="${fg.state === "failed" ? "warn" : ""}">${esc(fg.state || "–")}</b> <span class="muted">${when(fg.ts)}${fg.exit ? ` (exit ${fg.exit}${fg.exit === 124 ? ": ran out of time" : ""})` : ""}</span></div>
-      <div class="btns" style="margin-top:10px"><button onclick="doAct('hunt','Start an owl hunt for the tickers still missing a strategy?')">🦉 Hunt now</button>
+      <div class="btns" style="margin-top:10px"><button onclick="huntDialog()">🦉 Hunt now</button>
         <button onclick="doAct('forge','Start the Fox\\'s forge on the Warden\\'s last hunt now?')">⚒ Forge now</button></div></div>
     <div class="card"><h2 class="owl">The owl's notes ${w.for_day ? `<span class="muted small">for ${esc(w.for_day)}</span>` : ""}</h2><div class="pre small scroll" style="max-height:220px">${esc(w.summary || "No notes yet.")}</div></div></div>`;
-  const waiting = w.items.filter(it => it.stage === "candidate" || it.stage === "paper");
-  h += `<div class="card"><h2>Forged items waiting to be crowned (${waiting.length})</h2>
-    <div class="muted small">Crowned items, and their ON/off switches, are on <span class="tap" onclick="show('items')">🗡 Enchanted Items</span>.</div>` + table(["", "Item", "Ticker", "Stage", ["Score", 1], ["Out-of-sample", 1], "Evidence", "Actions"], waiting.map(it =>
-    `<tr><td>${esc(it.icon)}</td><td><span class="tap" onclick="results(${q(it.gid)},${q(it.symbol)})">${esc(it.title)}</span>${it.champion ? ' <span class="pill gold">champion</span>' : ""}<br><span class="muted small">${esc(it.lore)}</span></td>
-     <td>${esc(it.symbol)}</td><td>${esc(it.stage)}</td><td class="num">${num(it.score)}</td><td class="num">${num(it.oos)}</td>
-     <td class="small ${String(it.evidence).startsWith("✓") ? "good" : "muted"}">${esc(it.evidence)}</td><td><div class="btns">${itemButtons(it)}</div></td></tr>`)) + `</div>`;
+  h += `<div class="card" id="hall-card">${hallHtml(w.hall)}</div>`;
   h += `<div class="card"><h2>Blueprints from the last hunt (${w.blueprints.length})</h2>` + table(["", "Blueprint", "Ticker", "Bars", ["Trades", 1], ["Return", 1], ["Buy & hold", 1], ["Win", 1], ["Score", 1], ["Champion", 1], "Status", ""], w.blueprints.map(b =>
     `<tr><td>${esc(b.icon)}</td><td><span class="tap" onclick="results(${q(b.id)},${q(b.symbol)})">${esc(b.title || b.id)}</span><br><span class="muted small">${esc(b.comment)}</span>
        ${b.shortfall ? `<br><span class="warn small">${esc(b.shortfall)}</span>` : ""}</td><td>${esc(b.symbol)}</td><td>${esc(b.tf)}</td>
@@ -403,6 +398,26 @@ async function warden() {
   }
   $("#wd-main").innerHTML = h;
   renderOwl();
+}
+// ---- Hall of fame: the best strategies the Warden ever found (kept for good, unlike the nightly blueprints) ----
+let hallTf = "", hallRows = [];
+const TF_ORDER = ["1m", "5m", "10m", "30m", "1h", "1d"];
+function hallHtml(rows) {
+  if (rows) hallRows = rows;
+  const tfs = [...new Set(hallRows.map(e => e.tf))].sort((a, b) => TF_ORDER.indexOf(a) - TF_ORDER.indexOf(b));
+  const show = hallRows.filter(e => !hallTf || e.tf === hallTf).slice(0, 25);
+  const chip = (v, label) => `<button class="sm ${hallTf === v ? "primary" : ""}" onclick="hallTf=${q(v)};$('#hall-card').innerHTML=hallHtml()">${label}</button>`;
+  return `<h2>🏆 Best strategies ever found <span class="muted small">(${hallRows.length} so far)</span></h2>
+    <div class="muted small">Every strategy that beat its ticker's champion when the Warden found it (also on unseen data, with enough trades), best edge first. Edge = its score minus the score of what traded that ticker then. Daily strategies are tested on years of history and intraday ones on weeks, so compare within one bar size. Crowned items and their ON/off switches are on <span class="tap" onclick="show('items')">🗡 Enchanted Items</span>.</div>
+    <div class="btns" style="margin:8px 0">${chip("", "All")}${tfs.map(t => chip(t, t)).join("")}</div>` +
+    table(["#", "Strategy", "Ticker", "Bars", "Found", ["Edge", 1], ["Out-of-sample", 1], ["Trades", 1], ["Return", 1], "Now", ""], show.map((e, i) =>
+    `<tr><td class="muted">${i + 1}</td><td style="min-width:230px">${esc(e.icon)} <span class="tap" title="${esc(e.comment || "")}" onclick="results(${q(e.hid)},${q(e.symbol)})">${esc(e.title)}</span></td>
+     <td>${esc(e.symbol)}</td><td>${esc(e.tf)}</td><td class="small nowrap">${esc(e.found || "")}</td>
+     <td class="num nowrap" title="score ${num(e.score)} vs the champion's ${num(e.champion_score)}"><b class="good">+${num(e.edge)}</b></td><td class="num">${num(e.oos)}</td>
+     <td class="num nowrap">${e.trades ?? "–"} <span class="muted small">(${e.oos_trades ?? 0} oos)</span></td><td class="num ${cls(e.ret)}">${pct(e.ret, 1)}</td>
+     <td class="small ${String(e.status).startsWith("ON") ? "good" : ""}">${esc(e.status)}</td>
+     <td>${e.crownable ? `<button class="sm" onclick="crown(${q(e.src)},${q(e.symbol)},${q(e.title)})">Crown</button>` : ""}</td></tr>`)) +
+    `<div class="muted small" style="margin-top:6px">Click a strategy for its trades and charts; hover it for the owl's explanation.</div>`;
 }
 function itemButtons(it) {
   const a = (act, label, cl = "") => `<button class="sm ${cl}" onclick="itemAct(${q(act)},${q(it.gid)},${q(it.symbol)},${q(it.title)})">${label}</button>`;
@@ -767,7 +782,7 @@ async function control() {
       <button onclick="doAct('forge','Start the Fox\\'s forge now? He crowns the most effective strategy per ticker.')">⚒ Forge now</button></div>
       <div class="btns" style="margin-top:8px"><select id="sess">${(M ? M.sessions.runnable : ["premarket", "open", "preclose", "close", "event"]).map(n => `<option ${n === "event" ? "selected" : ""}>${esc(n)}</option>`).join("")}</select>
         <button onclick="runSession()">Run session now</button></div></div>
-    <div class="card"><h2 class="owl">The Warden</h2><div class="btns"><button onclick="doAct('hunt','Start an owl hunt for the tickers still missing a strategy?')">🦉 Hunt now</button></div></div></div>`;
+    <div class="card"><h2 class="owl">The Warden</h2><div class="btns"><button onclick="huntDialog()">🦉 Hunt now</button></div></div></div>`;
   await settings(false, top);
 }
 async function pause(on) {
@@ -777,6 +792,26 @@ async function pause(on) {
 async function doAct(what, msg) {
   if (!confirm(msg)) return;
   try { const r = await post(what); alert(r.message || "started"); } catch (e) { alert(e.message); }
+}
+// ---- Hunt now: what to hunt (same choices as the desktop app); says so when there is nothing to do ----
+async function huntDialog() {
+  modal(`<div class="muted">Checking tonight's hunt…</div>`);
+  let p = null; try { p = await get("hunt_pending"); } catch (e) {}
+  const state = p ? (p.todo.length ? `${p.todo.length} of ${p.total} tickers still need a strategy for ${esc(p.day)}.`
+      : `Every ticker already has a strategy for ${esc(p.day)} (${p.done} of ${p.total}${p.deferred.length ? `; ${p.deferred.length} deferred for lack of history: ${esc(p.deferred.join(", "))}` : ""}). Pick a re-hunt to breed fresh ones.`) : "";
+  const opt = (v, label, on) => `<label class="row" style="justify-content:flex-start;gap:8px;margin:4px 0"><input type="radio" name="hmode" value="${v}" ${on ? "checked" : ""}> ${label}</label>`;
+  modal(`<h2 class="owl">🦉 Start an owl hunt</h2>
+    <div class="small muted">He creates, names and explains a strategy per ticker for the next trading day. Research only, so it works any time. When the hunt is done, the Fox's forge starts automatically.</div>
+    ${state ? `<div class="card small" style="margin:8px 0">${state}</div>` : ""}
+    ${opt("missing", "Only tickers still missing a strategy", !p || p.todo.length)}${opt("all", "Re-hunt every ticker (a fresh strategy each)", p && !p.todo.length)}
+    ${opt("held", "Re-hunt the tickers I hold")}${opt("custom", "Re-hunt these tickers:")}
+    <input id="htick" placeholder="e.g. MU, SQQQ, ZSL" style="margin-left:24px;width:60%" oninput="document.querySelector('input[name=hmode][value=custom]').checked=true">
+    <div class="btns" style="margin-top:12px;justify-content:flex-end"><button onclick="closeModal()">Cancel</button><button class="primary" onclick="huntGo()">Start hunt</button></div>`);
+}
+async function huntGo() {
+  const mode = document.querySelector("input[name=hmode]:checked").value;
+  try { const r = await post("hunt", {mode, tickers: $("#htick").value}); closeModal(); alert(r.message); if (tab === "warden") warden(); }
+  catch (e) { alert(e.message); }
 }
 async function runSession() {
   const s = $("#sess").value;
@@ -816,6 +851,8 @@ async function settings(reload = false, top = null) {
   else if (sub === "Levels") h += levelsHtml();
   else if (sub === "Brain") h += brainHtml();
   else if (sub === "Sessions") h += sessionsHtml();
+  else if (sub === "Spells") h += spellsHtml();
+  else if (sub === "Skills") h += skillsHtml();
   else {
     if (sub === "All settings")
       h += `<input type="search" placeholder="Search settings…" value="${esc(filter)}" oninput="filter=this.value;settingsList()" style="width:100%;margin-bottom:6px">`;
@@ -836,29 +873,57 @@ function listHtml(fs) {
   return out || `<div class="muted">Nothing matches.</div>`;
 }
 function settingsList() { $("#flist").innerHTML = listHtml(M.fields["All settings"] || []); }
+let secOpen = {}, secFind = "";
 function sectorsHtml() {
   let h = `<div class="card"><h2>Add tickers</h2><div class="btns"><input id="addsyms" placeholder="e.g. TSLA, XLE, GLD" autocapitalize="characters" style="flex:1;min-width:180px">
      <input id="addwhy" placeholder="why (optional)" style="flex:2;min-width:180px"><button class="primary" onclick="addTickers()">Add</button></div>
      <div class="small muted" id="addmsg" style="margin-top:6px">looked up and classified on Robinhood</div></div>
-     <div class="muted small" style="margin:6px 0">Universe: tick what the Fox may trade; the item type decides the equipment slot.</div><div class="grid2">`;
-  for (const a0 of M.assets) {
-    const a = {...a0, ...(changes.assets[a0.symbol] || {})}, s = q(a.symbol);
-    const stock = a.item_type === "stock" || a.item_type === "dividend_stock";
-    h += `<div class="sect"><div class="row"><b>${esc(a.symbol)}${a.added_by === "fox" ? " 🦊" : ""}</b><span class="small muted">${esc(a.sector)} · ${esc(a.element)}</span></div>
-      <div class="grid">
+     <div class="row" style="margin:10px 0 6px;gap:8px;flex-wrap:wrap"><div class="muted small" style="flex:1;min-width:220px">Universe by sector: switch on what the Fox may trade; the item type decides the equipment slot.</div>
+       <input type="search" placeholder="Find a ticker…" value="${esc(secFind)}" oninput="secFind=this.value;secFilter()" style="width:170px">
+       <button class="sm" onclick="secAll(true)">Expand all</button><button class="sm" onclick="secAll(false)">Collapse all</button></div>`;
+  const A = Object.fromEntries(M.assets.map(a0 => [a0.symbol, {...a0, ...(changes.assets[a0.symbol] || {})}]));
+  for (const g of M.sector_groups) {
+    const on = g.symbols.filter(t => A[t].enabled).length, open = secOpen[g.sector] !== false;
+    h += `<details class="secgrp" data-sec="${esc(g.sector)}" ${open ? "open" : ""} ontoggle="secOpen[this.dataset.sec]=this.open" style="--el:${esc(g.color || "#a08f9f")}">
+      <summary><span class="secicon">${esc(g.icon)}</span><b>${esc(g.sector)}</b><span class="small muted">${esc(g.element || "")}</span>
+        <span class="small ${on ? "good" : "muted"}" style="margin-left:auto">${on} of ${g.symbols.length} trading</span></summary>
+      <div class="sechead small muted"><span>ticker</span><span>trades</span><span>item type</span><span>leveraged</span><span>24h</span><span>dividend</span></div>`;
+    for (const t of g.symbols) {
+      const a = A[t], s = q(t), stock = a.item_type === "stock" || a.item_type === "dividend_stock", also = g.also[t];
+      h += `<div class="secrow ${a.enabled ? "" : "off"}" data-sym="${esc(t)}">
+        <div class="sym"><b>${esc(t)}</b>${a.added_by === "fox" ? ` <span title="added by the Fox">🦊</span>` : ""}${a.auto ? ` <span class="small muted">auto</span>` : ""}
+          ${also ? `<div class="small muted">also in ${esc(also.join(", "))}</div>` : ""}${exdivHtml(t)}</div>
         <button class="tog ${a.enabled ? "on" : ""}" onclick="setAsset(${s},'enabled',!this.classList.contains('on'));settings()">${a.enabled ? "trades" : "OFF"}</button>
-        <select onchange="setAsset(${s},'item_type',this.value);settings()">${M.item_types.map(t => `<option ${t === a.item_type ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>
-        ${stock ? `<span class="small muted" style="align-self:center">not leveraged</span>` :
+        <select onchange="setAsset(${s},'item_type',this.value);settings()">${M.item_types.map(x => `<option ${x === a.item_type ? "selected" : ""}>${esc(x)}</option>`).join("")}</select>
+        ${stock ? `<span class="small muted na">not lev.</span>` :
           `<button class="tog ${a.leveraged ? "on" : ""}" onclick="setAsset(${s},'leveraged',!this.classList.contains('on'));settings()">lev ${a.leveraged ? "ON" : "OFF"}</button>`}
         <select onchange="setAsset(${s},'trades_24h',this.value)">${["yes", "no", "?"].map(o => `<option value="${o}" ${o === a.trades_24h ? "selected" : ""}>24h: ${o}</option>`).join("")}</select>
-        <button class="tog ${a.dividend ? "on" : ""}" onclick="setAsset(${s},'dividend',!this.classList.contains('on'));settings()">div ${a.dividend ? "ON" : "OFF"}</button>
-      </div></div>`;
+        <span class="small ${a.dividend ? "good" : "muted"} na" title="from Robinhood's dividend data, updated every night">${a.dividend ? "pays div." : "no div."}</span>
+      </div>`;
+    }
+    h += `</details>`;
   }
-  return h + `</div>`;
+  setTimeout(secFilter, 0);
+  return h;
+}
+function exdivHtml(t) {
+  const d = (M.exdiv || {})[t]; if (!d) return "";
+  const soon = d.days_to_ex <= 3;
+  return `<div class="small ${soon ? "gold" : "muted"}" title="${d.estimated ? "estimated from how often it pays (Robinhood listed the one that just passed)" : "Robinhood's listed ex-dividend date"}${d.frequency ? " · pays " + esc(d.frequency.toLowerCase()) : ""}">💰 ${esc(d.label)}</div>`;
+}
+function secAll(open) { for (const g of M.sector_groups) secOpen[g.sector] = open; settings(); }
+function secFilter() {
+  const f = secFind.trim().toUpperCase();
+  document.querySelectorAll(".secgrp").forEach(d => {
+    let n = 0;
+    d.querySelectorAll(".secrow").forEach(r => { const hit = !f || r.dataset.sym.includes(f); r.style.display = hit ? "" : "none"; n += hit; });
+    d.style.display = n ? "" : "none";
+    if (f && n) d.open = true;
+  });
 }
 function setAsset(sym, k, v) {
   const base = M.assets.find(a => a.symbol === sym);
-  const c0 = changes.assets[sym] || {enabled: base.enabled, leveraged: base.leveraged, trades_24h: base.trades_24h, dividend: base.dividend, item_type: base.item_type};
+  const c0 = changes.assets[sym] || {enabled: base.enabled, leveraged: base.leveraged, trades_24h: base.trades_24h, item_type: base.item_type};
   changes.assets[sym] = {...c0, [k]: v}; bar();
 }
 async function addTickers() {
@@ -885,6 +950,65 @@ function setCap(slot, j, v) {
   const sl = M.slots.find(x => x.slot === slot);
   const caps = [...(changes.slots[slot] || M.levels.map((l, i) => sl.caps[i] ?? sl.caps.at(-1) ?? 0))];
   caps[j] = v; changes.slots[slot] = caps; bar();
+}
+// ---- Spells: the hard-coded powers; each switch is the setting the code reads (saved with Save) ----
+function spellsHtml() {
+  let h = `<div class="small muted" style="margin-bottom:8px">Spells are code that acts by itself: the broker's guards and the watcher refuse, place or move orders whatever the Fox decides, on every order path (his own orders, virtual trailing orders, enchanted items). Only you switch them; the Fox can only suggest new ones (below). Code that only gives the Fox numbers to weigh is a skill (Skills tab). Saved with Save.</div>`, kind = null;
+  for (const sp of M.spells) {
+    if (sp.kind !== kind) { kind = sp.kind; h += `<h2 class="sec">${esc(M.spell_kinds[kind])}</h2>`; }
+    const v = sp.path in changes.values ? changes.values[sp.path][0] : sp.on, p = q(sp.path);
+    h += `<div class="card spell ${sp.path in changes.values ? "dirty" : ""}" data-path="${esc(sp.path)}"><div class="row"><b>${esc(sp.icon)} ${esc(sp.name)}</b>
+      <button class="tog ${v ? "on" : ""}" onclick="this.classList.toggle('on');this.textContent=this.classList.contains('on')?'ON':'OFF';setVal(${p},this.classList.contains('on'),'bool')">${v ? "ON" : "OFF"}</button></div>
+      <div class="small" style="margin-top:4px">${esc(sp.desc)}</div><div class="small muted" style="margin-top:4px">enforced by: ${esc(sp.enforced_by)} · setting ${esc(sp.path)}</div></div>`;
+  }
+  return h + spellSugHtml();
+}
+// ---- Spell suggestions: the Fox suggests, the user reviews (acts at once); approved = on the to-build list ----
+const SUG_ST = {waiting: ["warn", "waiting for your review"], approved: ["good", "approved: waiting to be built in code"],
+                built: ["good", "built"], rejected: ["muted", "rejected"]};
+function spellSugHtml() {
+  const rows = M.spell_suggestions || [];
+  let h = `<h2 class="sec">Suggested spells</h2><div class="small muted" style="margin-bottom:8px">The Fox suggests a spell when he finds a pattern in his memory that code should handle by itself, or when you talk one through with him. Nothing is saved as a spell until you review it here. Approve puts it on the to-build list: a spell is code, so it becomes real (with its own switch above) once it is built. These buttons act at once.</div>`;
+  if (!rows.length) return h + `<div class="card muted">No suggestions yet. Ask the Fox in chat for a spell, or he will suggest one when his memory shows a pattern that needs code.</div>`;
+  for (const x of rows) {
+    const id = q(x.id), [cls, label] = SUG_ST[x.status] || ["muted", x.status];
+    const btns = x.status === "waiting"
+      ? `<button class="sm primary" onclick="sugAct('approve',${id})">Approve</button><button class="sm danger" onclick="sugAct('reject',${id})">Reject</button>`
+      : `<button class="sm danger" onclick="confirm('Remove ${esc(x.name).replace(/'/g, "")} from the list?') && sugAct('delete',${id})">Remove</button>`;
+    h += `<div class="card spell ${x.status === "waiting" ? "proposed" : ""}"><div class="row"><div><b class="gold">✨ ${esc(x.name)}</b>
+      <span class="small ${cls}">${esc(x.id)} · ${esc(M.spell_kinds[x.kind] || x.kind)} · ${label}${x.spell ? " (" + esc(x.spell) + ")" : ""}</span></div><div class="btns">${btns}</div></div>
+      <div class="small" style="margin-top:4px"><b>When:</b> ${esc(x.when)}</div><div class="small"><b>Does:</b> ${esc(x.does)}</div>
+      ${x.applies_to ? `<div class="small"><b>Applies to:</b> ${esc(x.applies_to)}</div>` : ""}${x.switch ? `<div class="small muted">suggested switch: ${esc(x.switch)}</div>` : ""}
+      <div class="small muted" style="margin-top:4px">${x.source === "memory" ? "from the Fox's memory: " + esc((x.evidence || []).join(", ")) : "from your words: “" + esc(x.user_words || "") + "”"}${x.why ? "<br>why: " + esc(x.why) : ""}</div></div>`;
+  }
+  return h;
+}
+async function sugAct(what, id) {
+  try { await post("spells/" + what, {id}); M = await get("settings"); settings(); } catch (e) { alert(e.message); }
+}
+// ---- Skills: layers on the Fox's prompt; only the user confirms, switches, orders or deletes (acts at once) ----
+function skillsHtml() {
+  let h = `<div class="small muted" style="margin-bottom:8px">Skills are layers of instructions on the Fox's prompt before every trading loop and chat reply, highest rank first (a higher skill wins; inside a skill rules beat directions beat augmentations). They never block an order by themselves: spells do that. The Fox proposes them from patterns in his memory or from what you define to him in chat; a proposal does nothing until you Confirm it. These buttons act at once.</div>`;
+  if (!M.skills.length) h += `<div class="card muted">No skills yet. Describe one to the Fox in chat, or ask him to look for patterns in his memory.</div>`;
+  for (const sk of M.skills) {
+    const st = sk.status, id = q(sk.id), sc = sk.scope || {};
+    const scope = ["tickers", "sectors", "sessions"].filter(k => (sc[k] || []).length).map(k => sc[k].join(", ")).join("; ") || "everywhere";
+    const btns = st === "proposed"
+      ? `<button class="sm primary" onclick="skillAct('confirm',${id})">Confirm</button><button class="sm danger" onclick="skillAct('reject',${id})">Reject</button>`
+      : `<button class="sm" onclick="skillAct('${st === "active" ? "off" : "on"}',${id})">${st === "active" ? "Turn off" : "Turn on"}</button>
+         <button class="sm" onclick="skillAct('up',${id})">▲</button><button class="sm" onclick="skillAct('down',${id})">▼</button>
+         ${sk.builtin ? "" : `<button class="sm danger" onclick="confirm('Delete the skill ${esc(sk.name).replace(/'/g, "")}?') && skillAct('delete',${id})">Delete</button>`}`;
+    h += `<div class="card skill ${st}"><div class="row"><div><b class="gold">${st !== "proposed" ? "#" + sk.rank + " " : ""}${esc(sk.name)}</b>
+        <span class="small ${st === "active" ? "good" : st === "proposed" ? "warn" : "muted"}">${esc(sk.id)} · ${st === "proposed" ? "waiting for your Confirm" : st}${sk.revises ? " · changes " + esc(sk.revises) : ""}${sk.builtin ? " · built-in: code computes its numbers" : ""}</span></div>
+        <div class="btns">${btns}</div></div><div class="small muted">applies to: ${esc(scope)}</div>`;
+    for (const [k, label] of Object.entries(M.skill_layers))
+      if ((sk[k] || []).length) h += `<div class="small" style="margin-top:6px"><b>${esc(label)}</b><ul>${sk[k].map(x => `<li>${esc(x)}</li>`).join("")}</ul></div>`;
+    h += `<div class="small muted">${sk.source === "memory" ? "from the Fox's memory: " + esc((sk.evidence || []).join(", ")) : "you defined it: “" + esc(sk.user_words || "") + "”"}${sk.why ? "<br>why: " + esc(sk.why) : ""}</div></div>`;
+  }
+  return h;
+}
+async function skillAct(what, id) {
+  try { await post("skills/" + what, {id}); M = await get("settings"); settings(); } catch (e) { alert(e.message); }
 }
 // ---- Sessions: when each of the Fox's loops runs (same rules as the desktop app; checked again on Save) ----
 const SESS_TAG = {event: "triggered: the watcher wakes the Fox", forge: "triggered: after the Warden's hunt", manual: "triggered: Run trading loop"};

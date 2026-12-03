@@ -7,8 +7,8 @@ Triggers (settings in config.json -> "triggers"):
   goal      an open raid reached the +goal (switch to trailing now)
   vanished  a raid's shares are gone (stop filled / sold): reconcile
   news      new headline on a held ticker (or an open raid)
-  scalp     a Quick Strike is ready (VWAP pullback in a top uptrend sector); with scalping.executor =
-            "watcher" it is placed at once instead of waking the Fox. After eod_cancel_et unfilled
+  scalp     a Quick Strike is ready (VWAP pullback in a top uptrend sector); with the Quick Strike
+            Autopilot spell (scalping.autopilot) it is placed at once instead of waking the Fox. After eod_cancel_et unfilled
             Quick Strike targets are cancelled and the shares kept as holdings.
   windfall  rising prices opened room under the exposure ceiling (wards.py)
   Also: Brink Ward margin guard + daily loss limit (wards.py) and the Twilight Exit (twilight.py).
@@ -153,10 +153,12 @@ def scan_triggers(st: dict, cfg: dict, rh, quotes: dict) -> list:
 def scalp_triggers(st: dict, cfg: dict, rh, broker, quotes: dict, positions: dict) -> list:
     """Quick Strikes: find ready VWAP pullbacks; wake the Fox, or place them directly (executor=watcher)."""
     sc = cfg.get("scalping", {})
-    if not sc.get("enabled") or not ratchet.market_open():
+    if not ratchet.market_open():
         return []
     from dreadfox import scalps, scanner
-    scalps.eod_release(broker, log=lambda m: print(f"watcher: {m}", flush=True))
+    scalps.eod_release(broker, log=lambda m: print(f"watcher: {m}", flush=True))   # open targets: always released
+    if not sc.get("enabled"):                     # the Quick Strikes skill is off: no scans
+        return []
     last = st.get("last_scalp_scan")
     if last and time.time() - last < sc.get("every_min", 5) * 60:
         return []
@@ -167,12 +169,12 @@ def scalp_triggers(st: dict, cfg: dict, rh, broker, quotes: dict, positions: dic
     ready = [s for s, x in res["candidates"].items() if x.get("ready") and s not in seen]
     if not ready:
         return []
-    if sc.get("executor", "fox") != "watcher":
+    if not sc.get("autopilot", sc.get("executor") == "watcher"):     # Quick Strike Autopilot spell off
         seen += ready
         return [{"kind": "scalp", "symbol": s, "detail": f"Quick Strike ready: VWAP pullback, hit rate "
                  f"{res['candidates'][s]['hit_rate']} over {res['candidates'][s]['touches']} past pullbacks"}
                 for s in ready[:2]]
-    out = raid.plan("event")                      # executor = watcher: size and place by the rules
+    out = raid.plan("event")                      # autopilot: size and place by the rules
     for row in out.get("quick_strikes", []):
         if row.get("action") != "quick_strike" or row["symbol"] not in ready:
             continue

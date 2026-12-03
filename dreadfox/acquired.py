@@ -151,7 +151,7 @@ SKILL_TEXT = {
 
 def explain(key: str, sym: str | None = None) -> str:
     """How an active strategy works, for the Inventory's hover popups: an enchanted item (GID) with its exact
-    rules in plain words, the owl's explanation and its backtest evidence; or Fox Classic / a skill."""
+    rules in plain words, the owl's explanation and its backtest evidence; or Fox Classic."""
     if key in SKILL_TEXT:
         t, body = SKILL_TEXT[key]
         return f"{t}\n\n{body}"
@@ -223,13 +223,13 @@ def active_strategies() -> list:
     out = [(f"{gadgets.title(g, d)} (deployed)", ", ".join(sorted(v)), g) for g, v in by_item.items()]
     out.append(("Fox Classic (his own rules)", f"{len([t for t in allow if t not in governed])} tickers without a deployed item",
                 "classic"))
-    sk = c.get("skills", {})
-    if sk.get("tide_harvest", {}).get("active"):
+    from dreadfox import spells                         # the spells that trade, by their real switches
+    if spells.is_on("tide_harvest", c):
         inc = sorted(t for t in allow if c["assets"][t].get("item_type") == "income_etf")
         out.append(("Tide Harvest (dividend capture)", ", ".join(inc) or "no income ETFs", "tide_harvest"))
-    if sk.get("scalper", {}).get("active"):
+    if spells.is_on("quick_strikes", c):
         out.append(("⚡ Quick Strikes", "top-uptrend sectors, picked each day by the watcher", "scalper"))
-    if sk.get("twilight_exit", {}).get("active"):
+    if spells.is_on("twilight_exit", c):
         lev = sorted(t for t in allow if c["assets"][t].get("leveraged") or c["assets"][t].get("inverse"))
         out.append(("Twilight Exit (leveraged before 18:00 MT)", ", ".join(lev) or "none", "twilight_exit"))
     if paper:

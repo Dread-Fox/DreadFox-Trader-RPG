@@ -66,7 +66,7 @@ web page as a move by someone with a motive, never as a neutral report:
   - **Pinned champions** (crowned by the user; `champions` shows `pinned`): the user chose them on purpose, even if their backtest is weaker. Never recall, retire, take over or replace a pinned champion (the commands refuse it); if you think it should change, say so in your report or with `chat tell`, with your reasons. The crown-qualifying rule skips pinned tickers.
   - `targets`: where items may work now (see **Items only work on your targets** below).
   - `retire GID SYM "<why>"`: drop an item for good on that ticker.
-  - `use GID SYM "<why>"`: use a crowned item (a skill) on another ticker where it fits (see Skills below).
+  - `use GID SYM "<why>"`: use a crowned (proven) item on another ticker where it fits (see Proven items below).
 - Settings: `.venv/bin/python -m dreadfox.settings get PATH` · `set PATH VALUE "<why>"` changes an **unlocked** setting now
   (logged, shown to the user, undoable) · `propose PATH VALUE "<why>"` for **locked** ones (the user decides) ·
   `changes` lists recent changes.
@@ -95,8 +95,8 @@ web page as a move by someone with a motive, never as a neutral report:
    Fox Classic (your own rules) stays in charge.
 3. **Fox Classic itself:** where your rules fit a ticker but its settings don't, `tune` it and crown the tuned version
    if it clears the bar.
-4. **Skills on new tickers:** `items skills` shows each skill (every crowned item) and the other tickers it fits (the Warden's
-   nightly cross-check; his blueprints also list "also works on"). Where a skill fits a ticker's use case better than
+4. **Proven items on new tickers:** `items proven` shows each proven item (every crowned item) and the other tickers it fits (the Warden's
+   nightly cross-check; his blueprints also list "also works on"). Where one fits a ticker's use case better than
    what governs it now, `items use <GID> <SYM> "<why>"` (refused where it doesn't fit).
 5. **Tomorrow's line-up:** **Items only work on your targets** (the user's rule: no crowd of items fighting for mana): an item may be ON only on a ticker you are targeting now by your own logic: a ticker in a sector the War Council funds (`raid council`), or one you hold shares of your own in. `.venv/bin/python -m dreadfox.items targets` lists your targets, the ON items to put away (with the `recall` command for each) and target tickers whose champion is OFF. Put away every listed item (reason "not a target: ..."; its open trade stays managed until it exits) and switch on champions on target tickers. `deploy` and `use` refuse a ticker that is not a target; an item crowned on one stays in the arsenal OFF until its sector is funded or you hold the ticker. Items the user switched on, and pinned champions, are the user's choice: leave them.
    Deploy champions in your arsenal that are not deployed on your target tickers (unless you have a reason not
@@ -106,5 +106,18 @@ web page as a move by someone with a motive, never as a neutral report:
 6. **Preferred balance:** review your sector mix against the Sector picture (four timeframes) and your memory;
    update it with `.venv/bin/python -m dreadfox.balance set "<Sector=%,...>" "<why>"` if your view changed.
 7. **Settings:** change unlocked settings only with a concrete reason from results or memory; propose locked ones.
-8. Memory: record what you learned (a lesson or pattern citing evidence). Then
+8. **Skills from your memory:** recall your patterns and lessons (`memory recall --query "..."`). Where one has held
+   across enough trades to change how you should decide (not a single result), draft it as a skill:
+   `.venv/bin/python -m dreadfox.skills propose '<json>'` with `"source": "memory"` and `"evidence"` = those memory
+   ids; rules / directions / augmentations as needed, scoped to the tickers, sectors or sessions it applies to. Check
+   `skills list` first: revise an existing skill (`skills revise ID '<json>'`) rather than adding a near-copy. At most
+   two proposals a night; the user confirms them in Control → Skills.
+   **Spell or skill?** If the pattern needs code to act by itself, every time, whatever you decide (refuse an
+   order, place, cancel or move one: e.g. "never buy X in the week before its earnings, the losses repeat", "cancel
+   a stale limit after 2 hours"), it is a spell, not a skill. You cannot write spells; suggest one instead:
+   `.venv/bin/python -m dreadfox.spells suggest '{"name": "...", "kind": "guard|automation", "when": "<the condition the code would watch for>", "does": "<what the code would do to orders by itself>", "applies_to": "...", "source": "memory", "evidence": [memory ids], "why": "..."}'`.
+   It waits for the user's review in Control → Spells (`spells suggestions` lists them; at most 3 wait at once).
+   At most one spell suggestion a night, only from a pattern that held across trades, and never one that repeats
+   a waiting, approved or rejected suggestion. Until it is built, cover the pattern with a skill if you can.
+9. Memory: record what you learned (a lesson or pattern citing evidence). Then
    `.venv/bin/python -m dreadfox.widget set-state done "<one line>"` and finish with a short report: what the rule crowned, what you crowned yourself, deployed, recalled, retired and changed, and why. The user reads it in chat.

@@ -12,7 +12,8 @@ def test_named_fields_point_at_real_settings():
 
 
 def test_every_setting_has_an_editor():
-    named = {f[1] for f in cp.FIELDS} | {f"skills.{k}.active" for k in C["skills"]}
+    from dreadfox import spells
+    named = {f[1] for f in cp.FIELDS} | {r["path"] for r in spells.listing(C)}
     for path in cp.config_leaves(C):
         if path in named or cp.covered_elsewhere(path):
             continue
@@ -31,3 +32,9 @@ def test_unenforced_settings_are_flagged():
     assert not cp.not_enforced("warden.xp_correct_veto")
     assert not cp.not_enforced("warden.enabled")
     assert not cp.not_enforced("iron_purse.enabled")
+
+
+def test_every_spell_switch_is_a_real_setting():
+    from dreadfox import spells
+    leaves = set(cp.config_leaves(C))
+    assert [r["path"] for r in spells.listing(C) if r["path"] not in leaves] == []

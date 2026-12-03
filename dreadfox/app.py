@@ -1307,13 +1307,20 @@ class App:
         self.wd_sum.bind("<Configure>", lambda e: self.wd_sum.config(wraplength=max(100, e.width - px(24))))
         bar = tk.Frame(pg, bg=BG)
         bar.pack(fill="x", padx=px(10))
-        tk.Label(bar, text="Forged items waiting to be crowned  (crowned items and their ON/off switches: 🗡 Enchanted Items)", fg=GOLD_T, bg=BG,
-                 font=F(10, "bold")).pack(side="left")
+        tk.Label(bar, text="🏆 Best strategies ever found  (beat their champion when found; best edge first)", fg=GOLD_T,
+                 bg=BG, font=F(10, "bold")).pack(side="left")
         self.wd_msg = tk.Label(bar, text="", fg=MUTED, bg=BG, font=F(9))
         self.wd_msg.pack(side="left", padx=px(8))
-        for text, cmd in (("Retire", "retire"), ("Crown…", "crown")):
-            tk.Button(bar, text=text, bg=PANEL, fg=TEXT, font=F(9),
-                      command=lambda c=cmd: self._warden_act(c)).pack(side="right", padx=(px(4), 0))
+        tk.Button(bar, text="Crown…", bg=PANEL, fg=TEXT, font=F(9),
+                  command=lambda: self._warden_act("crown")).pack(side="right", padx=(px(4), 0))
+        tk.Button(bar, text="Results…", bg=PANEL, fg=TEXT, font=F(9),
+                  command=lambda: self._warden_gadget_results()).pack(side="right", padx=(px(4), 0))
+        self.wd_hall_tf = tk.StringVar(value="All")
+        tf_box = ttk.Combobox(bar, textvariable=self.wd_hall_tf, state="readonly", width=5,
+                              values=["All", "1m", "5m", "10m", "30m", "1h", "1d"])
+        tf_box.pack(side="right", padx=(px(4), 0))
+        tf_box.bind("<<ComboboxSelected>>", lambda e: self._warden_load(force=True))
+        tk.Label(bar, text="bars:", fg=MUTED, bg=BG, font=F(9)).pack(side="right")
         pw = tk.PanedWindow(pg, orient="vertical", bg=BG, sashwidth=px(5), bd=0)
         pw.pack(fill="both", expand=True, padx=px(10), pady=(px(4), px(10)))
 
@@ -1329,9 +1336,11 @@ class App:
             sb.pack(side="right", fill="y")
             pw.add(fr, stretch="always")
             return tv
-        self.wd_tv = table([("stage", "Stage"), ("gid", "Enchanted item"), ("sym", "Ticker"), ("score", "Score vs champion"),
-                            ("oos", "Out-of-sample"), ("evidence", "Evidence"), ("rules", "Rules / lore")],
-                           [90, 230, 70, 130, 100, 260, 420])
+        self.wd_tv = table([("rank", "#"), ("name", "Strategy"), ("sym", "Ticker"), ("tf", "Bars"), ("found", "Found"),
+                            ("edge", "Edge"), ("oos", "Out-of-sample"), ("trades", "Trades (oos)"),
+                            ("ret", "Return"), ("status", "Now")],
+                           [35, 300, 60, 45, 95, 90, 100, 95, 85, 190])
+        self._wd_hall = {}
         det = tk.Frame(pw, bg=BG)
         tk.Label(det, text="Selected (click a row above or below to read it in full)", bg=BG, fg=MUTED,
                  font=F(9), anchor="w").pack(fill="x")
@@ -1383,36 +1392,20 @@ class App:
         self.pages["workshop"] = self.workshop.frame
 
     def _warden_detail(self):
-        """The selected enchanted item in full: name, lore, rules, scores, crowning."""
-        from dreadfox import gadgets
+        """The selected hall-of-fame strategy in full."""
         sel = self.wd_tv.selection()
-        if not sel:
+        e = self._wd_hall.get(sel[0]) if sel else None
+        if not e:
             return
-        d = gadgets.load()
-        a = d["assign"].get(sel[0])
-        if not a:
-            return
-        r = d["recipes"].get(a["gid"], {}).get("recipe", {})
-        bt, cr = a.get("backtest") or {}, a.get("crowned") or {}
-        from dreadfox import kinds as _k
-        kind = f"{_k.icon(r.get('kind'))} {_k.name_of(r.get('kind'))}"
-        lines = [f"{r.get('title') or r.get('name', a['gid'])} ({kind}, {a['gid']}) on {a['symbol']}: "
-                 f"{ {'live': 'in the arsenal'}.get(a['stage'], a['stage']) }"]
-        if r.get("lore"):
-            lines.append(f"Lore: {r['lore']}")
-        lines.append(f"Rules: {gadgets.recipes.describe(r)}")
-        f, o = bt.get("full") or {}, bt.get("oos") or {}
-        if f:
-            lines.append(f"Backtest: score {f.get('score')} vs champion {bt.get('baseline_score')} · return "
-                         f"{f.get('total_return_pct')}% (buy & hold {f.get('buy_hold_pct')}%) · max drawdown "
-                         f"{f.get('max_drawdown_pct')}% · {f.get('trades')} trades · out-of-sample score {o.get('score')}"
-                         f" · {f.get('from', '')[:10]} to {f.get('to', '')[:10]}")
-        if cr:
-            lines.append(f"Crowned {str(cr.get('at', ''))[:10]} by {cr.get('by')}: {cr.get('why', '')}")
-        elif a["stage"] in ("candidate", "paper"):
-            from dreadfox.staging_page import _assign_shortfall
-            miss = _assign_shortfall(a)
-            lines.append("Evidence: qualifies, can be crowned" if not miss else f"Evidence: missing {miss}")
+        from dreadfox import kinds as _k, recipes as _r
+        lines = [f"{e['title']} ({_k.icon(e.get('kind'))} {_k.name_of(e.get('kind'))}, {e['src']}) on {e['symbol']}, "
+                 f"{e.get('tf')} bars · found {e.get('found') or '?'} · now: {e.get('status')}"]
+        if e.get("comment"):
+            lines.append(e["comment"])
+        lines.append(f"Rules: {_r.describe(e['recipe'])}")
+        lines.append(f"Backtest when found: score {e['score']} vs the champion's {e['champion_score']} (edge +{e['edge']}) · "
+                     f"out-of-sample {e.get('oos')} · {e.get('trades')} trades ({e.get('oos_trades')} out-of-sample) · "
+                     f"return {e.get('ret')}% (buy & hold {e.get('bh')}%) · win rate {e.get('win')}% · max drawdown {e.get('dd')}%")
         self.wd_detail.config(text="\n".join(lines))
 
     def _warden_bp_detail(self):
@@ -1479,16 +1472,14 @@ class App:
                      f"blueprint {b['id']}")
 
     def _warden_gadget_results(self):
-        from dreadfox import gadgets
         from dreadfox.workshop_page import open_results
         sel = self.wd_tv.selection()
-        d = gadgets.load()
-        a = d["assign"].get(sel[0]) if sel else None
-        if not a:
+        e = self._wd_hall.get(sel[0]) if sel else None
+        if not e:
+            self.wd_msg.config(text="select a strategy first", fg="#e0904a")
             return
-        r = d["recipes"][a["gid"]]["recipe"]
-        open_results(self, a["symbol"], r, r.get("title", ""), r.get("kind", ""), r.get("lore", ""),
-                     f"enchanted item {a['gid']} · {a['stage']}")
+        open_results(self, e["symbol"], e["recipe"], e["title"], e.get("kind", ""), e.get("comment", ""),
+                     f"{e['src']} · found {e.get('found')}")
 
     def _warden_forge(self):
         """Crown the selected blueprint (refused, with what is missing, if its evidence falls short)."""
@@ -1525,7 +1516,8 @@ class App:
 
     def _warden_load(self, force=False):
         from dreadfox import brain, gadgets, warden_study as ws
-        files = (gadgets.LIB, gadgets.NOTES, ws.STATUS)
+        from dreadfox import workshop as _wsh
+        files = (gadgets.LIB, gadgets.NOTES, ws.STATUS, _wsh.HALL, _wsh.BLUEPRINTS)
         w = (self.sheet or {}).get("warden") or {}
         sig = tuple(f.stat().st_mtime if f.exists() else 0 for f in files) + (w.get("xp"), w.get("title"))
         if not force and sig == self._wd_seen:
@@ -1546,31 +1538,24 @@ class App:
             n = {}
         self.wd_sum.config(text=(f"Hunt for {n.get('for_day', n.get('date', ''))}:  {n.get('summary', '')}" if n else
                                  "No hunt yet. The Warden hunts every hour while the market is closed, or press Hunt now."))
-        champs = gadgets.champions()
-        d = gadgets.load()
+        from dreadfox import workshop as _ws
         sel = self.wd_tv.selection()
         self.wd_tv.delete(*self.wd_tv.get_children())
-        order = {s: i for i, s in enumerate(gadgets.STAGES)}
-        for k, a in sorted(d["assign"].items(), key=lambda kv: (order[kv[1]["stage"]], kv[1]["symbol"])):
-            if a["stage"] in ("live", "deployed"):      # crowned: on the Enchanted Items page
-                continue
-            rec = d["recipes"].get(a["gid"], {})
-            r = rec.get("recipe", {})
-            bt = a.get("backtest") or {}
-            if a["stage"] in ("candidate", "paper"):
-                from dreadfox.staging_page import _assign_shortfall
-                miss = _assign_shortfall(a)
-                paper = "✓ qualifies" if not miss else f"missing: {miss}"
-            else:
-                paper = f"crowned {str((a.get('crowned') or {}).get('at', ''))[:10]}" if a.get("crowned") else ""
-            crowned = champs.get(a["symbol"], {}).get("gid") == a["gid"]
-            stage = {"live": "arsenal", "candidate": "challenger", "paper": "challenger"}.get(a["stage"], a["stage"]) \
-                + (" ♛" if crowned else "")
-            icon = __import__("dreadfox.kinds", fromlist=["icon"]).icon(r.get("kind"), "·")
-            self.wd_tv.insert("", "end", iid=k, tags=("ready" if paper == "✓ qualifies" else a["stage"],), values=(
-                stage, f"{icon} {r.get('title') or r.get('name', '')} ({a['gid']})", a["symbol"],
-                f"{bt.get('full', {}).get('score')} vs {bt.get('baseline_score')}", bt.get("oos", {}).get("score"),
-                paper, (r.get("lore", "") + "  ·  " if r.get("lore") else "") + (gadgets.recipes.describe(r) if r else "")))
+        tf = self.wd_hall_tf.get()
+        rows = _ws.hall(limit=25, tf=None if tf == "All" else tf)
+        self._wd_hall = {}
+        pct = lambda v: "–" if v is None else f"{v:+.1f}%"
+        for n, e in enumerate(rows, 1):
+            iid = e["hid"]
+            self._wd_hall[iid] = e
+            icon = __import__("dreadfox.kinds", fromlist=["icon"]).icon(e.get("kind"), "·")
+            tag = "deployed" if str(e["status"]).startswith("ON") else "ready" if e.get("crownable") else "live"
+            self.wd_tv.insert("", "end", iid=iid, tags=(tag,), values=(
+                n, f"{icon} {e['title']}", e["symbol"], e.get("tf"), e.get("found") or "",
+                f"+{e['edge']}", e.get("oos"), f"{e.get('trades')} ({e.get('oos_trades')})", pct(e.get("ret")),
+                e.get("status")))
+        if not rows:
+            self.wd_msg.config(text="no strategy on these bars has beaten its champion yet", fg=MUTED)
         if sel and self.wd_tv.exists(sel[0]):
             self.wd_tv.selection_set(sel[0])
         self._wd_open = {i for i in self.wd_notes.get_children() if self.wd_notes.item(i, "open")}
@@ -1608,40 +1593,28 @@ class App:
         self.root.after(1500, lambda: self._warden_load(force=True))
 
     def _warden_act(self, what):
+        """Crown the selected hall-of-fame strategy (only one still waiting in the latest blueprints can be)."""
         from tkinter import messagebox
-        from dreadfox import gadgets
+        from dreadfox import workshop
         sel = self.wd_tv.selection()
-        if not sel:
-            self.wd_msg.config(text="select an enchanted item first", fg="#e0904a")
+        e = self._wd_hall.get(sel[0]) if sel else None
+        if not e:
+            self.wd_msg.config(text="select a strategy first", fg="#e0904a")
             return
-        g, sym = sel[0].split("|")
+        if not e.get("crownable"):
+            self.wd_msg.config(text=f"{e['title']} is {e['status']}: only a strategy still waiting can be crowned "
+                                    "(switch items on the 🗡 Enchanted Items page)", fg="#e0904a")
+            return
+        if not messagebox.askyesno("Crown", f"Crown “{e['title']}” on {e['symbol']}? If its backtest evidence clears "
+                                   "the bar it becomes the champion and is DEPLOYED at once (real money; guards, wards "
+                                   "and the Oath apply).", parent=self.root):
+            return
         try:
-            if what == "crown":
-                if not messagebox.askyesno("Crown", f"Crown {gadgets.title(g)} on {sym}? If its backtest evidence "
-                                           "clears the bar it becomes the champion and is DEPLOYED at once (real "
-                                           "money; guards, wards and the Oath apply).", parent=self.root):
-                    return
-                from dreadfox import workshop
-                msg = workshop.crown_user(g, sym, "crowned by the user in the app",
-                                          confirm=lambda q: messagebox.askyesno("Crown anyway?", q, parent=self.root))
-            elif what == "deploy":
-                if not messagebox.askyesno("Deploy", f"Deploy {gadgets.title(g)} on {sym}? The gadget watcher will "
-                                           "trade it with real money by its rules (guards, wards and the Oath "
-                                           "apply).", parent=self.root):
-                    return
-                gadgets.deploy(g, sym, "deployed by the user in the app", by="user")
-                msg = f"{g} deployed on {sym}"
-            elif what == "recall":
-                gadgets.recall(g, sym, "recalled by the user in the app", by="user")
-                msg = f"{g} recalled from {sym}"
-            else:
-                if not messagebox.askyesno("Retire", f"Retire {g} on {sym}?", parent=self.root):
-                    return
-                gadgets.retire(g, sym, "retired by the user in the app", by="user")
-                msg = f"{g} on {sym} retired"
-            self.wd_msg.config(text=msg, fg=GOLD_T)
-        except ValueError as e:
-            self.wd_msg.config(text=str(e), fg="#e0904a")
+            self.wd_msg.config(text=workshop.crown_user(
+                e["src"], e["symbol"], "crowned by the user from the hall of fame",
+                confirm=lambda q: messagebox.askyesno("Crown anyway?", q, parent=self.root)), fg=GOLD_T)
+        except ValueError as err:
+            self.wd_msg.config(text=str(err), fg="#e0904a")
         self._warden_load(force=True)
 
     def _build_inventory(self):

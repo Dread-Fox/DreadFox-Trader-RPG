@@ -143,8 +143,8 @@ CATALOG = [
     ("Enchanted items (strategies that trade on their own)", "dreadfox.items show", "GID", "one item in full", (R, C, F, W)),
     ("Enchanted items (strategies that trade on their own)", "dreadfox.items champions", "",
      "each ticker's champion strategy", (R, C, F, W)),
-    ("Enchanted items (strategies that trade on their own)", "dreadfox.items skills", "",
-     "saved skills and the other tickers they fit", (R, C, F, W)),
+    ("Enchanted items (strategies that trade on their own)", "dreadfox.items proven", "",
+     "proven items (every crowned item) and the other tickers they fit", (R, C, F, W)),
     ("Enchanted items (strategies that trade on their own)", "dreadfox.items crown", "GID SYM \"why\"",
      "make an item the ticker's champion and deploy it (needs the backtest evidence bar)", (C, F)),
     ("Enchanted items (strategies that trade on their own)", "dreadfox.items catalog", "",
@@ -158,7 +158,7 @@ CATALOG = [
     ("Enchanted items (strategies that trade on their own)", "dreadfox.items on", "GID SYM \"why\" [--replace]", "same as deploy (for the user at the terminal)", ()),
     ("Enchanted items (strategies that trade on their own)", "dreadfox.items off", "GID SYM \"why\"", "same as recall (for the user at the terminal)", ()),
     ("Enchanted items (strategies that trade on their own)", "dreadfox.items use", "GID SYM \"why\"",
-     "use a saved skill on another ticker (must fit)", (R, C, F)),
+     "use a proven item on another ticker (must fit)", (R, C, F)),
     ("Enchanted items (strategies that trade on their own)", "dreadfox.items recall", "GID SYM \"why\"",
      "switch an item OFF for SYM (its open trade still exits by its rules)", (R, C, F)),
     ("Enchanted items (strategies that trade on their own)", "dreadfox.items retire", "GID SYM \"why\"",
@@ -213,6 +213,23 @@ CATALOG = [
     ("Workshop (breed and test strategies)", "dreadfox.workshop forge", "", "old name of crown", NONE),
     ("Workshop (breed and test strategies)", "dreadfox.workshop crown-qualifying", "",
      "the crowning rule (runs automatically at the start of every forge)", NONE),
+
+    # ---------------- spells and skills ----------------
+    ("Spells and skills", "dreadfox.spells", "",
+     "your spells (code that acts by itself: guards, automations) and which are on", (R, C, F)),
+    ("Spells and skills", "dreadfox.spells suggestions", "", "spells you suggested: waiting, approved (to build), built, rejected", (R, C, F)),
+    ("Spells and skills", "dreadfox.spells suggest", "'<json>'",
+     "suggest a new spell (code that would act by itself) from a memory pattern (cite ids) or the user's words "
+     "(quote them); it waits for the user's review, and only code makes it real", (R, C, F)),
+    ("Spells and skills", "dreadfox.spells built", "SUG-ID SPELL_ID", "mark an approved suggestion as built (after the code change)", NONE),
+    ("Spells and skills", "dreadfox.skills list", "", "your skills by rank: active, off and waiting for the user", (R, C, F)),
+    ("Spells and skills", "dreadfox.skills show", "ID", "one skill in full", (R, C, F)),
+    ("Spells and skills", "dreadfox.skills propose", "'<json>'",
+     "draft a new skill from patterns in your memory (cite their ids) or from what the user defined (quote them); "
+     "it does nothing until the user confirms it", (R, C, F)),
+    ("Spells and skills", "dreadfox.skills revise", "ID '<json>'",
+     "draft a changed version of a skill (waits for the user's confirmation too)", (C, F)),
+    ("Spells and skills", "dreadfox.skills md", "[SESSION] [--chat]", "the skills prompt section (used by the scripts)", NONE),
 
     # ---------------- settings and the user's orders ----------------
     ("Settings and the user's standing orders", "dreadfox.settings get", "PATH",

@@ -45,7 +45,6 @@ FIELDS = [
     ("Iron Purse", "atr.min_trail_pct", "Narrowest trailing stop (%)", "num", None),
     ("Iron Purse", "atr.max_trail_pct", "Widest trailing stop (%)", "num", None),
 
-    ("Sectors", "dividend_capture.enabled", "🌊 Tide Harvest: capture income-ETF dividends", "bool", None),
     ("Sectors", "dividend_capture.buy_window_trading_days", "Tide Harvest: buy within N trading days of ex-date", "int", None),
     ("Sectors", "dividend_capture.applies_to_user_holdings", "Tide Harvest: also cycle income ETFs I bought", "bool", None),
 
@@ -87,6 +86,8 @@ FIELDS = [
     ("Triggers", "triggers.min_minutes_between_event_runs", "Min minutes between event runs", "int", None),
     ("Triggers", "triggers.cooldown_minutes_per_trigger", "Cooldown per trigger (minutes)", "int", None),
     ("Triggers", "triggers.max_event_runs_per_day", "Max event runs per day", "int", None),
+    ("Triggers", "windfall.enabled", "✨ Windfall: wake the Fox when room opens", "bool", None),
+    ("Triggers", "windfall.min_room_dollars", "Windfall: minimum room ($)", "num", None),
     ("Triggers", "triggers.poll_quotes_sec", "Price check interval (seconds)", "int", None),
     ("Triggers", "triggers.poll_news_sec", "News check interval (seconds)", "int", None),
 
@@ -129,20 +130,16 @@ FIELDS = [
     ("Warden", "warden.xp_wrong_veto", "Warden XP for a veto that proved wrong", "int", None),
 
     ("Risk", "brink_ward.enabled", "🛡 Brink Ward: guard against margin calls", "bool", None),
-    ("Risk", "brink_ward.overrides_patience", "Brink Ward may sell winners Hunter's Patience protects (off = Patience wins)", "bool", None),
+    ("Risk", "brink_ward.overrides_patience", "Brink Ward may sell winners Patience Stops protects (off = Patience wins)", "bool", None),
     ("Risk", "brink_ward.last_resort_step_pct", "Brink Ward last resort: slice of the largest winner per check (%)", "num", None),
     ("Risk", "slots.weapon.max_item_pct_of_ceiling", "Weapons weight: one stock at most (% of the exposure ceiling)", "num", None),
     ("Risk", "slots.weapon.max_total_pct_of_ceiling", "Weapons weight: all stocks together at most (% of the exposure ceiling)", "num", None),
     ("Risk", "app.live_refresh_s", "Overview: read the account from Robinhood every (seconds, min 5)", "int", None),
     ("Risk", "brink_ward.block_pct", "Brink Ward: block buys + alert when cushion below (% of equity)", "num", None),
     ("Risk", "brink_ward.sell_pct", "Brink Ward: sell gains when cushion below (% of equity)", "num", None),
-    ("Risk", "windfall.enabled", "Windfall: wake the Fox when room opens under the ceiling", "bool", None),
-    ("Risk", "windfall.min_room_dollars", "Windfall: minimum room ($)", "num", None),
     ("Risk", "sizing.allow_margin", "Buys may use margin", "bool", None),
     ("Risk", "daily_loss_limit.pct_of_hp", "Daily loss limit (% of HP)", "num", None),
     ("Risk", "loss_review.required", "Review every losing close in memory", "bool", None),
-    ("Risk", "scalping.enabled", "⚡ Quick Strikes (VWAP scalps in the top uptrend sectors)", "bool", None),
-    ("Risk", "scalping.executor", "Quick Strikes placed by", "choice", ["fox", "watcher"]),
     ("Risk", "scalping.start_profile.take_profit_pct", "Quick Strike target (%)", "num", None),
     ("Risk", "scalping.start_profile.max_pct_of_hp_per_scalp", "Quick Strike max size (% of HP)", "num", None),
     ("Risk", "scalping.start_profile.max_scalps_per_day", "Max Quick Strikes per day", "int", None),
@@ -154,7 +151,7 @@ FIELDS = [
     ("Iron Purse", "iron_purse.stop_mode", "Stop style", "choice", ["trend_atr", "ladder"]),
     ("Iron Purse", "iron_purse.lock_ladder", "Lock ladder [[gain %, share locked], ...] (ladder style)", "json", None),
 
-    ("Patience", "patience.enabled", "🏹 Hunter's Patience: smarter handling of held positions", "bool", None),
+    ("Patience", "patience.enabled", "🌲 Patience Stops (spell): trend-scaled stops, uptrend winners safe from the Brink Ward", "bool", None),
     ("Patience", "patience.activate_atr_mult", "Stop starts once gain ≥ (x daily ATR)", "num", None),
     ("Patience", "patience.k_by_trend.strong_up", "Stop distance in a strong uptrend (x daily ATR)", "num", None),
     ("Patience", "patience.k_by_trend.up", "Stop distance in an uptrend (x daily ATR)", "num", None),
@@ -191,7 +188,7 @@ FIELDS = [
     ("Alerts", "notifications.pushover_user", "Pushover user key", "text", None),
     ("Alerts", "notifications.telegram_chat", "Telegram chat id", "text", None),
 ]
-TABS = ["Controls", "Sessions", "Strategy", "Iron Purse", "Patience", "Warden", "Risk", "Skills", "After hours", "Levels", "Sectors",
+TABS = ["Controls", "Sessions", "Spells", "Skills", "Strategy", "Iron Purse", "Patience", "Warden", "Risk", "After hours", "Levels", "Sectors",
         "Triggers", "Alerts", "Brain", "All settings"]
 
 # settings that exist in config.json but that no code acts on yet (shown with a warning in the panel)
@@ -200,7 +197,7 @@ NOT_ENFORCED = ("daily_loss_limit.scope", "daily_loss_limit.on_hit", "leveraged_
                 "orderbook.seller_heavy_entry", "rotation", "gadgets.build_rate", "gadgets.composition",
                 "gadgets.trial.max_rule_breaks", "warden.strictness", "warden.veto_", "warden.review_tide_harvest",
                 "warden.review_war_council_sells", "day_trading", "display", "web_game",
-                "loss_review", "skills", "skills_control", "dividends", "starting_grounds", "exposure.mode",
+                "loss_review", "dividends", "starting_grounds", "exposure.mode",
                 "notifications.reply_method", "notifications.ntfy_reply_topic", "notifications.pushover_user",
                 "notifications.telegram_chat", "sizing.margin_borrow_limit",
                 "sector_weights.mode", "scale_out", "dividend_capture.budget", "dividend_capture.sell_rule",
@@ -238,8 +235,34 @@ def kind_of(v) -> str:
 
 def covered_elsewhere(path: str) -> bool:
     """Edited by a dedicated table instead of a field."""
+    try:
+        from dreadfox import skills
+        if path in skills.backed_paths():                  # built-in skills switch these (Control -> Skills)
+            return True
+    except Exception:
+        pass
     return (path.startswith("assets.") or path.startswith("brain.") or path.startswith("sessions.")
             or (path.startswith("slots.") and path.endswith(".capacity_by_level")))
+
+
+def sector_groups(cfg: dict) -> list:
+    """The Sectors page's layout (desktop and browser): one group per sector, its element, and every ticker that
+    belongs to it (a ticker in two sectors, e.g. a gold miner that pays income, is listed under both)."""
+    els = cfg.get("elements", {})
+    groups = {}
+    for t, a in cfg.get("assets", {}).items():
+        for sec in (a.get("sectors") or ["Unclassified"]):
+            groups.setdefault(sec, []).append(t)
+    out = []
+    for sec in sorted(groups):
+        el = els.get(sec) or els.get(sec.split(" - ")[0]) or els.get("Unclassified", {"name": "Mundane", "icon": "·"})
+        syms = sorted(groups[sec])
+        out.append({"sector": sec, "element": el.get("name"), "icon": el.get("icon") or "·",
+                    "color": el.get("color"), "symbols": syms,
+                    "trading": sum(1 for t in syms if cfg["assets"][t].get("enabled", True)),
+                    "also": {t: [x for x in cfg["assets"][t]["sectors"] if x != sec] for t in syms
+                             if len(cfg["assets"][t].get("sectors") or []) > 1}})
+    return out
 
 
 def get_path(d, path):
@@ -291,7 +314,8 @@ def toggle(parent, var, F):
 def apply_settings(old: dict, values: dict, assets: dict | None = None, slots: dict | None = None,
                    reviewed_all: bool = False, sessions: dict | None = None) -> dict:
     """The Control page's rules for saving (shared by the desktop app and the phone app). values: {path: (raw, kind)};
-    assets: {TICKER: {enabled, leveraged, trades_24h ('yes'|'no'|'?'), dividend, item_type}}; slots: {slot: [caps]};
+    assets: {TICKER: {enabled, leveraged, trades_24h ('yes'|'no'|'?'), item_type}} (the dividend flag follows
+    Robinhood's data: dividends.sync_flags); slots: {slot: [caps]};
     sessions: the whole Sessions page ({name: {...}}, see sessions.py), when it was edited.
     Returns the new config; raises ValueError with a readable reason."""
     new = json.loads(json.dumps(old))
@@ -323,7 +347,8 @@ def apply_settings(old: dict, values: dict, assets: dict | None = None, slots: d
             a["item_type"] = vs["item_type"]
             a["leveraged"] = bool(vs["leveraged"]) and a["item_type"] not in ("stock", "dividend_stock")
             a["trades_24h"] = {"yes": True, "no": False, "?": None}[vs["trades_24h"]]
-            a["dividend"] = bool(vs["dividend"])
+            if "dividend" in vs:                        # older pages; now set from Robinhood's dividend data
+                a["dividend"] = bool(vs["dividend"])
             a["inverse"] = a["item_type"] == "hedge"
         for slot, vs in (slots or {}).items():
             new["slots"][slot]["capacity_by_level"] = [max(0, int(float(v))) for v in vs]
@@ -414,6 +439,7 @@ class ControlPanel:
         self._controls(self.frames["Controls"])
         for tab, path, label, kind, opts in FIELDS:
             self._field(self.frames[tab], path, label, kind, opts)
+        self._spells(self.frames["Spells"])                  # after FIELDS: a spell's switch reuses its field's
         self._skills(self.frames["Skills"])
         self._sessions(self.frames["Sessions"])
         self._brain(self.frames["Brain"])
@@ -598,12 +624,167 @@ class ControlPanel:
         self.sess_model.pop(name, None)
         self._sessions_draw()
 
-    # ---------- skills ----------
+    # ---------- spells: the hard-coded powers, each with its real switch ----------
+    def _spells(self, fr):
+        from dreadfox import spells
+        wrap = tkfont.Font(font=self.F(9)).measure("0") * 100
+        tk.Label(fr, text="Spells are code that acts by itself: the broker's guards and the watcher refuse, place or move "
+                          "orders whatever the Fox decides, on every order path (his own orders, virtual trailing "
+                          "orders, enchanted items). Only you switch them; the Fox can only suggest new ones (below). "
+                          "Code that only gives the Fox numbers to weigh is a skill (Skills tab). Saved with Save.",
+                 bg=BG, fg=MUTED, font=self.F(9), justify="left", wraplength=wrap).pack(anchor="w", padx=10, pady=(10, 4))
+        kind = None
+        for sp in spells.listing(self.cfg):
+            if sp["kind"] != kind:
+                kind = sp["kind"]
+                tk.Label(fr, text=f"— {spells.KINDS[kind]} —", bg=BG, fg=GOLD,
+                         font=self.F(10, "bold")).pack(anchor="w", padx=10, pady=(10, 2))
+            box = tk.Frame(fr, bg=PANEL)
+            box.pack(fill="x", padx=10, pady=3)
+            head = tk.Frame(box, bg=PANEL)
+            head.pack(fill="x", padx=8, pady=(6, 0))
+            tk.Label(head, text=f"{sp['icon']}  {sp['name']}", bg=PANEL, fg=TEXT,
+                     font=self.F(11, "bold")).pack(side="left")
+            v = self.vars.get(sp["path"], (None,))[0]
+            if v is None:                                # not on another tab: this tab owns the setting
+                v = tk.BooleanVar(value=sp["on"])
+                self.vars[sp["path"]] = (v, "bool")
+            toggle(head, v, self.F).pack(side="right")
+            tk.Label(box, text=sp["desc"], bg=PANEL, fg=TEXT, font=self.F(9), justify="left", anchor="w",
+                     wraplength=wrap).pack(anchor="w", padx=8)
+            tk.Label(box, text=f"enforced by: {sp['enforced_by']}  ·  setting {sp['path']}", bg=PANEL, fg=MUTED,
+                     font=self.F(8), justify="left", anchor="w", wraplength=wrap).pack(anchor="w", padx=8, pady=(0, 6))
+        self.sug_fr = tk.Frame(fr, bg=BG)
+        self.sug_fr.pack(fill="x")
+        self._spell_sug_draw()
+
+    def _spell_sug_draw(self):
+        """Spells the Fox suggested: the user approves (to build) or rejects; nothing is a spell before code."""
+        from dreadfox import spells
+        fr = self.sug_fr
+        for w in fr.winfo_children():
+            w.destroy()
+        wrap = tkfont.Font(font=self.F(9)).measure("0") * 100
+        tk.Label(fr, text="— Suggested spells —", bg=BG, fg=GOLD, font=self.F(10, "bold")).pack(anchor="w", padx=10,
+                                                                                              pady=(14, 2))
+        tk.Label(fr, text="The Fox suggests a spell when he finds a pattern in his memory that code should handle by "
+                          "itself, or when you talk one through with him. Nothing is saved as a spell until you "
+                          "review it here. Approve puts it on the to-build list: a spell is code, so it becomes real "
+                          "(with its own switch above) once it is built. Buttons here act at once.",
+                 bg=BG, fg=MUTED, font=self.F(9), justify="left", wraplength=wrap).pack(anchor="w", padx=10, pady=(0, 4))
+        rows = spells.suggestions()
+        if not rows:
+            tk.Label(fr, text="No suggestions yet. Ask the Fox in chat for a spell, or he will suggest one when his "
+                              "memory shows a pattern that needs code.", bg=BG, fg=MUTED,
+                     font=self.F(10)).pack(anchor="w", padx=10, pady=6)
+
+        def act(sid, what):
+            try:
+                spells.review(sid, what)
+            except (ValueError, KeyError) as e:
+                messagebox.showerror("Spells", str(e), parent=self.top)
+            self._spell_sug_draw()
+        labels = {"waiting": (WARN, "waiting for your review"), "approved": (GOOD, "approved: waiting to be built in code"),
+                  "built": (GOOD, "built"), "rejected": (MUTED, "rejected")}
+        for x in rows:
+            col, label = labels.get(x["status"], (MUTED, x["status"]))
+            box = tk.Frame(fr, bg=PANEL, highlightthickness=1,
+                           highlightbackground=col if x["status"] == "waiting" else PANEL)
+            box.pack(fill="x", padx=10, pady=4)
+            head = tk.Frame(box, bg=PANEL)
+            head.pack(fill="x", padx=8, pady=(6, 2))
+            tk.Label(head, text=f"✨ {x['name']}", bg=PANEL, fg=GOLD, font=self.F(11, "bold")).pack(side="left")
+            tk.Label(head, text=f"  {x['id']} · {spells.KINDS.get(x['kind'], x['kind'])} · {label}"
+                                + (f" ({x['spell']})" if x.get("spell") else ""),
+                     bg=PANEL, fg=col, font=self.F(9)).pack(side="left")
+            btn = lambda t, cmd, bg=BG, fg=TEXT: tk.Button(head, text=t, command=cmd, bg=bg, fg=fg, font=self.F(9))
+            if x["status"] == "waiting":
+                btn("Reject", lambda i=x["id"]: act(i, "reject"), fg=WARN).pack(side="right", padx=2)
+                btn("Approve", lambda i=x["id"]: act(i, "approve"), bg=GOOD, fg=BG).pack(side="right", padx=2)
+            else:
+                btn("Remove", lambda i=x["id"], n=x["name"]: messagebox.askyesno(
+                    "Remove", f"Remove '{n}' from the list?", parent=self.top) and act(i, "delete"),
+                    fg=WARN).pack(side="right", padx=2)
+            lines = [f"When: {x['when']}", f"Does: {x['does']}"] + ([f"Applies to: {x['applies_to']}"]
+                                                                   if x.get("applies_to") else [])
+            for line in lines:
+                tk.Label(box, text=line, bg=PANEL, fg=TEXT, font=self.F(9), justify="left", anchor="w",
+                         wraplength=wrap - 20).pack(anchor="w", padx=8)
+            src = (f"from the Fox's memory: {', '.join(x.get('evidence', []))}" if x.get("source") == "memory"
+                   else f"from your words: “{x.get('user_words', '')}”")
+            extra = (f"\nsuggested switch: {x['switch']}" if x.get("switch") else "") + \
+                    (f"\nwhy: {x['why']}" if x.get("why") else "")
+            tk.Label(box, text=src + extra, bg=PANEL, fg=MUTED, font=self.F(9), justify="left", anchor="w",
+                     wraplength=wrap).pack(anchor="w", padx=8, pady=(4, 6))
+
+    # ---------- skills: layers on the Fox's prompt, confirmed by the user ----------
     def _skills(self, fr):
-        tk.Label(fr, text="Skill labels (not enforced yet: use each feature's own switch, e.g. Risk → Quick Strikes)",
-                 bg=BG, fg=GOLD, font=self.F(10, "bold")).pack(anchor="w", padx=10, pady=(10, 2))
-        for key, sk in self.cfg.get("skills", {}).items():
-            self._field(fr, f"skills.{key}.active", f"{sk.get('label', key)}: {sk.get('desc', '')[:60]}", "bool", None)
+        self.skills_fr = fr
+        self._skills_draw()
+
+    def _skills_draw(self):
+        from dreadfox import skills
+        fr = self.skills_fr
+        for w in fr.winfo_children():
+            w.destroy()
+        wrap = tkfont.Font(font=self.F(9)).measure("0") * 100
+        tk.Label(fr, text="Skills are layers of instructions on the Fox's prompt before every trading loop and chat "
+                          "reply, highest rank first (a higher skill wins; inside a skill rules beat directions beat "
+                          "augmentations). They never block an order by themselves: spells do that. The Fox proposes "
+                          "them from patterns in his memory or from what you define to him in chat; a proposal does "
+                          "nothing until you Confirm it. Buttons here act at once (no Save needed).",
+                 bg=BG, fg=MUTED, font=self.F(9), justify="left", wraplength=wrap).pack(anchor="w", padx=10, pady=(10, 4))
+        rows = skills.ranked()
+        if not rows:
+            tk.Label(fr, text="No skills yet. Describe one to the Fox in chat, or ask him to look for patterns in his "
+                              "memory.", bg=BG, fg=MUTED, font=self.F(10)).pack(anchor="w", padx=10, pady=8)
+
+        def act(fn, *a):
+            try:
+                fn(*a)
+            except (ValueError, KeyError) as e:
+                messagebox.showerror("Skills", str(e), parent=self.top)
+            self._skills_draw()
+        for sk in rows:
+            st = sk["status"]
+            col = {"active": GOOD, "off": MUTED, "proposed": WARN}[st]
+            box = tk.Frame(fr, bg=PANEL, highlightthickness=1, highlightbackground=col if st == "proposed" else PANEL)
+            box.pack(fill="x", padx=10, pady=4)
+            head = tk.Frame(box, bg=PANEL)
+            head.pack(fill="x", padx=8, pady=(6, 2))
+            rank = f"#{sk['rank']}  " if st != "proposed" else ""
+            tk.Label(head, text=f"{rank}{sk['name']}", bg=PANEL, fg=GOLD, font=self.F(11, "bold")).pack(side="left")
+            tk.Label(head, text=f"  {sk['id']} · {'waiting for your Confirm' if st == 'proposed' else st}"
+                                + (f" · changes {sk['revises']}" if sk.get("revises") else "")
+                                + (" · built-in: code computes its numbers" if sk.get("builtin") else ""),
+                     bg=PANEL, fg=col, font=self.F(9)).pack(side="left")
+            btn = lambda t, cmd, bg=BG, fg=TEXT: tk.Button(head, text=t, command=cmd, bg=bg, fg=fg, font=self.F(9))
+            if st == "proposed":
+                btn("Reject", lambda i=sk["id"]: act(skills.reject, i), fg=WARN).pack(side="right", padx=2)
+                btn("Confirm", lambda i=sk["id"]: act(skills.confirm, i), bg=GOOD, fg=BG).pack(side="right", padx=2)
+            else:
+                if not sk.get("builtin"):
+                    btn("Delete", lambda i=sk["id"], n=sk["name"]: messagebox.askyesno(
+                        "Delete skill", f"Delete the skill '{n}'?", parent=self.top) and act(skills.delete, i),
+                        fg=WARN).pack(side="right", padx=2)
+                btn("▼", lambda i=sk["id"]: act(skills.move, i, 1)).pack(side="right", padx=1)
+                btn("▲", lambda i=sk["id"]: act(skills.move, i, -1)).pack(side="right", padx=1)
+                btn("Turn off" if st == "active" else "Turn on",
+                    lambda i=sk["id"], on=st != "active": act(skills.switch, i, on)).pack(side="right", padx=4)
+            sc = sk.get("scope", {})
+            scope = "; ".join(", ".join(sc[k]) for k in ("tickers", "sectors", "sessions") if sc.get(k)) or "everywhere"
+            tk.Label(box, text=f"applies to: {scope}", bg=PANEL, fg=MUTED, font=self.F(9)).pack(anchor="w", padx=8)
+            for k, label in skills.LAYERS:
+                if sk.get(k):
+                    tk.Label(box, text=label, bg=PANEL, fg=TEXT, font=self.F(9, "bold")).pack(anchor="w", padx=8,
+                                                                                              pady=(4, 0))
+                    for line in sk[k]:
+                        tk.Label(box, text="• " + line, bg=PANEL, fg=TEXT, font=self.F(9), justify="left",
+                                 anchor="w", wraplength=wrap - 40).pack(anchor="w", padx=20)
+            src = (f"from the Fox's memory: {', '.join(sk.get('evidence', []))}" if sk.get("source") == "memory"
+                   else f"you defined it: “{sk.get('user_words', '')}”")
+            tk.Label(box, text=src + (f"\nwhy: {sk['why']}" if sk.get("why") else ""), bg=PANEL, fg=MUTED,
+                     font=self.F(9), justify="left", anchor="w", wraplength=wrap).pack(anchor="w", padx=8, pady=(4, 6))
 
     # ---------- brain: which model answers ----------
     def _claude_accounts(self, fr, var, note):
@@ -1124,37 +1305,67 @@ class ControlPanel:
         cv.configure(yscrollcommand=sb.set)
         cv.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
-        heads = ["on", "ticker", "sector · element", "leveraged ETF", "24h", "div", "item type"]
+        heads = ["on", "ticker", "item type", "leveraged ETF", "24h", "dividend", "next ex-dividend", ""]
         for j, h in enumerate(heads):
             tk.Label(inner, text=h, bg=BG, fg=MUTED, font=self.F(9)).grid(row=0, column=j, padx=3, sticky="w")
         item_types = list(self.cfg.get("item_types", {}))
         self.asset_vars = {}
-        for i, (t, a) in enumerate(sorted(self.cfg["assets"].items(), key=lambda x: (x[1]["sectors"][0], x[0])), 1):
-            vs = {"enabled": tk.BooleanVar(value=a.get("enabled", True)),
-                  "leveraged": tk.BooleanVar(value=bool(a.get("leveraged"))),
-                  "trades_24h": tk.StringVar(value={True: "yes", False: "no", None: "?"}[a.get("trades_24h")]),
-                  "dividend": tk.BooleanVar(value=bool(a.get("dividend"))),
-                  "item_type": tk.StringVar(value=a.get("item_type", "stock"))}
-            toggle(inner, vs["enabled"], self.F).grid(row=i, column=0, pady=1)
-            fg = WARN if a.get("special") else TEXT
-            lbl = tk.Label(inner, text=t + (" 🦊" if a.get("added_by") == "fox" else ""), bg=BG,
-                           fg=WARN if not a.get("enabled", True) and a.get("added_by") else fg, font=self.F(10, "bold"))
-            lbl.grid(row=i, column=1, sticky="w")
-            info = game.asset_info(t, self.cfg)
-            tk.Label(inner, text=f"{info['sector']} · {info['element_icon']} {info['element']}"
-                     + ("  (auto)" if a.get("auto") else ""), bg=BG, fg=info.get("element_color") or MUTED,
-                     font=self.F(9)).grid(row=i, column=2, sticky="w")
-            if a.get("item_type", "stock") in ("stock", "dividend_stock"):   # a company's stock is never leveraged
-                vs["leveraged"].set(False)
-                tk.Label(inner, text="–", bg=BG, fg=MUTED, font=self.F(10)).grid(row=i, column=3, padx=1)
-            else:
-                toggle(inner, vs["leveraged"], self.F).grid(row=i, column=3, padx=1)
-            ttk.Combobox(inner, textvariable=vs["trades_24h"], values=["yes", "no", "?"], width=3,
-                         state="readonly", font=self.F(10)).grid(row=i, column=4, padx=1)
-            toggle(inner, vs["dividend"], self.F).grid(row=i, column=5, padx=1)
-            ttk.Combobox(inner, textvariable=vs["item_type"], values=item_types, width=14, state="readonly",
-                         font=self.F(10)).grid(row=i, column=6, padx=1)
-            self.asset_vars[t] = vs
+        for t, a in self.cfg["assets"].items():          # one set of switches per ticker, even when listed twice
+            self.asset_vars[t] = {"enabled": tk.BooleanVar(value=a.get("enabled", True)),
+                                  "leveraged": tk.BooleanVar(value=bool(a.get("leveraged"))),
+                                  "trades_24h": tk.StringVar(value={True: "yes", False: "no", None: "?"}[a.get("trades_24h")]),
+                                  "item_type": tk.StringVar(value=a.get("item_type", "stock"))}
+        from dreadfox import dividends
+        try:
+            dividends.refresh_in_background(self.cfg)       # stale: fetched off the window thread (Reload shows it)
+            exdiv = dividends.upcoming(self.cfg)
+        except Exception:
+            exdiv = {}
+        i = 1
+        for g in sector_groups(self.cfg):                 # tickers organised under each sector they belong to
+            head = tk.Frame(inner, bg=PANEL)
+            head.grid(row=i, column=0, columnspan=8, sticky="we", pady=(10 if i > 1 else 4, 2))
+            tk.Label(head, text=f" {g['icon']}  {g['sector']}", bg=PANEL, fg=g.get("color") or GOLD,
+                     font=self.F(11, "bold")).pack(side="left", padx=(4, 6), pady=3)
+            tk.Label(head, text=g.get("element") or "", bg=PANEL, fg=MUTED, font=self.F(9)).pack(side="left")
+            cnt = tk.Label(head, text="", bg=PANEL, font=self.F(9))
+            cnt.pack(side="right", padx=8)
+
+            def count(*_, g=g, cnt=cnt):
+                n = sum(1 for t in g["symbols"] if self.asset_vars[t]["enabled"].get())
+                if cnt.winfo_exists():
+                    cnt.config(text=f"{n} of {len(g['symbols'])} trading", fg=GOOD if n else MUTED)
+            for t in g["symbols"]:
+                self.asset_vars[t]["enabled"].trace_add("write", count)
+            count()
+            i += 1
+            for t in g["symbols"]:
+                a, vs = self.cfg["assets"][t], self.asset_vars[t]
+                toggle(inner, vs["enabled"], self.F).grid(row=i, column=0, pady=1, padx=(12, 0))
+                fg = WARN if a.get("special") else TEXT
+                tk.Label(inner, text=t + (" 🦊" if a.get("added_by") == "fox" else "") + ("  (auto)" if a.get("auto") else ""),
+                         bg=BG, fg=WARN if not a.get("enabled", True) and a.get("added_by") else fg,
+                         font=self.F(10, "bold")).grid(row=i, column=1, sticky="w", padx=(6, 0))
+                ttk.Combobox(inner, textvariable=vs["item_type"], values=item_types, width=14, state="readonly",
+                             font=self.F(10)).grid(row=i, column=2, padx=1)
+                if a.get("item_type", "stock") in ("stock", "dividend_stock"):   # a company's stock is never leveraged
+                    vs["leveraged"].set(False)
+                    tk.Label(inner, text="–", bg=BG, fg=MUTED, font=self.F(10)).grid(row=i, column=3, padx=1)
+                else:
+                    toggle(inner, vs["leveraged"], self.F).grid(row=i, column=3, padx=1)
+                ttk.Combobox(inner, textvariable=vs["trades_24h"], values=["yes", "no", "?"], width=3,
+                             state="readonly", font=self.F(10)).grid(row=i, column=4, padx=1)
+                tk.Label(inner, text="pays" if a.get("dividend") else "–", bg=BG,
+                         fg=GOOD if a.get("dividend") else MUTED, font=self.F(10)).grid(row=i, column=5, padx=4)
+                d = exdiv.get(t)
+                if d:
+                    tk.Label(inner, text="💰 " + d["label"], bg=BG, fg=GOLD if d["days_to_ex"] <= 3 else MUTED,
+                             font=self.F(9)).grid(row=i, column=6, sticky="w", padx=6)
+                also = g["also"].get(t)
+                if also:
+                    tk.Label(inner, text="also in " + ", ".join(also), bg=BG, fg=MUTED,
+                             font=self.F(9)).grid(row=i, column=7, sticky="w", padx=6)
+                i += 1
 
     # ---------- slot capacity table ----------
     def _levels_table(self, fr):
@@ -1188,7 +1399,7 @@ class ControlPanel:
         old = load()
         values = {path: (v.get(), kind) for path, (v, kind) in self.vars.items()}
         assets = {t: {"enabled": vs["enabled"].get(), "leveraged": vs["leveraged"].get(),
-                      "trades_24h": vs["trades_24h"].get(), "dividend": vs["dividend"].get(),
+                      "trades_24h": vs["trades_24h"].get(),
                       "item_type": vs["item_type"].get()} for t, vs in self.asset_vars.items()}
         slots = {slot: [v.get() for v in vs] for slot, vs in self.slot_vars.items()}
         try:

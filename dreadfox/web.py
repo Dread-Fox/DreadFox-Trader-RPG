@@ -287,9 +287,9 @@ def settings_model() -> dict:
         f = field(path, label, kind, opts)
         if f:
             tabs.setdefault(tab, []).append(f)
-    tabs["Skills"] = [f for f in (field(f"skills.{k}.active", f"{sk.get('label', k)}: {sk.get('desc', '')[:80]}", "bool")
-                                  for k, sk in c.get("skills", {}).items()) if f]
-    seen = {f["path"] for fs in tabs.values() for f in fs}
+    from dreadfox import skills as skills_mod, spells as spells_mod
+    spell_rows = spells_mod.listing(c)
+    seen = {f["path"] for fs in tabs.values() for f in fs} | {r["path"] for r in spell_rows}
     tabs["All settings"] = [f for f in (field(pth, pth, cp.kind_of(cp.get_path(c, pth)))
                                         for pth in cp.config_leaves(c)
                                         if pth not in seen and not cp.covered_elsewhere(pth)) if f]
@@ -309,9 +309,21 @@ def settings_model() -> dict:
                       "backup": b.get("backup", {}), "backup_jobs": brain.BACKUP_JOBS, "local": b["local"],
                       "providers": brain.PROVIDERS, "claude_models": brain.CLAUDE_MODELS, "efforts": brain.EFFORTS,
                       "status": brain.claude_status(), "claude_account": b.get("claude_account", {})},
-            "assets": assets, "item_types": list(c.get("item_types", {})),
+            "assets": assets, "sector_groups": cp.sector_groups(c), "exdiv": _exdiv(c), "item_types": list(c.get("item_types", {})),
             "slots": slots, "levels": c.get("levels", []), "unconfirmed": len(unconf),
-            "sessions": sessions_model(c)}
+            "sessions": sessions_model(c), "spells": spell_rows, "spell_kinds": spells_mod.KINDS,
+            "skills": skills_mod.ranked(), "skill_layers": dict(skills_mod.LAYERS),
+            "spell_suggestions": spells_mod.suggestions()}
+
+
+def _exdiv(c: dict) -> dict:
+    """Each ticker's next ex-dividend date from the cache (a stale cache is refreshed in the background)."""
+    from dreadfox import dividends
+    try:
+        dividends.refresh_in_background(c)
+        return dividends.upcoming(c)
+    except Exception:
+        return {}
 
 
 def sessions_model(c: dict) -> dict:
@@ -370,7 +382,8 @@ def act(path: str, body: dict) -> dict:
     if path == "forge":
         return {"ok": actions.forge_now("started from the browser"), "message": "forge started"}
     if path == "hunt":
-        return {"ok": True, "message": actions.hunt_now()}
+        syms = str(body.get("tickers", "")).replace(",", " ").split()
+        return {"ok": True, "message": actions.hunt_now(str(body.get("mode", "missing")), syms)}
     if path == "settings/save":
         return save_settings(body)
     if path == "universe/add":
@@ -391,6 +404,22 @@ def act(path: str, body: dict) -> dict:
                           str(HERE / "run_fox.sh"), sess], stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return {"ok": True, "message": f"'{sess}' run started"}
+    if path.startswith("spells/"):                        # the user's review of a spell the Fox suggested
+        from dreadfox import spells
+        what = path[len("spells/"):]
+        if what not in ("approve", "reject", "delete"):
+            raise KeyError(path)
+        return {"ok": True, "suggestion": spells.review(str(body.get("id", "")), what)}
+    if path.startswith("skills/"):                        # the user's Confirm / Reject / on-off / order / delete
+        from dreadfox import skills
+        sid, what = str(body.get("id", "")), path[len("skills/"):]
+        fn = {"confirm": lambda: skills.confirm(sid), "reject": lambda: skills.reject(sid),
+              "on": lambda: skills.switch(sid, True), "off": lambda: skills.switch(sid, False),
+              "up": lambda: skills.move(sid, -1), "down": lambda: skills.move(sid, 1),
+              "delete": lambda: skills.delete(sid)}.get(what)
+        if not fn:
+            raise KeyError(path)
+        return {"ok": True, "skill": fn()}
     if path == "brain/test":
         from dreadfox import brain
         ok, out = brain.test(str(body.get("role", "chat")))
@@ -528,7 +557,9 @@ def warden_view() -> dict:
     w = sh.get("warden") or {}
     return {"status": st, "warden": {k: w.get(k) for k in ("level", "title", "xp")}, "summary": notes.get("summary", ""),
             "for_day": notes.get("for_day") or notes.get("date"), "items": items, "blueprints": blue,
-            "forge": _read(ws.FORGE_STATUS, {})}
+            "forge": _read(ws.FORGE_STATUS, {}), "hall": [
+                {**{k: v for k, v in e.items() if k != "recipe"}, "icon": kinds.icon(e.get("kind"), "·")}
+                for e in workshop.hall(limit=1000)]}
 
 
 def champions_view() -> dict:
@@ -603,6 +634,11 @@ def workshop_view() -> dict:
 
 def _recipe_for(src: str, sym: str) -> tuple[dict, str]:
     from dreadfox import gadgets, workshop
+    if "#" in src:                                         # a hall-of-fame entry: its own recipe, kept for good
+        e = workshop.hall_entry(src)
+        if not e:
+            raise KeyError(src)
+        return e["recipe"], e["title"]
     if src.startswith("B-"):
         b = next((x for x in workshop.blueprints() if x["id"] == src), None)
         if not b:
@@ -807,6 +843,7 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/workshop": lambda: workshop_view(),
                 "/api/results": lambda: results_view(q.get("src", "champion"), q.get("sym", "")),
                 "/api/job": lambda: JOBS.get(q.get("id", ""), {"state": "unknown"}),
+                "/api/hunt_pending": lambda: __import__("dreadfox.warden_study", fromlist=["pending"]).pending(),
                 "/api/accounts": lambda: accounts_view(),
                 "/api/login": lambda: __import__("dreadfox.brain", fromlist=["login_poll"]).login_poll(q.get("id", "")),
                 "/api/explain": lambda: {"text": __import__("dreadfox.acquired", fromlist=["explain"]).explain(

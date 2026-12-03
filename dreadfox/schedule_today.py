@@ -55,6 +55,12 @@ def main(argv):
     day = date.fromisoformat(a.date)
     wait_for_network()
     broker.login()
+    if not a.dry_run and not a.replan:              # every ticker's next ex-dividend date (Control -> Sectors)
+        try:
+            from dreadfox import dividends
+            dividends.refresh_all()
+        except Exception as e:
+            print(f"  dividend dates not refreshed: {type(e).__name__}: {e}")
     hours = rh.get_market_hours("XNYS", day.isoformat()) or {}
     nxt = rh.get_market_hours("XNYS", (day + timedelta(days=1)).isoformat()) or {}
     plan = sessions.plan_day(game.cfg().get("sessions", {}), day, hours, nxt)

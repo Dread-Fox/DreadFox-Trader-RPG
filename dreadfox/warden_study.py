@@ -328,6 +328,22 @@ def start_forge(day: str, log) -> bool:
 
 # ---------------- the hunt ----------------
 
+def pending(tickers: list | None = None) -> dict:
+    """What a plain hunt (no --redo) would do now, without starting one: the trading day it hunts for, the
+    tickers still missing a strategy, and those deferred (no usable history yet). For the Hunt buttons."""
+    day = market_clock()["next_day"]
+    syms = [s.upper() for s in tickers] if tickers else symbols(study_cfg()["scope"])
+    done = workshop.delivered(day)
+    try:
+        deferred = set(json.loads((workshop.DIR / day / "_deferred").read_text()))
+    except (OSError, ValueError, TypeError):
+        deferred = set()
+    todo = [s for s in syms if s not in done and s not in deferred]
+    return {"day": day, "total": len(syms), "done": len([s for s in syms if s in done]), "todo": todo,
+            "deferred": sorted(deferred & set(syms))}
+
+
+
 def hunt(force: bool = False, tickers: list | None = None, use_model: bool = True, forge: bool = True,
          redo: bool = False) -> dict:
     """force: run even while the market is open / near the open. redo: hunt the tickers again even if they
@@ -369,6 +385,9 @@ def hunt(force: bool = False, tickers: list | None = None, use_model: bool = Tru
             todo = [s for s in todo if s not in deferred]
 
         def quota_met():
+            log(f"nothing to hunt: every ticker already has a strategy for {day}"
+                + (f" ({len(deferred)} deferred: no usable history yet)" if deferred else "")
+                + "; re-hunt them to breed fresh ones")
             _status("idle", f"quota met for {day}" + (f" ({len(deferred)} deferred: no usable history yet)"
                                                       if deferred else ""), day=day)
             if use_model and forge:
@@ -437,7 +456,7 @@ def hunt(force: bool = False, tickers: list | None = None, use_model: bool = Tru
         _status("hunting", "cross-checking each strategy on the other tickers", day=day)
         try:
             log(f"cross-check: {workshop.cross_check_blueprints(day, log)} blueprints, "
-                f"{gadgets.refresh_skill_fits(log)} skills")
+                f"{gadgets.refresh_fits(log)} proven items")
             gadgets.retest_all(force=True, log=log)          # every item on its tickers, on the latest bars
         except Exception as e:
             log(f"cross-check failed: {e}")

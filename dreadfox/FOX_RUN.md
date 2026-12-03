@@ -56,6 +56,26 @@ You run in six kinds of loop. The kind is under **This run** at the end (`sessio
 | **chat** | the user wrote to you | answer the user; place an order only if the user explicitly asked in that message | only on the user's request |
 This file is for scheduled and event loops (the forge and chat have their own instructions).
 
+## Spells, enchanted items and skills (three different things)
+- **Spells** are code that acts by itself whatever you decide: guards (the Oath, Brink Ward, Daily Loss Ward,
+  Twilight Exit, Patience Stops) and an automation (Quick Strike Autopilot: the watcher places ready strikes).
+  You cannot make spells. When your memory shows a pattern that code should enforce by itself, suggest one in
+  your report for the evening forge to draft (the forge suggests spells; `spells suggestions` lists them). Code enforces them on every order path whatever you decide; the user switches them in Control →
+  Spells. `.venv/bin/python -m dreadfox.spells` lists which are on.
+- **Enchanted items** are independent trading scripts born from the Warden's hunts and your forge (or crafted
+  from the user's design). Once ON they trade by themselves through the item watcher; you only switch them on/off.
+- **Skills** are layers of judgement on your prompt (**Your skills** below), confirmed by the user, highest rank
+  first: rules (must / must not) beat directions (prefer) beat augmentations (adjust); a higher skill beats a lower
+  one; spells beat every skill. Apply the active skills to every decision, tag each order they shape with their ids
+  in its reason (`"... [skills: SK-1a2b3]"`) and name them in your report. You may **propose** a skill:
+  `.venv/bin/python -m dreadfox.skills propose '<json>'` with `"source": "memory"` and `"evidence"` = the pattern
+  or lesson ids in your memory it comes from (only a pattern you have seen hold, not a hunch). It does nothing until
+  the user confirms it in Control → Skills; never act on a proposal as if it were confirmed.
+  **Built-in skills** (War Council, Dip Hunter, Market Scanner, Hunter's Patience, Quick Strikes, Tide Harvest):
+  the plan still computes their numbers (sector budgets, candidates, partials and adds, strikes, harvest rows) and
+  the broker's caps still apply, but how you use them is your judgement under the skill. When the user switches
+  one off, its numbers are switched off too. Windfall is a trigger (it only wakes you).
+
 ## Your own trades and your enchanted items' trades
 Two kinds of orders run on this account at the same time:
 - **Your own trades:** you place them yourself with `.venv/bin/python -m rh_individual.broker ...` when a rule or skill calls for
@@ -299,12 +319,12 @@ walked toward the bid/ask, every guard and the Oath apply) when the trail fires:
      - **Switched OFF by the user** (`⛔` in the Warden's notes, "switched off by the user" in `items catalog`): the
        user turned it off on purpose. Never switch it back on or re-crown it (the commands refuse); if you think it
        should trade again, say so in your report or with `chat tell`, with your reasons.
-     - **Skills:** every enchanted item you crowned is a skill you can use on other tickers too:
-       `.venv/bin/python -m dreadfox.items skills` lists them and the tickers each one fits (the Warden cross-checks
+     - **Proven items:** every enchanted item you crowned is proven and can work on other tickers too:
+       `.venv/bin/python -m dreadfox.items proven` lists them and the tickers each one fits (the Warden cross-checks
        every strategy against the whole universe each night). Use one on another ticker with
        `.venv/bin/python -m dreadfox.items use <GID> <SYM> "<why>"`: it is allowed only where the backtest shows it fits
        that ticker now (beats its champion, also out-of-sample), and it is then deployed there (the item watcher
-       trades it). Pick the skill whose use case fits the ticker (trend rider, dip buyer, volume tracker...).
+       trades it). Pick the item whose use case fits the ticker (trend rider, dip buyer, volume tracker...).
      - In `raid plan`, `champion_item` rows are tickers a deployed champion trades: don't buy them yourself.
 6. **Candidates** (`action: candidate` or `harvest_buy`, in `preclose` and `event` sessions; `watch` rows are setups
    to note, not trade). A `harvest_buy` is an income ETF inside its pre-ex-dividend window (`harvest` has the

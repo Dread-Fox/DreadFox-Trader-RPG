@@ -298,6 +298,142 @@ def blueprints(sym: str | None = None, status: str | None = None) -> list:
 def _save_blueprints(bps: list):
     BLUEPRINTS.parent.mkdir(parents=True, exist_ok=True)
     BLUEPRINTS.write_text(json.dumps(bps[-600:], indent=1))
+    try:
+        hall_update(bps)                                 # the best finds outlive the 600-blueprint window
+    except Exception:
+        pass
+
+
+# ---------------- hall of fame: the best strategies the Warden ever found ----------------
+# Blueprints are kept for the last 600 only (about nine nights), so the best of them are copied here for good,
+# with the crowned items' own backtests. Ranked by edge (score minus the score of what traded that ticker when it
+# was found): raw scores are not comparable between tickers and bar sizes, edges are.
+HALL = BLUEPRINTS.with_name("hall_of_fame.json")       # for the apps' change check; code uses _hall_file()
+HALL_KEEP = 300
+
+
+def _hall_file():
+    return BLUEPRINTS.with_name("hall_of_fame.json")   # beside the blueprints (a test's tmp blueprints, a tmp hall)
+_NAMING = ("title", "name", "kind", "lore", "idea")
+
+
+def _hall_key(e: dict) -> str:
+    r = {k: v for k, v in (e.get("recipe") or {}).items() if k not in _NAMING}
+    return e["symbol"] + "|" + json.dumps(r, sort_keys=True)
+
+
+def _hall_from_bp(b: dict) -> dict | None:
+    if b.get("score") is None or b.get("champion_score") is None:
+        return None
+    f = ((b.get("stats") or {}).get("strategy") or {}).get("full") or {}
+    return {"src": b["id"], "symbol": b["symbol"], "title": b.get("title") or b["id"], "kind": b.get("kind"),
+            "tf": b.get("tf") or (b.get("recipe") or {}).get("tf"), "found": b.get("day"), "score": b["score"],
+            "champion_score": b["champion_score"], "edge": round(b["score"] - b["champion_score"], 2),
+            "oos": b.get("oos"), "trades": b.get("trades"), "oos_trades": b.get("oos_trades"),
+            "ret": f.get("total_return_pct"), "bh": f.get("buy_hold_pct"), "win": f.get("win_rate"),
+            "dd": f.get("max_drawdown_pct"), "beats": bool(b.get("beats")), "comment": (b.get("comment") or "")[:400],
+            "recipe": b.get("recipe") or {}}
+
+
+def _hall_from_items() -> list:
+    """Crowned and waiting enchanted items, from their own backtests on the ticker they were made for."""
+    from dreadfox import gadgets
+    d = gadgets.load()
+    out = []
+    for a in d["assign"].values():
+        bt = a.get("backtest") or {}
+        f, o = bt.get("full") or {}, bt.get("oos") or {}
+        if f.get("score") is None or bt.get("baseline_score") is None:
+            continue
+        r = d["recipes"].get(a["gid"], {}).get("recipe", {})
+        out.append({"src": a["gid"], "symbol": a["symbol"], "title": r.get("title") or r.get("name") or a["gid"],
+                    "kind": r.get("kind"), "tf": r.get("tf"),
+                    "found": str((a.get("crowned") or {}).get("at") or a.get("since") or bt.get("ts") or "")[:10],
+                    "score": f["score"], "champion_score": bt["baseline_score"],
+                    "edge": round(f["score"] - bt["baseline_score"], 2), "oos": o.get("score"),
+                    "trades": f.get("trades"), "oos_trades": o.get("trades"), "ret": f.get("total_return_pct"),
+                    "bh": f.get("buy_hold_pct"), "win": f.get("win_rate"), "dd": f.get("max_drawdown_pct"),
+                    "beats": bool(bt.get("beats", True)), "comment": (r.get("lore") or "")[:400], "recipe": r})
+    return out
+
+
+def _hall_load() -> list:
+    try:
+        return json.loads(_hall_file().read_text())
+    except (OSError, ValueError):
+        return []
+
+
+def hall_update(bps: list | None = None) -> list:
+    """Merge new finds into the hall (one entry per strategy and ticker, its best result kept)."""
+    best = {_hall_key(e): e for e in _hall_load()}
+    new = [x for x in (_hall_from_bp(b) for b in (blueprints() if bps is None else bps)) if x]
+    try:
+        new += _hall_from_items()
+    except Exception:
+        pass
+    for e in new:
+        k = _hall_key(e)
+        e["hid"] = f"{e['src']}#{_short(k)}"
+        old = best.get(k)
+        if old is None or e["edge"] >= old["edge"] or e["src"] == old["src"]:
+            if old and old.get("found") and e.get("found"):
+                e["found"] = min(old["found"], e["found"])      # first found, not last re-found
+            best[k] = e
+    rows = sorted(best.values(), key=lambda e: -e["edge"])[:HALL_KEEP]
+    for e in rows:
+        e.setdefault("hid", f"{e['src']}#{_short(_hall_key(e))}")
+    f = _hall_file()
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(rows, indent=1))
+    return rows
+
+
+def _short(text: str) -> str:
+    import hashlib
+    return hashlib.sha1(text.encode()).hexdigest()[:6]
+
+
+def hall_entry(hid: str) -> dict | None:
+    return next((e for e in _hall_load() if e.get("hid") == hid), None)
+
+
+def hall(limit: int = 25, tf: str | None = None) -> list:
+    """The top strategies ever found: those that beat the ticker's champion when found (also out-of-sample) with
+    enough trades to judge (the crowning bar's trade counts), best edge first, optionally on one bar size, with
+    where each one stands now (waiting, crowned, ON on its ticker, ...). Daily strategies are tested on years of
+    history and intraday ones on weeks, so their edges are not on the same scale: filter by tf to compare."""
+    from dreadfox import gadgets
+    rows = hall_update() if not _hall_file().exists() else _hall_load()
+    _, min_trades, min_oos = gadgets.evidence_bar()
+    bps = {b["id"]: b for b in blueprints()}
+    d = gadgets.load()
+    champs = gadgets.champions()
+    out = []
+    for e in rows:
+        if (e.get("trades") or 0) < min_trades or (e.get("oos_trades") or 0) < min_oos or not e.get("beats"):
+            continue
+        if tf and e.get("tf") != tf:
+            continue
+        e = dict(e)
+        b = bps.get(e["src"])
+        a = d["assign"].get(f"{e['src']}|{e['symbol']}") if e["src"].startswith("G-") else None
+        if a:
+            e["status"] = {"deployed": "ON", "live": "in the arsenal"}.get(a["stage"], a["stage"])
+            if champs.get(e["symbol"], {}).get("gid") == e["src"]:
+                e["status"] += " ♛"
+        elif b:
+            e["status"] = {"crowned": "crowned", "forged": "forged"}.get(b["status"], "qualifies: not crowned yet")
+            same = _hall_key({"symbol": b["symbol"], "recipe": b.get("recipe")}) == _hall_key(e)
+            e["crownable"] = b["status"] == "new" and same       # a re-hunt reuses the id for another strategy
+            if not same:
+                e["status"] = "found " + str(e.get("found") or "") + " (re-hunted since)"
+        else:
+            e["status"] = "found " + str(e.get("found") or "")
+        out.append(e)
+        if len(out) >= limit:
+            break
+    return out
 
 
 def _mark_blueprint(bid: str, **kw):

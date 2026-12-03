@@ -28,8 +28,6 @@ def main(argv):
         top = path.split(".")[0]
         if path in named:
             where = f"{named[path][0]} → {named[path][1]}"
-        elif path.startswith("skills.") and path.endswith(".active"):
-            where = "Skills"
         else:
             where = "All settings"
         status = "not enforced yet" if cp.not_enforced(path) else "active"

@@ -11,7 +11,7 @@ the Fox's at night.
   kind of enchanted item the ticker makes), `workshop briefing [SYM ...]` (champions, usable timeframes, which
   indicator families won before), `workshop families`, `workshop blocks` (every indicator, condition and exit a
   recipe can use), `workshop blueprints [SYM]` / `workshop blueprint B-ID`, and the item library read-only
-  (`items catalog`, `items champions`, `items skills`, `items show GID`).
+  (`items catalog`, `items champions`, `items proven`, `items show GID`).
 - **Combine timeframes:** `--style multi_tf` breeds a council of 2-3 timeframes (the trading bars plus coarser
   ones; `--filter 1h,1d` names them, or it adds a middle one and the daily). Each timeframe gets its own rules
   (1-3, any indicator or named setup) and the strategy buys when the timeframes agree: all of them, or any 2 of 3

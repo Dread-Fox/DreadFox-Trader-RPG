@@ -1,5 +1,5 @@
 """Control -> Sessions: validating the page and planning a day (pure; nothing is booked)."""
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 import pytest
 
@@ -84,3 +84,41 @@ def test_save_rules_replace_the_sessions_and_keep_the_note():
     assert "lunch" not in old["sessions"]
     assert S.runnable(new["sessions"])[-1] == "lunch" and "forge" not in S.runnable(new["sessions"])
     assert cp.covered_elsewhere("sessions.lunch.at")
+
+
+def test_every_tickers_next_ex_dividend_date_from_the_cache(tmp_path, monkeypatch):
+    import json
+    from dreadfox import dividends as dv
+    cal = tmp_path / "dividends.json"
+    cal.write_text(json.dumps({"ts": "2026-12-02T10:00:00+00:00", "funds": {
+        "LHX": {"ex_dividend_date": "2026-12-04", "dividend_per_share": "1.25", "distribution_frequency": "Quarterly"},
+        "CF": {"ex_dividend_date": "2026-11-16", "dividend_per_share": "0.6", "distribution_frequency": "Quarterly"},
+        "HL": {"ex_dividend_date": "2026-11-24", "dividend_per_share": "0.0042", "distribution_frequency": "Quarterly"},
+        "PLTR": {"ex_dividend_date": None}}}))
+    monkeypatch.setattr(dv, "CAL", cal)
+    c = {"assets": {"LHX": {}, "CF": {}, "HL": {}, "PLTR": {}, "NEW": {}}}
+    u = dv.upcoming(c, today=date(2026, 12, 2))
+    assert set(u) == {"LHX", "CF", "HL"}                                         # no dividend, no row
+    assert u["LHX"]["label"] == "ex-div Dec 4 · in 2 trading days · $1.25/sh"
+    assert u["CF"]["estimated"] and u["CF"]["label"].startswith("ex-div Feb 16 (est.)")
+    assert u["HL"]["label"].endswith("$0.0042/sh")
+    assert dv.is_stale(c)                                                        # NEW was never fetched
+
+
+def test_dividend_flag_follows_robinhoods_data(tmp_path, monkeypatch):
+    import json
+    from dreadfox import dividends as dv, game
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({"assets": {"LHX": {"dividend": False}, "PLTR": {"dividend": True},
+                                          "CF": {"dividend": True}, "NEW": {"dividend": True}}}))
+    monkeypatch.setattr(game, "CONFIG", cfg)
+    monkeypatch.setattr(game, "STATE", tmp_path)
+    cal = {"funds": {"LHX": {"ex_dividend_date": (date.today() + timedelta(days=2)).isoformat(), "dividend_per_share": "1.25"},
+                     "PLTR": {"ex_dividend_date": None, "dividend_per_share": None},
+                     "CF": {"ex_dividend_date": (date.today() - timedelta(days=20)).isoformat(), "dividend_per_share": "0.6"},
+                     "DNN": {"ex_dividend_date": "2012-07-02", "dividend_per_share": "0.2"}}}
+    cfg.write_text(json.dumps({"assets": {**json.loads(cfg.read_text())["assets"], "DNN": {"dividend": True}}}))
+    assert sorted(dv.sync_flags(cal)) == [("DNN", False), ("LHX", True), ("PLTR", False)]
+    a = json.loads(cfg.read_text())["assets"]
+    assert a["LHX"]["dividend"] and not a["PLTR"]["dividend"] and a["NEW"]["dividend"]   # no data: left alone
+    assert dv.sync_flags(cal) == []                                                       # nothing left to fix

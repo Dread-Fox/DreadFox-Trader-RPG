@@ -48,6 +48,13 @@ def limits() -> dict:
 
 def journal(event: str, **data) -> None:
     rec = {"ts": datetime.now(timezone.utc).isoformat(), "event": event, **data}
+    try:                                        # the skills that shaped the order: "[skills: SK-1a2b3]" in its reason
+        from dreadfox import skills
+        ids = skills.tags(str(data.get("reason", "")))
+        if ids:
+            rec["skills"] = ids
+    except Exception:
+        pass
     with JOURNAL.open("a") as f:
         f.write(json.dumps(rec) + "\n")
 

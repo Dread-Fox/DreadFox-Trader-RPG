@@ -78,7 +78,7 @@ icon-only sidebar when narrow.
 | 💬 **Chat** | The full conversation with the Fox (§5). Setting proposals show **Apply / Reject**; Twilight loss questions show **Sell at a loss / Hold**. |
 | 📡 **Scanner** | Sectors ranked with state and War Council budget, the top setups, and Quick Strike candidates with hit rates. **Rescan now** refreshes. |
 | ⚔ **Battlefield** | The live Level 2 order book of any ticker as a battle: bulls (bids) vs bears (asks). See below. |
-| 🦉 **Warden** | The latest hunt's summary, the forged items still waiting to be crowned with their name, kind, lore, scores vs the champion and **evidence** (✓ qualifies, or exactly what it is missing), **Hunt now**, and buttons to crown or retire; the owl's blueprints below. Crowned items and their ON/OFF switches are on 🗡 **Enchanted Items**. Click a note to read all of it. |
+| 🦉 **Warden** | The latest hunt's summary, **Hunt now**, and **🏆 Best strategies ever found**: the top 25 strategies the Warden has ever found that beat their ticker's champion when found (also out-of-sample, with the crowning bar's trade counts), best **edge** first (its score minus the score of what traded that ticker then). Each row shows the bars, the day found, out-of-sample score, trades, return and where it stands now (*ON*, *in the arsenal*, *crowned*, *qualifies: not crowned yet*; ♛ = the ticker's champion). Filter by bar size (daily strategies are tested on years of history and intraday ones on weeks, so their edges are not on the same scale); click one for its trades and charts; **Crown** works on one still waiting. Kept for good in `state/warden/hall_of_fame.json` (top 300; nightly blueprints are only kept for ~9 nights). Waiting challengers are on 🗡 **Enchanted Items**; the owl's blueprints below. |
 | ⚙ **Control → Warden: "Also breed and test strategies whose indicators read pre-market, after-hours and overnight bars"** | On (the default): every intraday strategy is bred and backtested twice, with regular-hours indicators and with around-the-clock indicators (Robinhood's pre-market, after-hours and overnight bars, saved each evening in `state/bars/ext/`), and the better on the same calendar window is kept. Its rules then read "`· 24h indicators`". Each strategy keeps the session it was proven on, in its backtests and when the item watcher trades it. Trades always stay in regular hours: decisions only at bars that end 9:30-16:00 ET, fills and stops only on regular-session bars (an overnight gap fills at the next open). Existing items are regular-hours strategies. |
 | ⚗ **Workshop → Style "multi_tf"** | Breeds strategies where 2 or 3 timeframes work together. Each timeframe gets its own set of rules from the chosen families (any indicator, trend, named setup or price-action rule), e.g. a daily trend, an hourly momentum turn and a 30-minute oversold trigger. A timeframe "agrees" when all of its rules hold; the strategy buys when all the timeframes agree, or any 2 of 3 (the breeder tries both). Coarser bars count only once they have closed. With no trend-filter timeframe it adds a middle one and the daily. The owl, the Fox and the Warden can pin families to timeframes, `workshop evolve SYM ma@1d,macd@1h,rsi@30m` (at most 3 timeframes; it trades the finest). In the rules, each timeframe's rules sit in `{…}` and `[1d] …` marks a rule read on daily bars. |
 | ⚗ **Strategy rules: logic, sell preconditions, behaviours** | Recipes can combine rules with `all`, `any`, `not`, `within N bars` (it happened recently) and `held_for N bars` (it has held for a while), nested up to 3 deep. A trend rule can require a minimum slope. A sell rule can have a precondition: `armed` sells on its trigger only once the precondition has held at some bar since the buy (e.g. "once price has been above the 150 and 78 SMA, sell when Supertrend turns down"); `all` needs both at the same bar. Behaviours that can be switched on per strategy: a minimum hold before sell rules count; a cooldown before buying again after a sell; and **scaling in** (`max_layers` 2–5): keep buying on each new buy signal while the position is open, each buy a slice of the full size, optionally spaced out or only lower than the last buy, with targets and the Oath floor on the average cost and any sell selling every slice. A dip buy does not touch a trailing stop: it keeps the highest price since the first buy and switches on from the first buy's price, as if the dip buys had not happened. With 24-hour indicators, sell rules also watch pre-market, after-hours and overnight bars, and a sell decided there happens at the next open. The Fox, the Warden and the breeder can all use them; `workshop blocks` lists them with a worked example. |
@@ -136,7 +136,7 @@ turned off. `sessions` is locked: the Fox cannot change it. The defaults:
 | vanished | a raid's shares are gone (stop filled / sold) |
 | news | a new headline on a holding (checked every 5 min) |
 | scan | the intraday scan (every 15 min) found a strong new setup in a funded sector |
-| scalp | a Quick Strike is ready (VWAP pullback), if Quick Strikes are placed by the Fox |
+| scalp | a Quick Strike is ready (VWAP pullback), when the Quick Strike Autopilot spell is off |
 | windfall | rising prices opened room under the exposure ceiling |
 
 Limits: ≥15 min between event runs, 30-min cooldown per trigger, ≤12 event runs a day, one run at a time.
@@ -150,6 +150,43 @@ from the last account snapshot (read-only).
 **The Fox never waits for you.** If a run needs a decision, he leaves a note in the chat (📜 *from his run*),
 takes the safe default the rules define (usually *hold / don't open*), and finishes. Only level-ups and loss sales
 wait for you, and both default to *no*.
+
+**Spells, enchanted items and skills.** Three different things shape what the Fox does:
+
+| | What it is | Enforced by | Comes from | Switched by |
+|---|---|---|---|---|
+| **Spells** (Control → Spells) | code that acts by itself, whatever the Fox decides: guards (Oath of the Iron Purse, Brink Ward, Daily Loss Ward, Twilight Exit, Patience Stops) and an automation (Quick Strike Autopilot) | code: the broker's guards and the watcher, on every order path (his own orders, virtual trailing orders, enchanted items) | code; the Fox can only **suggest** new ones, for your review | you; each switch is the setting the code reads |
+| **Enchanted items** (🗡 page) | independent trading scripts | the item watcher, under every spell's guards | the Warden's hunts and the forge (or crafted from your design in chat) | the Fox in his loops (or you) |
+| **Skills** (Control → Skills) | layers of instructions on the Fox's prompt before every trading loop and chat reply: rules (must / must not), directions (prefer), augmentations (adjust size, timing, stops), optionally scoped to tickers, sectors or sessions | the Fox's judgement only (they never block an order) | the Fox proposes them from patterns in his memory (citing their ids) or from what you define to him in chat (quoting you) | you: a proposal does nothing until you **Confirm** it; then on/off, ▲▼ rank, delete |
+
+Precedence: spells and the broker's guards above everything; then skills by rank (a higher skill wins); inside a
+skill, rules beat directions beat augmentations. When a skill shapes an order the Fox tags its reason
+`[skills: SK-…]`, and the order journal and the trade's record keep the ids (`skills` field). The skills live in
+`dreadfox/skills.json`; `python -m dreadfox.skills list` and `python -m dreadfox.spells` show them.
+
+**The test** for spell vs skill: if the code *acts* by itself (refuses, places, cancels or moves orders), it is a
+spell; if it only *computes numbers* for the Fox to weigh, it is a skill; if it only wakes him, it is a trigger
+(Windfall, Control → Triggers).
+
+**Spell suggestions.** The Fox cannot write a spell, but he can suggest one: in the evening forge when a pattern
+in his memory held across trades and needs code to act by itself (citing the memory ids), or in chat when you ask
+for one or describe something that should be enforced every time (quoting you). A suggestion says *when* (the
+condition the code would watch for) and *does* (what the code would do to orders), and is saved only as **waiting
+for your review** in Control → Spells → *Suggested spells*: **Approve** or **Reject** (or **Remove** one from the
+list). Approved means "build it": a spell is code, so it goes on the to-build list and works only once someone
+changes the code (then `python -m dreadfox.spells built SUG-ID SPELL_ID` marks it built and it gets its own switch).
+At most 3 wait at once; the forge suggests at most one a night. `python -m dreadfox.spells suggestions` lists them
+(stored in `dreadfox/spell_suggestions.json`).
+
+**Built-in skills: War Council, Dip Hunter, Market Scanner, Hunter's Patience, Quick Strikes, Tide Harvest.** Their
+numbers come from code (sector budgets, entry candidates, the scanner board, partials and adds, Quick Strike rows,
+dividend-capture rows), and how the Fox uses them is a skill like any other: ranked, editable with the Fox in chat
+(a revision waits for your Confirm), switchable. Switching one off in Control → Skills also switches its code off
+(`sector_weights.enabled`, `strategy.enabled`, `scanner.enabled`, `patience.plan_enabled`, `scalping.enabled`,
+`dividend_capture.enabled`). They cannot be deleted. Hunter's Patience and Quick Strikes each keep a code half as a
+spell: **Patience Stops** (trend-scaled stops the watcher places; the Brink Ward skips uptrend winners) and
+**Quick Strike Autopilot** (the watcher places ready strikes itself instead of waking the Fox). Unfilled Quick
+Strike targets are always released at the close. One code limit stays: the Fox (not you) may switch enchanted items on only on War Council targets.
 
 ## 5. Talking to the Fox
 
@@ -287,10 +324,10 @@ one comes in with trading off (shown in orange) until you review it. The Fox can
 the market is closed (its 5 years of daily bars are saved when it is added), even if trading on it is still off for
 your review; tickers you switched off yourself are not hunted.
 
-**Skills across tickers.** Each night, after the hunt, the owl **cross-checks** every new strategy (and every
-saved skill) on all the other tickers in the universe that have enough history at its timeframe; where it beats
+**Proven items across tickers.** Each night, after the hunt, the owl **cross-checks** every new strategy (and every
+proven item) on all the other tickers in the universe that have enough history at its timeframe; where it beats
 that ticker's champion (same history, also out-of-sample, enough trades) it is listed as "also works on". An
-enchanted item the Fox crowned is a **skill**: `python -m dreadfox.items skills` lists them and the
+enchanted item the Fox crowned is **proven**: `python -m dreadfox.items proven` lists them and the
 tickers each fits, and `items use GID SYM "why"` uses one on another ticker, allowed only where it fits there now
 (checked again at that moment), and then deploys it. The **Inventory** shows, under each holding, how it was acquired
 (↳) and what governs it now (⚙: an enchanted item with an open trade or deployed on it, else Fox Classic rules),
@@ -521,12 +558,12 @@ window with the new size (saved in `dreadfox/state/app_window.json`, not in `con
 |---|---|
 | `brink_ward.enabled`, `block_pct`, `sell_pct` | Margin-call guard: block buys + alert below 10% cushion; sell gains below 3% (§9). |
 | `brink_ward.overrides_patience`, `last_resort_step_pct` | false: Hunter's Patience protects strong-uptrend winners from the ward; last resort = a 10% slice of the largest winner per check |
-| `windfall.enabled`, `min_room_dollars` | Wake the Fox when ≥ $150 of room opens under the ceiling. |
+| `windfall.enabled`, `min_room_dollars` | Windfall trigger (Control → Triggers): wake the Fox when ≥ $150 of room opens under the ceiling. |
 | `sizing.allow_margin` | Buys may use margin buying power. |
 | `daily_loss_limit.pct_of_hp` | No new buys after an equity drop of this % in a day (5). |
 | `loss_review.required` | *(not enforced yet)* Analyse every losing close in memory. |
-| `scalping.enabled` | **Quick Strikes** on/off. |
-| `scalping.executor` | `fox`: the watcher wakes the Fox to place a ready strike (Warden checks earnings; ~1 min); `watcher`: placed instantly by the rules. |
+| `scalping.enabled` | the **Quick Strikes** built-in skill on/off (Control → Skills). |
+| `scalping.autopilot` | the **Quick Strike Autopilot** spell (Control → Spells). Off: the watcher wakes the Fox to place a ready strike (~1 min); on: placed instantly by the rules. |
 | `scalping.start_profile.take_profit_pct` | The strike's target (+0.5%), placed as a limit sell. |
 | `scalping.start_profile.max_pct_of_hp_per_scalp`, `max_scalps_per_day` | Size cap per strike (10% of HP) and daily limit (10). |
 | `scalping.min_hit_rate`, `min_touches` | A ticker qualifies when ≥60% of ≥3 past VWAP pullbacks reached the target. |
@@ -567,7 +604,7 @@ window with the new size (saved in `dreadfox/state/app_window.json`, not in `con
 | `sector_weights.exclude_leveraged_from_score`, `lookback_days` | Used by the fallback War Council when the scanner is off. |
 | `classify.dividend_stock_min_yield_pct` | Yield from which a stock is a Charm (amulet) (2.5). |
 | `classify.auto_add_traded_tickers` | Auto-classify tickers that appear in your account. |
-| `dividend_capture.enabled`, `buy_window_trading_days`, `applies_to_user_holdings`, `item_types` | **Tide Harvest** on/off, the buy window (3 days), whether your own income ETFs are cycled too, which item types count. |
+| `dividend_capture.enabled`, `buy_window_trading_days`, `applies_to_user_holdings`, `item_types` | the **Tide Harvest** skill on/off (Control → Skills), the buy window (3 days), whether your own income ETFs are cycled too, which item types count. |
 | Ticker table | Per ticker: on/off, leveraged, 24-hour trading, dividend, item type. |
 | `rotation.*` | *(not enforced yet — the War Council decides rotations)* |
 

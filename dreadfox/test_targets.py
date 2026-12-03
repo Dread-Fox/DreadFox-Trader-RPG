@@ -22,7 +22,7 @@ def test_the_fox_cannot_switch_on_an_item_off_target_but_the_user_can(sandbox, a
     with pytest.raises(ValueError, match="XYZ is not a ticker you are targeting now"):
         gadgets.deploy(g, "XYZ", "why not", by="fox")
     with pytest.raises(ValueError, match="not a ticker you are targeting"):
-        gadgets.use_skill(g, "QQQ", "fits", by="fox")
+        gadgets.use_item(g, "QQQ", "fits", by="fox")
     gadgets.deploy(g, "XYZ", "I want it", by="user")                             # the user's switch is not limited
     assert {a["symbol"] for a in gadgets.deployed()} == {"ABC", "XYZ"}
     assert gadgets.off_target() == []                                            # ... nor listed to put away

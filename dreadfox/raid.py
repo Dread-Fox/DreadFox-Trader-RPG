@@ -237,7 +237,7 @@ def plan(session: str = "preclose") -> dict:
     divcal = dividends.calendar(c, prices) if dc.get("enabled") else {}
     pat = c.get("patience", {})
     health = {}
-    if pat.get("enabled"):
+    if pat.get("enabled") or pat.get("plan_enabled", True):     # Patience Stops spell or Hunter's Patience skill
         try:
             from dreadfox import indicators
             health = indicators.health_for(sorted(held), live=prices)
@@ -256,7 +256,7 @@ def plan(session: str = "preclose") -> dict:
             continue
         since = [b for b in m["bars"] if b["date"] > r["opened"]]
         th = health.get(sym)
-        prot = bool(pat.get("enabled") and pat.get("protect_in_uptrend", {}).get("time_stop")
+        prot = bool(pat.get("plan_enabled", True) and pat.get("protect_in_uptrend", {}).get("time_stop")
                     and th and th["trend"] in ("up", "strong_up"))
         decision = signals.manage(r, since, m["last"], s, c.get("iron_purse"), protected=prot)
         manage.append({"trade_id": r["trade_id"], "symbol": sym, "qty": r["qty"],
@@ -332,6 +332,9 @@ def plan(session: str = "preclose") -> dict:
                        "scan_score": best.get("score") if best else None,
                        "trend": srow["trend"], "rs20": srow.get("rs20"),
                        "reason": best["reason"] if best else f"no setup ({srow['trend']} trend)"}
+            elif not s.get("enabled", True):                  # the Dip Hunter spell is off
+                sig = {"signal": False, "entry": round(m["last"], 2), "last": round(m["last"], 2),
+                       "reason": "Dip Hunter is off (Control -> Spells)"}
             else:
                 sig = signals.entry_signal(m["bars"], m["last"], s)
             row = {"symbol": sym, "sector": info["sector"], "element": info["element"], "slot": info["slot"], **sig}
@@ -416,6 +419,10 @@ def _tilts() -> dict:
 def council_report(c: dict, mk: dict, acct: dict) -> dict:
     """War Council: sector strength -> weights -> dollar budgets under the exposure ceiling."""
     sw = c.get("sector_weights", {})
+    if not sw.get("enabled", True):                     # the War Council spell is off: no sector budgets of their own
+        secs = {game.asset_info(t, c)["sector"] for t, a in c.get("assets", {}).items() if a.get("enabled", True)}
+        return _budgets(c, {sec: {"weight": 1.0, "note": "War Council off: only the exposure ceiling limits buys"}
+                            for sec in secs}, acct)
     lb = sw.get("lookback_days", 20)
     tilts = {k: v["mult"] for k, v in _tilts().items()}
     board = None
@@ -587,7 +594,7 @@ def holdings_review(c: dict, acct: dict, budgets: dict, atrs: dict | None = None
     atrs, divcal, health = atrs or {}, divcal or {}, health or {}
     dc = c.get("dividend_capture", {})
     pat = c.get("patience", {})
-    prot_cfg = pat.get("protect_in_uptrend", {}) if pat.get("enabled") else {}
+    prot_cfg = pat.get("protect_in_uptrend", {}) if pat.get("plan_enabled", True) else {}
     ip = c.get("iron_purse", {})
     trim = c.get("sector_weights", {}).get("overweight_trim_pct", 25.0)
     rstate = json.loads((STATE / "ratchet.json").read_text()) if (STATE / "ratchet.json").exists() else {}
@@ -622,7 +629,7 @@ def holdings_review(c: dict, acct: dict, budgets: dict, atrs: dict | None = None
             peak = max(px, float(rstate.get(sym, {}).get("peak", 0)))
             row["ratchet"] = signals.trend_stop(cost, peak, th, pat, ip)
         st_cfg = pat.get("stretch", {})
-        if pat.get("enabled") and st_cfg.get("enabled") and th and gain > 0 and \
+        if pat.get("plan_enabled", True) and st_cfg.get("enabled") and th and gain > 0 and \
                 ((th["rsi"] or 0) > st_cfg.get("rsi_above", 80) or th["stretch_atr"] > st_cfg.get("ema20_atr_above", 2.5)):
             since = _since_days(sym, "partial")
             if since is None or since > st_cfg.get("cooldown_trading_days", 5) * 7 / 5:
@@ -759,7 +766,7 @@ def judge_vetoes() -> list:
 def pyramid_candidates(c, acct, health, budgets, lim, cap_room, bp, entries_allowed, session) -> list:
     """Hunter's Patience adds: a held winner in an uptrend that pulled back to its 20-day EMA and bounced."""
     pp = c.get("patience", {}).get("pyramid", {})
-    if not (c.get("patience", {}).get("enabled") and pp.get("enabled")) or not lim.get("trading_allowed", True):
+    if not (c.get("patience", {}).get("plan_enabled", True) and pp.get("enabled")) or not lim.get("trading_allowed", True):
         return []
     out = []
     journal = game.read_journal()
@@ -864,9 +871,15 @@ def record_open(sym, qty, entry, stop, order_id, rationale=""):
     tid = "R-" + uuid.uuid4().hex[:8]
     game.append("open", trade_id=tid, symbol=sym.upper(), sector=_sector(sym), qty=float(qty),
                 entry=float(entry), stop=stop, order_id=order_id, account=acct,
-                opened=date.today().isoformat(), rationale=rationale)
+                opened=date.today().isoformat(), rationale=rationale,
+                **({"skills": sk} if (sk := _skill_tags(rationale)) else {}))
     game.sync()
     return tid
+
+
+def _skill_tags(text: str) -> list:
+    from dreadfox import skills
+    return skills.tags(text)
 
 
 def _sector(sym):

@@ -73,7 +73,20 @@ def hunt_dialog(app, msg_label=None):
     tk.Label(w, text="He creates, names and explains a strategy per ticker for the next trading day. Works any time,\n"
                      "even while the market is open (it is research only). Uses the owl's model (light).",
              bg=BG, fg=MUTED, font=F(9), justify="left").pack(anchor="w", padx=px(14))
-    mode = tk.StringVar(value="missing")
+    try:
+        from dreadfox import warden_study
+        pend = warden_study.pending()
+    except Exception:
+        pend = None
+    if pend:
+        txt = (f"{len(pend['todo'])} of {pend['total']} tickers still need a strategy for {pend['day']}."
+               if pend["todo"] else
+               f"Every ticker already has a strategy for {pend['day']} ({pend['done']} of {pend['total']}"
+               + (f"; {len(pend['deferred'])} deferred for lack of history: {', '.join(pend['deferred'])}"
+                  if pend["deferred"] else "") + "). Pick a re-hunt to breed fresh ones.")
+        tk.Label(w, text=txt, bg=BG, fg=GOLD if pend["todo"] else "#e0904a", font=F(9), justify="left",
+                 wraplength=px(560)).pack(anchor="w", padx=px(14), pady=(px(6), 0))
+    mode = tk.StringVar(value="all" if pend and not pend["todo"] else "missing")
     box = tk.Frame(w, bg=PANEL, padx=px(10), pady=px(8))
     box.pack(fill="x", padx=px(14), pady=px(8))
     for val, text in (("missing", "Only tickers still missing a strategy for the next trading day"),
@@ -86,6 +99,7 @@ def hunt_dialog(app, msg_label=None):
     syms = tk.StringVar()
     ent = tk.Entry(box, textvariable=syms, bg=BG, fg=TEXT, insertbackground=TEXT, font=F(10), width=40)
     ent.pack(anchor="w", padx=(px(24), 0), pady=(0, px(4)))
+    syms.trace_add("write", lambda *a: syms.get().strip() and mode.set("custom"))   # typing tickers picks this option
     tk.Label(box, text="e.g. MU, SQQQ, ZSL", bg=PANEL, fg=MUTED, font=F(8)).pack(anchor="w", padx=(px(24), 0))
     tk.Label(w, text="When the hunt is done, the Fox's forge starts automatically and reports on the Overview.",
              bg=BG, fg=MUTED, font=F(9)).pack(anchor="w", padx=px(14))
@@ -95,6 +109,12 @@ def hunt_dialog(app, msg_label=None):
     def go():
         args = ["--force"]
         m = mode.get()
+        if syms.get().strip() and m == "missing":           # tickers typed: the user means a re-hunt of them
+            m = "custom"
+        if m == "missing" and pend and not pend["todo"]:
+            err.config(text=f"Nothing to hunt: every ticker already has a strategy for {pend['day']}. "
+                            "Pick a re-hunt instead.")
+            return
         if m in ("all", "held", "custom"):
             args.append("--redo")
         if m == "held":

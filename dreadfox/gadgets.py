@@ -20,8 +20,8 @@ gadget beats it on the same stretch of history. The Fox keeps using each ticker'
   .venv/bin/python -m dreadfox.gadgets on|off GID SYM "why"      switch an item ON (deploy) / OFF (recall) for a ticker;
                                                                   one item ON per ticker (on ... --replace switches the other off)
   .venv/bin/python -m dreadfox.gadgets deploy GID SYM "why"     (the Fox: a live gadget goes to work)
-  .venv/bin/python -m dreadfox.gadgets skills                    saved skills and the other tickers they fit
-  .venv/bin/python -m dreadfox.gadgets use GID SYM "why"         use a saved skill on another ticker (must fit)
+  .venv/bin/python -m dreadfox.gadgets proven                    proven (crowned) items and the other tickers they fit
+  .venv/bin/python -m dreadfox.gadgets use GID SYM "why"         use a proven item on another ticker (must fit)
   .venv/bin/python -m dreadfox.gadgets recall GID SYM "why"     (the Fox: stop it; open trades stay)
   .venv/bin/python -m dreadfox.gadgets crown GID SYM "why"      (the Fox: make it the ticker's champion and deploy it;
                                                                   needs the backtest evidence bar, no paper trial)
@@ -537,9 +537,10 @@ def challengers(d: dict | None = None) -> list:
     return [a for a in d["assign"].values() if a["stage"] in ("candidate", "paper")]
 
 
-# ---------------- skills: saved items, usable on other tickers where they fit ----------------
+# ---------------- proven items: crowned items, usable on other tickers where they fit ----------------
+# (not to be confused with the Fox's skills, skills.py: layers of instructions on his prompt)
 
-def skills(d: dict | None = None) -> dict:
+def proven(d: dict | None = None) -> dict:
     """{GID: recipe entry} for every crowned enchanted item (champion on at least one ticker)."""
     d = d or load()
     saved = {a["gid"] for a in d["assign"].values() if a["stage"] in ("live", "deployed")}
@@ -553,22 +554,22 @@ def crafted(d: dict | None = None) -> dict:
     return {g: r for g, r in d["recipes"].items() if r.get("crafted")}
 
 
-def refresh_skill_fits(log=lambda m: None) -> int:
-    """Nightly: which tickers does each saved skill (and each crafted item) fit now (the owl's cross-check)."""
+def refresh_fits(log=lambda m: None) -> int:
+    """Nightly: which tickers does each proven item (and each crafted item) fit now (the owl's cross-check)."""
     from dreadfox import workshop
     d = load()
     cache = {}
-    for g, rec in {**crafted(d), **skills(d)}.items():
+    for g, rec in {**crafted(d), **proven(d)}.items():
         home = sorted({a["symbol"] for a in d["assign"].values() if a["gid"] == g and a["stage"] in ("live", "deployed")})
         rec["fits"] = [f for f in workshop.cross_check(rec["recipe"], home[0] if home else "", cache=cache)
                        if f["symbol"] not in home]
         rec["fits_checked"] = _now()
     save(d)
-    return len(skills(d))
+    return len(proven(d))
 
 
-def use_skill(g: str, sym: str, why: str = "", by: str = "fox") -> dict:
-    """Use a saved skill on another ticker: allowed only if the backtest shows it fits there NOW (beats that
+def use_item(g: str, sym: str, why: str = "", by: str = "fox") -> dict:
+    """Use a proven item on another ticker: allowed only if the backtest shows it fits there NOW (beats that
     ticker's champion on the same history, also out-of-sample, enough trades). Then it is deployed on it."""
     sym = sym.upper()
     p = pinned(sym)
@@ -576,8 +577,8 @@ def use_skill(g: str, sym: str, why: str = "", by: str = "fox") -> dict:
         raise ValueError(f"{sym}'s champion {champion(sym).get('title')} was crowned by the user (pinned): only the "
                          "user may replace it. Tell the user why you think it should change.")
     d = load()
-    if g not in skills(d) and g not in crafted(d):
-        raise ValueError(f"{g} is not a skill yet (crown it on a ticker first)")
+    if g not in proven(d) and g not in crafted(d):
+        raise ValueError(f"{g} is not proven yet (crown it on a ticker first)")
     a = d["assign"].get(key(g, sym))
     if a and a["stage"] in ("live", "deployed"):
         return deploy(g, sym, why, by, replace=True)
@@ -587,15 +588,15 @@ def use_skill(g: str, sym: str, why: str = "", by: str = "fox") -> dict:
         ch, cp = res.get("challenger") or {}, res.get("champion") or {}
         raise ValueError(f"{title(g, d)} does not fit {sym}: score {ch.get('full', {}).get('score')} vs its champion "
                          f"{cp.get('full', {}).get('score')} (needs to beat it, also out-of-sample)")
-    d["assign"][key(g, sym)] = {"gid": g, "symbol": sym, "stage": "live", "since": _now(), "via": "skill fit",
+    d["assign"][key(g, sym)] = {"gid": g, "symbol": sym, "stage": "live", "since": _now(), "via": "proven item fit",
                                 "backtest": {"full": _slim(res["challenger"]["full"]),
                                              "oos": _slim(res["challenger"]["out_of_sample"]),
                                              "baseline_score": res["champion"]["full"]["score"],
                                              "beats": True, "ts": _now()}}
     save(d)
-    game.append("skill_applied", gadget=g, symbol=sym, why=why, by=by)
+    game.append("item_reused", gadget=g, symbol=sym, why=why, by=by)
     crown(sym, g, res)
-    return deploy(g, sym, why or "skill fits this ticker", by, replace=True)
+    return deploy(g, sym, why or "the proven item fits this ticker", by, replace=True)
 
 
 def deployed() -> list:
@@ -800,9 +801,9 @@ def notes_md(max_lines: int = 45) -> str:
         out.append("- **Champions** (best strategy so far per ticker; everywhere else Fox Classic, your own rules): " + "; ".join(
             f"{s} → {v['gid']} {v.get('title', '')}{' [deployed]' if s in dep else ' [NOT deployed]'}"
             for s, v in sorted(champs.items())))
-    sk = {**crafted(d), **skills(d)}
+    sk = {**crafted(d), **proven(d)}
     if sk:
-        out.append("- **Skills** (saved items, incl. ones crafted from the user's designs; use one on another ticker with "
+        out.append("- **Proven items** (crowned items, incl. ones crafted from the user's designs; use one on another ticker with "
                    "`items use GID SYM`, only where it fits): "
                    + "; ".join(f"{g} {title(g, d)} fits {', '.join(f['symbol'] for f in rec.get('fits', [])[:6]) or 'no other ticker yet'}"
                                for g, rec in sk.items()))
@@ -872,9 +873,9 @@ def main(argv):
             r = d["recipes"][argv[1]]
             print(json.dumps({**r, "rules": recipes.describe(r["recipe"]),
                               "assignments": [a for a in d["assign"].values() if a["gid"] == argv[1]]}, indent=1))
-        elif cmd == "skills":
+        elif cmd == "proven":
             d = load()
-            sk = {**crafted(d), **skills(d)}
+            sk = {**crafted(d), **proven(d)}
             for g, rec in sk.items():
                 on = sorted(a["symbol"] + ("*" if a["stage"] == "deployed" else "") for a in d["assign"].values()
                             if a["gid"] == g and a["stage"] in ("live", "deployed"))
@@ -883,11 +884,11 @@ def main(argv):
                       + (f"saved on {', '.join(on)} (* deployed)" if on else "crafted from the user's design, not crowned yet")
                       + f" · fits: {fits or 'no ticker yet'}")
             if not sk:
-                print("no skills yet (an enchanted item becomes a skill once the Fox crowns it on a ticker)")
+                print("no proven items yet (an enchanted item is proven once the Fox crowns it on a ticker)")
         elif cmd == "crown" and len(argv) > 2:
             print(json.dumps(crown_challenger(argv[1], argv[2], " ".join(argv[3:])), indent=1))
         elif cmd == "use" and len(argv) > 2:
-            print(json.dumps(use_skill(argv[1], argv[2], " ".join(argv[3:])), indent=1))
+            print(json.dumps(use_item(argv[1], argv[2], " ".join(argv[3:])), indent=1))
         elif cmd == "champions":
             print(json.dumps(champions(), indent=1))
         elif cmd == "catalog":

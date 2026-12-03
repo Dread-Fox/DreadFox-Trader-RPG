@@ -498,12 +498,12 @@ def test_cross_check_and_using_a_skill_only_where_it_fits(sandbox, monkeypatch):
     monkeypatch.setattr(gadgets, "duel", fake_duel)
     fits = workshop.cross_check(gadgets.load()["recipes"][g]["recipe"], "AAA")
     assert [f["symbol"] for f in fits] == ["BBB"]                # never the origin, only where it beats the champion
-    assert g in gadgets.skills()
-    gadgets.refresh_skill_fits()
+    assert g in gadgets.proven()
+    gadgets.refresh_fits()
     assert [f["symbol"] for f in gadgets.load()["recipes"][g]["fits"]] == ["BBB"]
     with pytest.raises(ValueError, match="does not fit CCC"):
-        gadgets.use_skill(g, "CCC", "try")
-    a = gadgets.use_skill(g, "BBB", "same use case")
+        gadgets.use_item(g, "CCC", "try")
+    a = gadgets.use_item(g, "BBB", "same use case")
     assert a["stage"] == "deployed" and gadgets.champion("BBB")["gid"] == g
     from dreadfox import acquired
     assert acquired.governing("BBB", gadgets.load(), []) == "Warp Axe of Chaos (deployed)"
@@ -684,11 +684,11 @@ def test_the_fox_crafts_the_users_idea_into_a_reusable_item(sandbox, tmp_path, m
     assert d["recipes"][g]["crafted"]["by"] == "fox" and d["recipes"][g]["recipe"]["title"] == "Dip Fang"
     assert "ABC: score" in out and "XYZ (40.0 vs 10.0)" in out
     assert d["assign"][gadgets.key(g, "ABC")]["stage"] == "candidate"          # tested, not crowned by itself
-    assert g in gadgets.crafted() and g not in gadgets.skills()               # reusable before any crowning ...
+    assert g in gadgets.crafted() and g not in gadgets.proven()               # reusable before any crowning ...
     monkeypatch.setattr(gadgets, "duel", lambda r, sym, **k: {"beats": False, "challenger": {"full": {"score": 1}},
                                                                "champion": {"full": {"score": 9}}})
     with pytest.raises(ValueError, match="does not fit"):                    # ... but only where the evidence holds
-        gadgets.use_skill(g, "QQQ", "user asked")
+        gadgets.use_item(g, "QQQ", "user asked")
 
 
 def test_blocks_shows_every_indicator_and_a_valid_example():

@@ -183,7 +183,7 @@ def _once() -> tuple[int, str]:
            "Bash(.venv/bin/python -m dreadfox.workshop blueprints:*)", "Bash(.venv/bin/python -m dreadfox.workshop blueprints)",
            "Bash(.venv/bin/python -m dreadfox.workshop blueprint:*)", "Bash(.venv/bin/python -m dreadfox.workshop propose:*)",
            "Bash(.venv/bin/python -m dreadfox.bars coverage:*)", "Bash(.venv/bin/python -m dreadfox.bars coverage)",
-           "Bash(.venv/bin/python -m dreadfox.items catalog)", "Bash(.venv/bin/python -m dreadfox.items skills)",
+           "Bash(.venv/bin/python -m dreadfox.items catalog)", "Bash(.venv/bin/python -m dreadfox.items proven)",
            "Bash(.venv/bin/python -m dreadfox.items champions)", "Bash(.venv/bin/python -m dreadfox.items show:*)",
            "--disallowedTools", "Edit", "Write", *args]
     try:

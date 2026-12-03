@@ -152,7 +152,8 @@ def blocking() -> str | None:
     if st.get("brink") in ("warning", "danger"):
         return f"Brink Ward: margin cushion {st['cushion']['cushion_pct']}% of equity is below " \
                f"{game.cfg().get('brink_ward', {}).get('block_pct', 10)}%"
-    if st.get("day_halt") == datetime.now(ET).date().isoformat():
+    if st.get("day_halt") == datetime.now(ET).date().isoformat() and \
+            game.cfg().get("daily_loss_limit", {}).get("enabled", True):          # the Daily Loss Ward spell
         return f"daily loss limit hit ({st.get('day_change_pct')}% today): no new buys until tomorrow"
     return None
 
@@ -269,7 +270,7 @@ def run(broker, cash: float, positions: dict, quotes: dict, log=print) -> list:
     start = st.get("day_start_equity") or cu["equity"]
     change = (cu["equity"] / start - 1) * 100 if start > 0 else 0.0
     dl = c.get("daily_loss_limit", {})
-    if dl.get("pct_of_hp") and change <= -dl["pct_of_hp"] and st.get("day_halt") != today:
+    if dl.get("enabled", True) and dl.get("pct_of_hp") and change <= -dl["pct_of_hp"] and st.get("day_halt") != today:
         st["day_halt"] = today
         notify.send("Daily loss limit", f"equity is {change:.1f}% today (limit {dl['pct_of_hp']}%): no new buys "
                                         "until tomorrow; exits and stops still work.", "high", "warning")
