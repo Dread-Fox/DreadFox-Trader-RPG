@@ -224,10 +224,10 @@ def active_strategies() -> list:
     out.append(("Fox Classic (his own rules)", f"{len([t for t in allow if t not in governed])} tickers without a deployed item",
                 "classic"))
     from dreadfox import spells                         # the spells that trade, by their real switches
-    if spells.is_on("tide_harvest", c):
+    if spells._get(c, "dividend_capture.enabled"):     # built-in skills now: read their code switches
         inc = sorted(t for t in allow if c["assets"][t].get("item_type") == "income_etf")
         out.append(("Tide Harvest (dividend capture)", ", ".join(inc) or "no income ETFs", "tide_harvest"))
-    if spells.is_on("quick_strikes", c):
+    if spells._get(c, "scalping.enabled"):
         out.append(("⚡ Quick Strikes", "top-uptrend sectors, picked each day by the watcher", "scalper"))
     if spells.is_on("twilight_exit", c):
         lev = sorted(t for t in allow if c["assets"][t].get("leveraged") or c["assets"][t].get("inverse"))

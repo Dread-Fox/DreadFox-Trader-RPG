@@ -34,3 +34,15 @@ def test_enchanted_item_and_quick_strike_labels():
     assert acquired.label_for("", "scalp") == "⚡ Quick Strike"
     assert "Allocation" in acquired.label_for("allocation buy; grandfathered")
     assert acquired.label_for("gadget:G-nope Warp Axe").startswith(("Warp Axe", "✦", "an enchanted"))
+
+
+def test_active_strategies_reads_skills_and_spells_by_their_switches():
+    """The inventory/loadout list: built-in skills (dividend capture, scalping) are no longer spells."""
+    from dreadfox import acquired, game
+    c = game.cfg()
+    c["dividend_capture"]["enabled"] = True
+    c["scalping"]["enabled"] = True
+    import unittest.mock as m
+    with m.patch.object(game, "cfg", lambda: c):
+        rows = acquired.active_strategies()
+    assert any(r[2] == "tide_harvest" for r in rows) and any(r[2] == "scalper" for r in rows)
