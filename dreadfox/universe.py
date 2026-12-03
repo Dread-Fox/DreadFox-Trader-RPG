@@ -4,13 +4,21 @@ A new ticker is checked on Robinhood (it must exist and be tradable), classified
 leveraged / inverse, dividend: dreadfox/classify.py), written to universe.csv and config.assets with who added
 it and why, its bars are saved to the archive (so the owl can hunt it), and its name is cached (so its
 enchanted-item kind is known). It is TRADABLE right away when the classification is confident; an uncertain
-one comes in with trading off and "needs review" until you check it in the Sectors tab. The Fox may add at
-most universe.fox_max_adds_per_day tickers a day (locked: yours).
+one comes in with trading off and "needs review" until it is filed. The Fox may add as many as he needs, each
+batch with a reason.
 
-  .venv/bin/python -m dreadfox.universe add SYM [SYM ...] "why"
+Filing (`sector`): the Fox or the user puts tickers into one of the universe's existing sectors (the ones already
+catalogued; no new sectors from here). A ticker that came in "needs review" is then tradable, because its sector
+has been decided; a ticker the user switched off stays off.
+
+  .venv/bin/python -m dreadfox.universe add SYM [SYM ...] "why" [--sector "<Sector>"]
+  .venv/bin/python -m dreadfox.universe sector "<Sector>" SYM [SYM ...] "why"
+  .venv/bin/python -m dreadfox.universe sectors          the sectors tickers can be filed under
   .venv/bin/python -m dreadfox.universe list-added
 """
+import csv
 import json
+import re
 import sys
 from datetime import date, datetime, timezone
 
@@ -44,11 +52,6 @@ def _check_symbols(symbols: list) -> tuple[list, list]:
     return ok, bad
 
 
-def added_today(by: str) -> int:
-    today = date.today().isoformat()
-    return sum(1 for a in game.cfg().get("assets", {}).values() if a.get("added_by") == by and a.get("added_on") == today)
-
-
 def add(symbols: list, why: str, by: str = "user") -> dict:
     """Add tickers to the universe. Returns {"added": [...], "already": [...], "problems": [...]}."""
     syms = []
@@ -66,14 +69,6 @@ def add(symbols: list, why: str, by: str = "user") -> dict:
         if not why.strip():
             out["problems"].append("give a reason for adding a ticker")
             return out
-        cap = int(c.get("universe", {}).get("fox_max_adds_per_day", 3))
-        room = cap - added_today("fox")
-        if room <= 0:
-            out["problems"].append(f"daily limit reached ({cap} tickers a day); propose more in chat instead")
-            return out
-        if len(todo) > room:
-            out["problems"].append(f"only {room} more today (limit {cap}): {', '.join(todo[room:])} not added")
-            todo = todo[:room]
     todo, bad = _check_symbols(todo)
     out["problems"] += bad
     if not todo:
@@ -115,15 +110,130 @@ def add(symbols: list, why: str, by: str = "user") -> dict:
     return out
 
 
+def sectors(c: dict | None = None) -> list:
+    """The catalogued sectors: every sector a universe ticker is filed under (Unclassified is not one)."""
+    c = c or game.cfg()
+    out = {s for a in c.get("assets", {}).values() for s in (a.get("sectors") or [])}
+    out |= {r["Sector"].strip() for r in classify.universe_rows() if r.get("Sector")}
+    return sorted(out - {"Unclassified", ""})
+
+
+def _norm(s: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", s.lower().replace("&", "and"))
+
+
+def match_sector(name: str, c: dict | None = None) -> str | None:
+    """'energy oil' -> 'Energy - Oil': the catalogued sector this name means, or None."""
+    want = _norm(name)
+    for s in sectors(c):
+        if _norm(s) == want:
+            return s
+    return None
+
+
+def set_sector(symbols: list, sector: str, why: str, by: str = "user") -> dict:
+    """File tickers under one catalogued sector (universe.csv and config.assets). Returns {"moved": [{symbol, old,
+    sector, tradable, was_review}], "problems": [...]}."""
+    out = {"moved": [], "problems": []}
+    if by == "fox" and not why.strip():
+        out["problems"].append("give a reason for filing a ticker")
+        return out
+    c = json.loads(game.CONFIG.read_text())
+    sec = match_sector(sector, c)
+    if not sec:
+        out["problems"].append(f"no sector called {sector!r}; the catalogued ones: {', '.join(sectors(c))}")
+        return out
+    syms = list(dict.fromkeys(s.strip().upper().lstrip("$") for s in symbols if s.strip()))
+    rows = classify.universe_rows()
+    by_sym = {r["Ticker"].strip().upper(): r for r in rows}
+    status = {"fox": "Filed by the Fox", "user": "Filed by the user"}.get(by, f"Filed by {by}")
+    for s in syms:
+        a = c["assets"].get(s)
+        if a is None:
+            out["problems"].append(f"{s}: not in the universe (add it first)")
+            continue
+        old = (a.get("sectors") or ["Unclassified"])[0]
+        r = by_sym.get(s)
+        was_review = bool(r and "REVIEW" in (r.get("Status") or "").upper())
+        a["sectors"] = [sec] + [x for x in (a.get("sectors") or []) if x not in (sec, old, "Unclassified")]
+        if was_review:                                   # its sector is decided now: it may trade
+            a["enabled"] = True
+        a.pop("unknown", None)
+        if r is None:
+            r = {"Sector": sec, "Ticker": s, "Company_or_Fund": "", "Group": a.get("item_type", ""), "Status": status}
+            rows.append(r)
+            by_sym[s] = r
+        else:
+            r["Sector"], r["Status"] = sec, status
+        out["moved"].append({"symbol": s, "old": old, "sector": sec, "tradable": bool(a.get("enabled", True)),
+                             "was_review": was_review})
+    if not out["moved"]:
+        return out
+    fields = list(rows[0].keys()) if rows else ["Sector", "Ticker", "Company_or_Fund", "Group", "Status"]
+    tmp = classify.UNIVERSE.with_suffix(".tmp")
+    with tmp.open("w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
+        w.writeheader()
+        w.writerows(rows)
+    tmp.replace(classify.UNIVERSE)
+    game.CONFIG.write_text(json.dumps(c, indent=2, ensure_ascii=False) + "\n")
+    with (game.STATE / "config_changes.jsonl").open("a") as f:
+        f.write(json.dumps({"ts": _now(), "by": by, "via": "universe sector", "path": "assets.*.sectors",
+                            "new": {x["symbol"]: sec for x in out["moved"]}, "why": why}) + "\n")
+    try:
+        from dreadfox import chat
+        who = {"fox": "The Fox", "user": "You"}.get(by, by)
+        chat.append("system", f"🗂 {who} filed {', '.join(_moved_line(x) for x in out['moved'])}"
+                              + (f": {why.strip()}" if why.strip() else "") + ".", note=True)
+    except Exception:
+        pass
+    return out
+
+
+def _moved_line(x: dict) -> str:
+    t = f"{x['symbol']} under {x['sector']}" + (f" (was {x['old']})" if x["old"] != x["sector"] else "")
+    if x["was_review"]:
+        t += ", reviewed: tradable now"
+    elif not x["tradable"]:
+        t += ", still switched off"
+    return t
+
+
 def _line(x: dict) -> str:
     t = f"{x['symbol']} ({x['sector']}, {x['item_type']}{', leveraged' if x.get('leveraged') else ''}"
     return t + (", NEEDS REVIEW: trading off until you check it)" if x["review"] else ", tradable)")
 
 
+def _by() -> str:
+    import os
+    return "fox" if os.environ.get("DREADFOX_WORKSHOP_SOURCE") == "fox" else "user"
+
+
 def main(argv):
+    argv = list(argv)
+    if argv[:1] == ["sectors"]:
+        print("\n".join(sectors()))
+        return 0
+    if argv[:1] == ["sector"] and len(argv) > 2:
+        sec, rest = argv[1], argv[2:]
+        why = rest[-1] if len(rest) > 1 and not re.fullmatch(r"[A-Z][A-Z0-9.\-]{0,9}", rest[-1]) else ""
+        syms = rest[:-1] if why else rest
+        res = set_sector(syms, sec, why, by=_by())
+        for x in res["moved"]:
+            print("filed " + _moved_line(x))
+        for p in res["problems"]:
+            print("problem: " + p)
+        return 0 if res["moved"] else 1
+    sector = None
+    if "--sector" in argv:
+        i = argv.index("--sector")
+        sector = argv[i + 1] if i + 1 < len(argv) else ""
+        del argv[i:i + 2]
+        if not match_sector(sector):
+            print(f"problem: no sector called {sector!r}; the catalogued ones: {', '.join(sectors())}")
+            return 1
     if argv[:1] == ["add"] and len(argv) > 1:
-        import os
-        by = "fox" if os.environ.get("DREADFOX_WORKSHOP_SOURCE") == "fox" else "user"
+        by = _by()
         syms = [a for a in argv[1:-1]] if len(argv) > 2 else argv[1:]
         why = argv[-1] if len(argv) > 2 else ""
         if len(argv) > 2 and argv[-1].replace(".", "").replace("-", "").isalnum() and " " not in argv[-1] \
@@ -134,6 +244,12 @@ def main(argv):
             print("added " + _line(x) + f" ← {x.get('source')}")
         for s in res["already"]:
             print(f"{s}: already in the universe")
+        if sector and (res["added"] or res["already"]):
+            filed = set_sector([x["symbol"] for x in res["added"]] + res["already"], sector, why or "filed on adding",
+                               by=by)
+            for x in filed["moved"]:
+                print("filed " + _moved_line(x))
+            res["problems"] += filed["problems"]
         for p in res["problems"]:
             print("problem: " + p)
         return 0 if res["added"] or res["already"] else 1

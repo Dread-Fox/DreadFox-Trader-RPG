@@ -103,8 +103,8 @@ def i_stoch_k(S, period, smooth):
     return sma(_stoch_raw(S, period), smooth)
 
 
-def i_stoch_d(S, period, smooth):
-    return sma(sma(_stoch_raw(S, period), smooth), 3)
+def i_stoch_d(S, period, smooth, d_smooth=3):
+    return sma(sma(_stoch_raw(S, period), smooth), d_smooth)
 
 
 def i_stochrsi(S, period):
@@ -289,23 +289,206 @@ def _mid(S, n):
     return [None if a is None else (a + b) / 2 for a, b in zip(hh, ll)]
 
 
-def i_ichimoku_tenkan(S):
-    return _mid(S, 9)
+# Ichimoku: tenkan / kijun / senkou lengths (classic 9 / 26 / 52); the cloud is shifted forward by the kijun length
+def i_ichimoku_tenkan(S, tenkan=9, kijun=26, senkou=52, displacement=26):
+    return _mid(S, tenkan)
 
 
-def i_ichimoku_kijun(S):
-    return _mid(S, 26)
+def i_ichimoku_kijun(S, tenkan=9, kijun=26, senkou=52, displacement=26):
+    return _mid(S, kijun)
 
 
-def i_ichimoku_span_a(S):
-    t, k = _mid(S, 9), _mid(S, 26)
-    a = [None if x is None or y is None else (x + y) / 2 for x, y in zip(t, k)]
-    return [None] * 26 + a[:-26] if len(a) > 26 else [None] * len(a)
+def i_ichimoku_span_a(S, tenkan=9, kijun=26, senkou=52, displacement=26):
+    return _shift(_spans(S, tenkan, kijun, senkou)[0], displacement)
 
 
-def i_ichimoku_span_b(S):
-    b = _mid(S, 52)
-    return [None] * 26 + b[:-26] if len(b) > 26 else [None] * len(b)
+def i_ichimoku_span_b(S, tenkan=9, kijun=26, senkou=52, displacement=26):
+    return _shift(_spans(S, tenkan, kijun, senkou)[1], displacement)
+
+
+def _spans(S, tenkan, kijun, senkou):
+    """(span A, span B) unshifted: the cloud as computed at each bar (it is drawn `kijun` bars ahead)."""
+    t, k, b = _mid(S, tenkan), _mid(S, kijun), _mid(S, senkou)
+    return [None if x is None or y is None else (x + y) / 2 for x, y in zip(t, k)], b
+
+
+def _shift(xs, n):
+    return [None] * n + xs[:-n] if len(xs) > n else [None] * len(xs)
+
+
+def i_ichimoku_cloud_top(S, tenkan=9, kijun=26, senkou=52, displacement=26):
+    a, b = (_shift(x, displacement) for x in _spans(S, tenkan, kijun, senkou))
+    return [None if x is None or y is None else max(x, y) for x, y in zip(a, b)]
+
+
+def i_ichimoku_cloud_bottom(S, tenkan=9, kijun=26, senkou=52, displacement=26):
+    a, b = (_shift(x, displacement) for x in _spans(S, tenkan, kijun, senkou))
+    return [None if x is None or y is None else min(x, y) for x, y in zip(a, b)]
+
+
+def i_ichimoku_future_span_a(S, tenkan=9, kijun=26, senkou=52, displacement=26):
+    """The cloud's span A that will be drawn `displacement` bars ahead (known now: no look-ahead)."""
+    return _spans(S, tenkan, kijun, senkou)[0]
+
+
+def i_ichimoku_future_span_b(S, tenkan=9, kijun=26, senkou=52, displacement=26):
+    return _spans(S, tenkan, kijun, senkou)[1]
+
+
+def i_ichimoku_cloud_thickness(S, tenkan=9, kijun=26, senkou=52, displacement=26):
+    """The cloud under the current bar, thickness in % of price."""
+    top, bot = (i_ichimoku_cloud_top(S, tenkan, kijun, senkou, displacement),
+                i_ichimoku_cloud_bottom(S, tenkan, kijun, senkou, displacement))
+    return [None if a is None or b is None or not c else (a - b) / c * 100 for a, b, c in zip(top, bot, S.c)]
+
+
+def i_ichimoku_chikou_gap(S, tenkan=9, kijun=26, senkou=52, displacement=26):
+    """The lagging span against the price it is drawn beside: close vs the close `displacement` bars ago, in %."""
+    c, d = S.c, displacement
+    return [None if i < d or not c[i - d] else (c[i] / c[i - d] - 1) * 100 for i in range(len(c))]
+
+
+def i_ichimoku_kijun_dist(S, tenkan=9, kijun=26, senkou=52, displacement=26):
+    """How far price is stretched from the kijun (base line), in %."""
+    return [None if k is None or not k else (c / k - 1) * 100 for c, k in zip(S.c, _mid(S, kijun))]
+
+
+def i_ichimoku_cloud_dist(S, tenkan=9, kijun=26, senkou=52, displacement=26):
+    """How far price is outside the cloud, in %: above its top (> 0), below its bottom (< 0), inside = 0."""
+    top = i_ichimoku_cloud_top(S, tenkan, kijun, senkou, displacement)
+    bot = i_ichimoku_cloud_bottom(S, tenkan, kijun, senkou, displacement)
+    return [None if a is None or b is None or not c else ((c / a - 1) * 100 if c > a else (c / b - 1) * 100 if c < b
+                                                         else 0.0) for a, b, c in zip(top, bot, S.c)]
+
+
+def i_ichimoku_cloud_pos(S, tenkan=9, kijun=26, senkou=52, displacement=26):
+    """Where price sits in the cloud: 0 = its bottom, 1 = its top, 0.5 = the middle; below 0 / above 1 = outside
+    (clamped to -2 .. 3: a hair-thin cloud would otherwise give huge numbers)."""
+    top = i_ichimoku_cloud_top(S, tenkan, kijun, senkou, displacement)
+    bot = i_ichimoku_cloud_bottom(S, tenkan, kijun, senkou, displacement)
+    return [None if a is None or b is None else (0.5 if a == b else max(-2.0, min(3.0, (c - b) / (a - b))))
+            for a, b, c in zip(top, bot, S.c)]
+
+
+def i_ichimoku_future_gap(S, tenkan=9, kijun=26, senkou=52, displacement=26):
+    """The cloud ahead: span A minus span B in % of price (> 0 bullish; near 0 = a twist is coming)."""
+    a, b = _spans(S, tenkan, kijun, senkou)
+    return [None if x is None or y is None or not c else (x - y) / c * 100 for x, y, c in zip(a, b, S.c)]
+
+
+# ---------------- from the old Indicator Forge (DreadFoxTrader 1.0) ----------------
+
+def _linreg_end(x, n):
+    """The least-squares line through the last n values, evaluated at the newest one."""
+    out = [None] * len(x)
+    xs = list(range(n))
+    mx = (n - 1) / 2
+    den = sum((k - mx) ** 2 for k in xs)
+    for i in range(n - 1, len(x)):
+        w = x[i - n + 1:i + 1]
+        if any(v is None for v in w):
+            continue
+        my = sum(w) / n
+        slope = sum((k - mx) * (v - my) for k, v in zip(xs, w)) / den
+        out[i] = my + slope * (n - 1 - mx)
+    return out
+
+
+def i_ttm_momentum(S, length):
+    """TTM Squeeze momentum, in % of price: the linear-regression value of close minus the midpoint of (Donchian
+    middle, SMA)."""
+    hh, ll, m = rolling(S.h, length, max), rolling(S.l, length, min), sma(S.c, length)
+    src = [None if a is None or b is None or mm is None else c - ((a + b) / 2 + mm) / 2
+           for a, b, mm, c in zip(hh, ll, m, S.c)]
+    return [None if x is None or not c else x / c * 100 for x, c in zip(_linreg_end(src, length), S.c)]
+
+
+def i_ttm_squeeze(S, bb_length, bb_mult, kc_length, kc_mult):
+    """TTM Squeeze state: 1 = on (Bollinger Bands inside the Keltner Channel: volatility coiled), 0 = off."""
+    bu, _, bl = _bb(S, bb_length, bb_mult)
+    m, rng = sma(S.c, kc_length), sma(tr(S), kc_length)
+    return [None if None in (a, b, mm, r) else (1.0 if a < mm + kc_mult * r and b > mm - kc_mult * r else 0.0)
+            for a, b, mm, r in zip(bu, bl, m, rng)]
+
+
+def _ha(S):
+    o, c = [], []
+    for i in range(len(S.c)):
+        hc = (S.o[i] + S.h[i] + S.l[i] + S.c[i]) / 4
+        ho = (S.o[i] + S.c[i]) / 2 if i == 0 else (o[-1] + c[-1]) / 2
+        o.append(ho)
+        c.append(hc)
+    return o, c
+
+
+def i_ha_open(S):
+    return _ha(S)[0]
+
+
+def i_ha_close(S):
+    return _ha(S)[1]
+
+
+def i_ha_trend(S, doji_pct):
+    """Heikin-Ashi candle: +1 bullish, -1 bearish, 0 doji (body within doji_pct % of price)."""
+    o, c = _ha(S)
+    return [0.0 if abs(b - a) <= max(abs(a), 1e-9) * doji_pct / 100 else (1.0 if b > a else -1.0) for a, b in zip(o, c)]
+
+
+def i_rel_volume(S, period):
+    """Relative volume: this bar's volume / the average of the previous `period` bars."""
+    v = S.v
+    out = [None] * len(v)
+    s = 0.0
+    for i in range(len(v)):
+        if i >= period:
+            out[i] = v[i] / (s / period) if s else None
+            s -= v[i - period]
+        s += v[i]
+    return out
+
+
+_MA = {0: sma, 1: ema, 2: wma}
+
+
+def i_ma_slope(S, ma_type, period, lag):
+    """A moving average's derivative: its % change over `lag` bars (ma_type 0 = SMA, 1 = EMA, 2 = WMA)."""
+    m = _MA[int(ma_type)](S.c, period)
+    return [None if i < lag or m[i] is None or not m[i - lag] else (m[i] / m[i - lag] - 1) * 100 for i in range(len(m))]
+
+
+def i_macd_slope(S, fast, slow, signal, lag):
+    """The MACD line's derivative: its change over `lag` bars, in % of price."""
+    m = i_macd(S, fast, slow, signal)
+    return [None if i < lag or m[i] is None or m[i - lag] is None or not S.c[i] else (m[i] - m[i - lag]) / S.c[i] * 100
+            for i in range(len(m))]
+
+
+def i_vwap_dist(S):
+    """How far price is from VWAP, in % (intraday; on daily bars, from the typical price)."""
+    return [None if not w else (c / w - 1) * 100 for c, w in zip(S.c, i_vwap(S))]
+
+
+def i_donchian_mid(S, period):
+    return [None if a is None else (a + b) / 2 for a, b in zip(i_donchian_high(S, period), i_donchian_low(S, period))]
+
+
+def i_donchian_pos(S, period):
+    """Where close sits in the prior `period`-bar channel: 0 = its low, 1 = its high (outside: < 0 or > 1)."""
+    return [None if a is None or a == b else (c - b) / (a - b)
+            for a, b, c in zip(i_donchian_high(S, period), i_donchian_low(S, period), S.c)]
+
+
+def i_rsi_slope(S, period, lag):
+    """The RSI's derivative: how many points RSI(period) moved over the last `lag` bars."""
+    r = i_rsi(S, period)
+    return [None if i < lag or r[i] is None or r[i - lag] is None else r[i] - r[i - lag] for i in range(len(r))]
+
+
+def i_rsi_accel(S, period, lag):
+    """The RSI's second derivative: is its slope speeding up (> 0) or slowing (< 0)."""
+    s = i_rsi_slope(S, period, lag)
+    return [None if i < lag or s[i] is None or s[i - lag] is None else s[i] - s[i - lag] for i in range(len(s))]
 
 
 def i_obv(S):
@@ -411,6 +594,10 @@ def i_vwap(S):
 
 
 P, LEN = "price", (2, 250, 20, int)
+ICHI = {"tenkan": (5, 30, 9, int), "kijun": (10, 60, 26, int), "senkou": (20, 120, 52, int),
+        "displacement": (10, 60, 26, int)}
+OSC = (3, 50, 14, int)                   # oscillator lengths
+MACD = {"fast": (2, 50, 12, int), "slow": (5, 150, 26, int), "signal": (2, 50, 9, int)}
 IND = {
     "close": ({}, P, lambda S: S.c), "open": ({}, P, lambda S: S.o), "high": ({}, P, lambda S: S.h),
     "low": ({}, P, lambda S: S.l), "volume": ({}, "volume", lambda S: S.v),
@@ -419,39 +606,61 @@ IND = {
     "ema": ({"period": (2, 250, 20, int)}, P, lambda S, period: ema(S.c, period)),
     "wma": ({"period": (2, 100, 20, int)}, P, lambda S, period: wma(S.c, period)),
     "vwap": ({}, P, i_vwap),
-    "bb_upper": ({"period": LEN, "mult": (1, 3.5, 2, float)}, P, i_bb_upper),
-    "bb_middle": ({"period": LEN, "mult": (1, 3.5, 2, float)}, P, i_bb_middle),
-    "bb_lower": ({"period": LEN, "mult": (1, 3.5, 2, float)}, P, i_bb_lower),
+    "bb_upper": ({"period": LEN, "mult": (0.5, 4, 2, float)}, P, i_bb_upper),
+    "bb_middle": ({"period": LEN, "mult": (0.5, 4, 2, float)}, P, i_bb_middle),
+    "bb_lower": ({"period": LEN, "mult": (0.5, 4, 2, float)}, P, i_bb_lower),
     "kc_upper": ({"period": LEN, "mult": (0.5, 4, 2, float)}, P, i_kc_upper),
     "kc_lower": ({"period": LEN, "mult": (0.5, 4, 2, float)}, P, i_kc_lower),
     "donchian_high": ({"period": LEN}, P, i_donchian_high),
     "donchian_low": ({"period": LEN}, P, i_donchian_low),
     "psar": ({"step": (0.01, 0.05, 0.02, float), "max_step": (0.1, 0.4, 0.2, float)}, P, i_psar),
-    "ichimoku_tenkan": ({}, P, i_ichimoku_tenkan), "ichimoku_kijun": ({}, P, i_ichimoku_kijun),
-    "ichimoku_span_a": ({}, P, i_ichimoku_span_a), "ichimoku_span_b": ({}, P, i_ichimoku_span_b),
-    "rsi": ({"period": (2, 30, 14, int)}, "osc", i_rsi),
-    "stoch_k": ({"period": (5, 30, 14, int), "smooth": (1, 5, 3, int)}, "osc", i_stoch_k),
-    "stoch_d": ({"period": (5, 30, 14, int), "smooth": (1, 5, 3, int)}, "osc", i_stoch_d),
-    "stochrsi": ({"period": (5, 30, 14, int)}, "osc", i_stochrsi),
-    "williams_r": ({"period": (5, 30, 14, int)}, "osc", i_williams_r),
-    "cci": ({"period": (10, 50, 20, int)}, "osc", i_cci),
-    "mfi": ({"period": (5, 30, 14, int)}, "osc", i_mfi),
-    "roc": ({"period": (2, 60, 10, int)}, "osc", i_roc),
-    "adx": ({"period": (7, 30, 14, int)}, "osc", i_adx),
-    "plus_di": ({"period": (7, 30, 14, int)}, "osc", i_plus_di),
-    "minus_di": ({"period": (7, 30, 14, int)}, "osc", i_minus_di),
-    "aroon_up": ({"period": (10, 50, 25, int)}, "osc", i_aroon_up),
-    "aroon_down": ({"period": (10, 50, 25, int)}, "osc", i_aroon_down),
-    "aroon_osc": ({"period": (10, 50, 25, int)}, "osc", i_aroon_osc),
-    "bb_pctb": ({"period": LEN, "mult": (1, 3.5, 2, float)}, "osc", i_bb_pctb),
-    "bb_width": ({"period": LEN, "mult": (1, 3.5, 2, float)}, "osc", i_bb_width),
-    "cmf": ({"period": (10, 40, 20, int)}, "osc", i_cmf),
-    "atr": ({"period": (5, 30, 14, int)}, "other", i_atr),
-    "atr_pct": ({"period": (5, 30, 14, int)}, "osc", i_atr_pct),
+    "ichimoku_tenkan": (ICHI, P, i_ichimoku_tenkan), "ichimoku_kijun": (ICHI, P, i_ichimoku_kijun),
+    "ichimoku_span_a": (ICHI, P, i_ichimoku_span_a), "ichimoku_span_b": (ICHI, P, i_ichimoku_span_b),
+    "ichimoku_cloud_top": (ICHI, P, i_ichimoku_cloud_top), "ichimoku_cloud_bottom": (ICHI, P, i_ichimoku_cloud_bottom),
+    "ichimoku_future_span_a": (ICHI, P, i_ichimoku_future_span_a),
+    "ichimoku_future_span_b": (ICHI, P, i_ichimoku_future_span_b),
+    "ichimoku_cloud_thickness": (ICHI, "osc", i_ichimoku_cloud_thickness),
+    "ichimoku_chikou_gap": (ICHI, "osc", i_ichimoku_chikou_gap),
+    "ichimoku_kijun_dist": (ICHI, "osc", i_ichimoku_kijun_dist),
+    "ichimoku_cloud_dist": (ICHI, "osc", i_ichimoku_cloud_dist),
+    "ichimoku_cloud_pos": (ICHI, "osc", i_ichimoku_cloud_pos),
+    "ichimoku_future_gap": (ICHI, "osc", i_ichimoku_future_gap),
+    "ttm_momentum": ({"length": (5, 60, 20, int)}, "osc", i_ttm_momentum),
+    "ttm_squeeze": ({"bb_length": (5, 60, 20, int), "bb_mult": (1, 3.5, 2, float), "kc_length": (5, 60, 20, int),
+                     "kc_mult": (0.5, 3, 1.5, float)}, "osc", i_ttm_squeeze),
+    "ha_open": ({}, P, i_ha_open), "ha_close": ({}, P, i_ha_close),
+    "ha_trend": ({"doji_pct": (0, 2, 0.05, float)}, "dir", i_ha_trend),
+    "rel_volume": ({"period": (2, 100, 20, int)}, "osc", i_rel_volume),
+    "ma_slope": ({"ma_type": (0, 2, 1, int), "period": (2, 250, 20, int), "lag": (1, 20, 1, int)}, "osc", i_ma_slope),
+    "macd_slope": ({**MACD, "lag": (1, 20, 1, int)}, "osc", i_macd_slope),
+    "vwap_dist": ({}, "osc", i_vwap_dist),
+    "donchian_mid": ({"period": LEN}, P, i_donchian_mid),
+    "donchian_pos": ({"period": LEN}, "osc", i_donchian_pos),
+    "rsi": ({"period": (2, 50, 14, int)}, "osc", i_rsi),
+    "rsi_slope": ({"period": (2, 50, 14, int), "lag": (1, 20, 1, int)}, "osc", i_rsi_slope),
+    "rsi_accel": ({"period": (2, 50, 14, int), "lag": (1, 20, 1, int)}, "osc", i_rsi_accel),
+    "stoch_k": ({"period": OSC, "smooth": (1, 10, 3, int)}, "osc", i_stoch_k),
+    "stoch_d": ({"period": OSC, "smooth": (1, 10, 3, int), "d_smooth": (1, 10, 3, int)}, "osc", i_stoch_d),
+    "stochrsi": ({"period": OSC}, "osc", i_stochrsi),
+    "williams_r": ({"period": OSC}, "osc", i_williams_r),
+    "cci": ({"period": (5, 100, 20, int)}, "osc", i_cci),
+    "mfi": ({"period": OSC}, "osc", i_mfi),
+    "roc": ({"period": (1, 120, 10, int)}, "osc", i_roc),
+    "adx": ({"period": (5, 50, 14, int)}, "osc", i_adx),
+    "plus_di": ({"period": (5, 50, 14, int)}, "osc", i_plus_di),
+    "minus_di": ({"period": (5, 50, 14, int)}, "osc", i_minus_di),
+    "aroon_up": ({"period": (5, 100, 25, int)}, "osc", i_aroon_up),
+    "aroon_down": ({"period": (5, 100, 25, int)}, "osc", i_aroon_down),
+    "aroon_osc": ({"period": (5, 100, 25, int)}, "osc", i_aroon_osc),
+    "bb_pctb": ({"period": LEN, "mult": (0.5, 4, 2, float)}, "osc", i_bb_pctb),
+    "bb_width": ({"period": LEN, "mult": (0.5, 4, 2, float)}, "osc", i_bb_width),
+    "cmf": ({"period": (5, 60, 20, int)}, "osc", i_cmf),
+    "atr": ({"period": (3, 50, 14, int)}, "other", i_atr),
+    "atr_pct": ({"period": (3, 50, 14, int)}, "osc", i_atr_pct),
     "obv": ({}, "volume", i_obv),
     "obv_ema": ({"period": LEN}, "volume", i_obv_ema),
-    "macd": ({"fast": (3, 30, 12, int), "slow": (10, 80, 26, int), "signal": (3, 20, 9, int)}, "osc", i_macd),
-    "macd_signal": ({"fast": (3, 30, 12, int), "slow": (10, 80, 26, int), "signal": (3, 20, 9, int)}, "osc", i_macd_signal),
-    "macd_hist": ({"fast": (3, 30, 12, int), "slow": (10, 80, 26, int), "signal": (3, 20, 9, int)}, "osc", i_macd_hist),
-    "supertrend": ({"period": (5, 30, 10, int), "mult": (1, 5, 3, float)}, "dir", i_supertrend),
+    "macd": (MACD, "osc", i_macd),
+    "macd_signal": (MACD, "osc", i_macd_signal),
+    "macd_hist": (MACD, "osc", i_macd_hist),
+    "supertrend": ({"period": (3, 50, 10, int), "mult": (0.5, 6, 3, float)}, "dir", i_supertrend),
 }

@@ -107,7 +107,10 @@ Tickers for this session: {', '.join(batch)}
 2. For each ticker:
    a. optionally `workshop chart SYM` to read its trend, momentum and volatility across timeframes;
    b. pick 2-4 indicator families that suit that chart (trend tickers: ma/adx/supertrend/donchian/macd;
-      ranging or mean-reverting: rsi/bollinger/stochastic/cci/williams; volume tells: obv/cmf/mfi/volume) and a
+      ranging or mean-reverting: rsi/bollinger/stochastic/cci/williams; volume tells: obv/cmf/mfi/volume/rel_volume;
+      the finer families from the old Indicator Forge: ichimoku (70 ways of reading the cloud: retests, twists,
+      stretch from the kijun, stack weakening...), ttm (squeeze fired / trend), heikin_ashi (runs, flips, strong
+      candles), ribbon (3 averages agreeing), compound (several indicators in one rule)) and a
       timeframe it has history for; add a coarser --filter timeframe when a higher-timeframe trend should agree;
       `workshop evolve SYM fam1,fam2[,fam3] --tf <tf> [--filter 1d] [--style uptrend_swing|multi_tf]`. The engine breeds
       hundreds of variants and returns the fittest. --style uptrend_swing breeds a "buy the dips, sell the spikes,

@@ -72,7 +72,188 @@ BLOCKS = {
     "fox_reversal": ("Fox reversal: sold off, RSI turned up from oversold, a higher low, back above the 10-day EMA",
                      {"selloff60": (-60, -3, -15, float), "selloff20": (-40, -2, -8, float),
                       "oversold": (10, 50, 35, float), "look": (3, 30, 10, int), "turn": (1, 20, 5, float)}),
+    # compound setups: several indicators in one rule, every setting tunable (the breeder nudges them; the Treasure
+    # Map tries several tunes of each)
+    "rsi_pullback_uptrend": ("uptrend (close above EMA(trend)) and RSI(period) below level: a dip in a rising market",
+                             {"trend": (20, 250, 100, int), "period": (2, 21, 3, int), "level": (5, 50, 25, float)}),
+    "squeeze_breakout": ("Bollinger(period, bb_mult) sat inside Keltner(period, kc_mult) in the last `within` bars "
+                         "(a squeeze) and close breaks above the upper Bollinger band",
+                         {"period": (10, 50, 20, int), "bb_mult": (1.5, 3, 2, float), "kc_mult": (1, 3, 1.5, float),
+                          "within": (1, 20, 5, int)}),
+    "bb_reversion": ("close was below the lower Bollinger band(period, mult) in the last `within` bars and closes back "
+                     "above it, with RSI(rsi_period) below level",
+                     {"period": (10, 50, 20, int), "mult": (1.5, 3, 2, float), "within": (1, 10, 3, int),
+                      "rsi_period": (2, 21, 14, int), "level": (10, 60, 40, float)}),
+    "macd_cross_below_zero": ("MACD(fast, slow, signal) crosses above its signal line while both are below zero "
+                              "(an early turn)", {"fast": (3, 20, 12, int), "slow": (15, 60, 26, int),
+                                                  "signal": (3, 15, 9, int)}),
+    "stoch_oversold_cross": ("Stochastic %K crosses above %D (period, smooth) with %K below level",
+                             {"period": (5, 30, 14, int), "smooth": (1, 5, 3, int), "level": (5, 50, 25, float)}),
+    "donchian_adx_breakout": ("close above the Donchian high(period) with ADX(adx_period) above level (a breakout in "
+                              "a real trend)", {"period": (5, 120, 20, int), "adx_period": (7, 30, 14, int),
+                                                "level": (10, 50, 20, float)}),
+    "volume_breakout": ("close above the highest high of the previous `lookback` bars on volume at least mult x its "
+                        "`vol_period`-bar average", {"lookback": (5, 120, 20, int), "vol_period": (5, 60, 20, int),
+                                                     "mult": (1, 5, 1.5, float)}),
+    "trend_dip_atr": ("uptrend (EMA(fast) above EMA(slow)) and close at least atr_mult x ATR(14) below EMA(fast)",
+                      {"fast": (5, 100, 20, int), "slow": (20, 250, 50, int), "atr_mult": (0.25, 5, 1, float)}),
+    "higher_low_bounce": ("a higher low (the lowest low of the last `bars` bars above the lowest low of the `bars` "
+                          "before) and close above the previous bar's high", {"bars": (2, 30, 5, int)}),
+    "oversold_confluence": ("at least `need` of five oscillators (period) oversold: RSI < rsi_level, Stochastic %K < "
+                            "stoch_level, Williams %R < wr_level, CCI < cci_level, MFI < mfi_level",
+                            {"period": (5, 30, 14, int), "need": (2, 5, 3, int), "rsi_level": (10, 50, 30, float),
+                             "stoch_level": (5, 50, 20, float), "wr_level": (-99, -50, -80, float),
+                             "cci_level": (-300, 0, -100, float), "mfi_level": (5, 50, 20, float)}),
+    "overbought_confluence": ("at least `need` of five oscillators (period) overbought: RSI > rsi_level, Stochastic "
+                              "%K > stoch_level, Williams %R > wr_level, CCI > cci_level, MFI > mfi_level",
+                              {"period": (5, 30, 14, int), "need": (2, 5, 3, int), "rsi_level": (50, 95, 70, float),
+                               "stoch_level": (50, 95, 80, float), "wr_level": (-50, -1, -20, float),
+                               "cci_level": (0, 300, 100, float), "mfi_level": (50, 95, 80, float)}),
+    "chandelier_exit": ("close below the highest high of the last `lookback` bars minus mult x ATR(atr_period) "
+                        "(a volatility trailing exit)", {"lookback": (5, 60, 22, int), "atr_period": (5, 30, 14, int),
+                                                         "mult": (1, 6, 3, float)}),
 }
+_IK = {"tenkan": (5, 30, 9, int), "kijun": (10, 60, 26, int), "senkou": (20, 120, 52, int),
+       "displacement": (10, 60, 26, int)}
+_STR = {"strength": (1, 3, 1, int)}
+# Ichimoku signals: the classic ways of reading the cloud, each with its three lengths tunable (classic 9 / 26 / 52)
+BLOCKS.update({
+    "ichimoku_above_cloud": ("close above the Ichimoku cloud (both spans)", dict(_IK)),
+    "ichimoku_below_cloud": ("close below the Ichimoku cloud", dict(_IK)),
+    "ichimoku_in_cloud": ("close inside the Ichimoku cloud (no trend)", dict(_IK)),
+    "ichimoku_tk_cross_up": ("tenkan crosses above kijun; strength 1 = anywhere, 2 = not below the cloud, 3 = above "
+                             "the cloud only (the strong signal)", {**_IK, **_STR}),
+    "ichimoku_tk_cross_down": ("tenkan crosses below kijun; strength 1 = anywhere, 2 = not above the cloud, 3 = below "
+                               "the cloud only", {**_IK, **_STR}),
+    "ichimoku_kumo_breakout": ("close breaks up out of the cloud (crosses above its top)", dict(_IK)),
+    "ichimoku_kumo_breakdown": ("close breaks down out of the cloud (crosses below its bottom)", dict(_IK)),
+    "ichimoku_kumo_twist_up": ("the cloud ahead turns bullish: future span A crosses above future span B", dict(_IK)),
+    "ichimoku_kumo_twist_down": ("the cloud ahead turns bearish: future span A crosses below future span B", dict(_IK)),
+    "ichimoku_chikou_up": ("the lagging span is free above: close above the close and the cloud of `kijun` bars ago",
+                           dict(_IK)),
+    "ichimoku_chikou_down": ("the lagging span is free below: close below the close and the cloud of `kijun` bars ago",
+                             dict(_IK)),
+    "ichimoku_kijun_bounce": ("above the cloud, the low touched the kijun (within touch_pct %) and close held above it",
+                              {**_IK, "touch_pct": (0, 5, 0.5, float)}),
+    "ichimoku_strong_bull": ("all bullish: close above the cloud, tenkan above kijun, the cloud ahead bullish, the "
+                             "lagging span above price; need = how many of the four", {**_IK, "need": (2, 4, 4, int)}),
+    "ichimoku_strong_bear": ("all bearish: close below the cloud, tenkan below kijun, the cloud ahead bearish, the "
+                             "lagging span below price; need = how many of the four", {**_IK, "need": (2, 4, 4, int)}),
+})
+# ---- ported from the old Indicator Forge (DreadFoxTrader 1.0): its named conditions, every number tunable ----
+_TT = {"bb_length": (5, 60, 20, int), "bb_mult": (1, 3.5, 2, float), "kc_length": (5, 60, 20, int),
+       "kc_mult": (0.5, 3, 1.5, float), "mom_length": (5, 60, 20, int)}
+_HA = {"doji_pct": (0, 2, 0.05, float)}
+_RB = {"short": (3, 100, 30, int), "medium": (5, 200, 78, int), "long": (10, 250, 190, int), "ma_type": (0, 2, 0, int),
+       "stacked": (0, 1, 1, int)}
+_BB = {"period": (5, 60, 20, int), "mult": (1, 3.5, 2, float)}
+_DC = {"period": (5, 120, 20, int), "bars": (1, 30, 5, int)}
+FORGE = {
+    # TTM Squeeze
+    "ttm_squeeze_on": ("TTM Squeeze on: Bollinger Bands inside the Keltner Channel (volatility coiled)", dict(_TT)),
+    "ttm_fired_long": ("TTM Squeeze fired up: it was on in the last `within` bars, is off now, momentum above 0",
+                       {**_TT, "within": (1, 10, 1, int)}),
+    "ttm_fired_short": ("TTM Squeeze fired down: it was on in the last `within` bars, is off now, momentum below 0",
+                        {**_TT, "within": (1, 10, 1, int)}),
+    "ttm_long_trend": ("TTM long trend: squeeze off, momentum above 0 and rising", dict(_TT)),
+    "ttm_short_trend": ("TTM short trend: squeeze off, momentum below 0 and falling", dict(_TT)),
+    "ttm_momentum_turn_up": ("TTM momentum below 0 turns up (a trough)", dict(_TT)),
+    "ttm_momentum_turn_down": ("TTM momentum above 0 turns down (a peak)", dict(_TT)),
+    # Heikin-Ashi
+    "ha_bull_run": ("the last `bars` Heikin-Ashi candles are bullish", {**_HA, "bars": (1, 10, 2, int)}),
+    "ha_bear_run": ("the last `bars` Heikin-Ashi candles are bearish", {**_HA, "bars": (1, 10, 2, int)}),
+    "ha_flip_bull": ("a bullish Heikin-Ashi candle after `bars` bearish ones", {**_HA, "bars": (1, 10, 2, int)}),
+    "ha_flip_bear": ("a bearish Heikin-Ashi candle after `bars` bullish ones", {**_HA, "bars": (1, 10, 2, int)}),
+    "ha_strong_bull": ("a bullish Heikin-Ashi candle with no lower wick (within wick_pct %): strong buying",
+                       {**_HA, "wick_pct": (0, 1, 0.05, float)}),
+    "ha_strong_bear": ("a bearish Heikin-Ashi candle with no upper wick (within wick_pct %): strong selling",
+                       {**_HA, "wick_pct": (0, 1, 0.05, float)}),
+    # moving-average ribbon (ma_type 0 = SMA, 1 = EMA, 2 = WMA)
+    "ma_ribbon_bull": ("close above the short, medium and long averages (stacked = 1: also short > medium > long)",
+                       dict(_RB)),
+    "ma_ribbon_bear": ("close below the short, medium and long averages (stacked = 1: also short < medium < long)",
+                       dict(_RB)),
+    "ma_ribbon_turn_bull": ("the ribbon turns bullish on this bar (it was not on the bar before)", dict(_RB)),
+    "ma_ribbon_turn_bear": ("the ribbon turns bearish on this bar", dict(_RB)),
+    # Ichimoku, the finer readings
+    "ichimoku_delayed_cross_up": ("a tenkan / kijun cross up in the last `lookback` bars that still holds (tenkan above "
+                                  "kijun, close above kijun)", {**_IK, "lookback": (1, 10, 3, int)}),
+    "ichimoku_delayed_cross_down": ("a tenkan / kijun cross down in the last `lookback` bars that still holds",
+                                    {**_IK, "lookback": (1, 10, 3, int)}),
+    "ichimoku_twist_near_up": ("a bullish twist is coming: the cloud ahead is bearish by less than gap_pct % and "
+                               "narrowing over `bars` bars", {**_IK, "gap_pct": (0.05, 5, 0.5, float), "bars": (1, 10, 3, int)}),
+    "ichimoku_twist_near_down": ("a bearish twist is coming: the cloud ahead is bullish by less than gap_pct % and "
+                                 "narrowing", {**_IK, "gap_pct": (0.05, 5, 0.5, float), "bars": (1, 10, 3, int)}),
+    "ichimoku_extended_above": ("close at least pct % above the cloud top (overextended)", {**_IK, "pct": (0.5, 40, 5, float)}),
+    "ichimoku_extended_below": ("close at least pct % below the cloud bottom", {**_IK, "pct": (0.5, 40, 5, float)}),
+    "ichimoku_stretched_above_kijun": ("close at least pct % above the kijun", {**_IK, "pct": (0.5, 30, 3, float)}),
+    "ichimoku_stretched_below_kijun": ("close at least pct % below the kijun", {**_IK, "pct": (0.5, 30, 3, float)}),
+    "ichimoku_kijun_flat": ("the kijun moved at most tol_pct % over `bars` bars (a magnet / equilibrium)",
+                            {**_IK, "bars": (2, 30, 5, int), "tol_pct": (0, 2, 0, float)}),
+    "ichimoku_tenkan_accel_up": ("the tenkan is rising faster than on the bar before", dict(_IK)),
+    "ichimoku_tenkan_accel_down": ("the tenkan is falling faster than on the bar before", dict(_IK)),
+    "ichimoku_deep_in_cloud": ("close deep inside the cloud: within `band` of its middle (0.5 = anywhere inside)",
+                               {**_IK, "band": (0.05, 0.5, 0.25, float)}),
+    "ichimoku_shallow_entry_from_above": ("price dipped from above the cloud just into it (its top `depth` part)",
+                                          {**_IK, "depth": (0.05, 0.5, 0.25, float)}),
+    "ichimoku_shallow_entry_from_below": ("price rose from below the cloud just into it (its bottom `depth` part)",
+                                          {**_IK, "depth": (0.05, 0.5, 0.25, float)}),
+    "ichimoku_exit_momentum_up": ("close breaks above the cloud with momentum: up at least min_pct % over `bars` bars",
+                                  {**_IK, "bars": (1, 10, 3, int), "min_pct": (0, 15, 1, float)}),
+    "ichimoku_exit_momentum_down": ("close breaks below the cloud with momentum: down at least min_pct % over `bars` bars",
+                                    {**_IK, "bars": (1, 10, 3, int), "min_pct": (0, 15, 1, float)}),
+    "ichimoku_retest_hold": ("broke above the cloud in the last `within` bars, stayed above, and now tests its top (low "
+                             "within touch_pct %) and holds", {**_IK, "within": (2, 30, 10, int), "touch_pct": (0, 3, 0.5, float)}),
+    "ichimoku_retest_fail": ("broke below the cloud in the last `within` bars, stayed below, and now tests its bottom "
+                             "and fails", {**_IK, "within": (2, 30, 10, int), "touch_pct": (0, 3, 0.5, float)}),
+    "ichimoku_cloud_reject_bullish": ("above the cloud, the low touched its top (within touch_pct %) and close held above",
+                                      {**_IK, "touch_pct": (0, 3, 0.3, float)}),
+    "ichimoku_cloud_reject_bearish": ("below the cloud, the high touched its bottom (within touch_pct %) and close stayed "
+                                      "below", {**_IK, "touch_pct": (0, 3, 0.3, float)}),
+    "ichimoku_kijun_reject_bearish": ("below the cloud, the high touched the kijun (within touch_pct %) and close stayed "
+                                      "below it", {**_IK, "touch_pct": (0, 5, 0.5, float)}),
+    "ichimoku_chikou_blocked": ("the lagging span runs into past price: close inside the high-low range around the bar "
+                                "`displacement` ago (+- width bars): congestion", {**_IK, "width": (0, 10, 2, int)}),
+    "ichimoku_thin_to_thick": ("the cloud ahead was thinner than thin_pct % in the last `bars` bars and is now thicker "
+                               "than thick_pct % (a new trend gathering)",
+                               {**_IK, "thin_pct": (0.1, 5, 1, float), "thick_pct": (0.5, 20, 3, float),
+                                "bars": (2, 60, 20, int)}),
+    "ichimoku_cloud_expanding": ("the cloud ahead is getting thicker over `bars` bars", {**_IK, "bars": (1, 20, 3, int)}),
+    "ichimoku_cloud_contracting": ("the cloud ahead is getting thinner over `bars` bars", {**_IK, "bars": (1, 20, 3, int)}),
+    "ichimoku_bull_to_neutral": ("price was above the cloud in the last `bars` bars and is inside it now",
+                                 {**_IK, "bars": (1, 20, 5, int)}),
+    "ichimoku_bear_to_neutral": ("price was below the cloud in the last `bars` bars and is inside it now",
+                                 {**_IK, "bars": (1, 20, 5, int)}),
+    "ichimoku_bull_stack_weakening": ("all four bullish readings held in the last `bars` bars; now fewer than `need` do",
+                                      {**_IK, "bars": (1, 20, 3, int), "need": (2, 4, 4, int)}),
+    "ichimoku_bear_stack_weakening": ("all four bearish readings held in the last `bars` bars; now fewer than `need` do",
+                                      {**_IK, "bars": (1, 20, 3, int), "need": (2, 4, 4, int)}),
+    # Bollinger
+    "bb_squeeze_release_up": ("the bands were narrower than squeeze_pct % in the last `within` bars, are widening now, "
+                              "close above the middle", {**_BB, "squeeze_pct": (1, 40, 8, float), "within": (1, 30, 10, int)}),
+    "bb_squeeze_release_down": ("the bands were narrower than squeeze_pct % in the last `within` bars, are widening now, "
+                                "close below the middle", {**_BB, "squeeze_pct": (1, 40, 8, float), "within": (1, 30, 10, int)}),
+    "bb_band_walk_up": ("walking the upper band: at least `need` of the last `bars` highs reached it",
+                        {**_BB, "bars": (2, 10, 3, int), "need": (1, 10, 2, int)}),
+    "bb_band_walk_down": ("walking the lower band: at least `need` of the last `bars` lows reached it",
+                          {**_BB, "bars": (2, 10, 3, int), "need": (1, 10, 2, int)}),
+    # VWAP (intraday; on daily bars it reads the typical price)
+    "vwap_pullback_hold": ("above VWAP for the previous `bars` closes, the low pulled back to within max_pullback_pct % "
+                           "of it and close held above", {"bars": (1, 30, 5, int), "max_pullback_pct": (0, 3, 0.3, float)}),
+    "vwap_reclaim": ("close back above VWAP after `bars` closes below it", {"bars": (1, 30, 3, int)}),
+    "vwap_loss": ("close below VWAP after `bars` closes above it", {"bars": (1, 30, 3, int)}),
+    "vwap_band": ("close within band_pct % of VWAP (no stretch either way)", {"band_pct": (0.05, 5, 0.5, float)}),
+    # Donchian channel trend (its midline over `bars` bars)
+    "donchian_up_above_mid": ("the channel rises and close is in its upper half (strength)", dict(_DC)),
+    "donchian_up_below_mid": ("the channel rises and close dipped into its lower half (a pullback in an uptrend)", dict(_DC)),
+    "donchian_down_above_mid": ("the channel falls and close bounced into its upper half (a rally in a downtrend)", dict(_DC)),
+    "donchian_down_below_mid": ("the channel falls and close is in its lower half (weakness)", dict(_DC)),
+}
+BLOCKS.update(FORGE)
+ICHIMOKU = tuple(k for k in BLOCKS if k.startswith("ichimoku_"))
+COMPOUND = ("rsi_pullback_uptrend", "squeeze_breakout", "bb_reversion", "macd_cross_below_zero", "stoch_oversold_cross",
+            "donchian_adx_breakout", "volume_breakout", "trend_dip_atr", "higher_low_bounce", "oversold_confluence",
+            "overbought_confluence", "chandelier_exit")
 EXIT = {"stop_pct": (0, 30, 0, float), "atr_stop": (0, 10, 0, float), "target_pct": (0, 100, 0, float),
         "trail_pct": (0, 30, 0, float), "trail_after_pct": (0, 50, 0, float), "time_stop_bars": (0, 500, 0, int)}
 # Hunter's Patience exit (Fox Classic): once the best gain >= act_atr x ATR%, trail at peak - k x ATR with k by
@@ -483,7 +664,7 @@ class Series:
         key = json.dumps(r, sort_keys=True)
         if key not in self._m:
             ps, _, fn = ta.IND[r["ind"]]
-            v = fn(self, **{k: r[k] for k in ps})
+            v = fn(self, **{k: r.get(k, d[2]) for k, d in ps.items()})   # a setting added later: its default
             sc = r.get("scale")
             self._m[key] = [None if x is None else x * sc for x in v] if sc else v
         return self._m[key]
@@ -709,6 +890,351 @@ class Series:
             return r >= c["min_pct"] if b == "return_over" else r <= c["max_pct"]
         if b == "inside_day":
             return h[i] <= h[i - 1] and l[i] >= l[i - 1]
+        if b in COMPOUND:
+            return self._compound(b, c, i)
+        if b in FORGE:
+            return self._forge(b, c, i)
+        if b in ICHIMOKU:
+            return self._ichimoku(b, c, i)
+        raise ValueError(f"unknown block {b}")
+
+    def _v(self, i, ind, **ps):
+        x = self.ind({"ind": ind, **ps})
+        return x[i] if 0 <= i < len(x) else None
+
+    def _ichi(self, ik: dict, j: int) -> dict | None:
+        """The Ichimoku picture at bar j: cloud, where price is (1 above / 0 in / -1 below), lines, the cloud ahead,
+        the lagging span (1 free above / -1 free below / 0), and the four bullish / bearish votes."""
+        if j < 1:
+            return None
+        V = lambda name, k=j: self._v(k, "ichimoku_" + name, **ik)
+        top, bot = V("cloud_top"), V("cloud_bottom")
+        tk, kj = V("tenkan"), V("kijun")
+        if None in (top, bot, tk, kj):
+            return None
+        cl, d = self.c, ik["displacement"]
+        where = 1 if cl[j] > top else -1 if cl[j] < bot else 0
+        fa, fb = V("future_span_a"), V("future_span_b")
+        chik = 0
+        if j >= d:
+            ptop, pbot = V("cloud_top", j - d), V("cloud_bottom", j - d)
+            if ptop is not None and pbot is not None:
+                chik = 1 if cl[j] > cl[j - d] and cl[j] > ptop else -1 if cl[j] < cl[j - d] and cl[j] < pbot else 0
+        ahead = 0 if fa is None or fb is None else (1 if fa > fb else -1 if fa < fb else 0)
+        bull = sum([where == 1, tk > kj, ahead == 1, chik == 1])
+        bear = sum([where == -1, tk < kj, ahead == -1, chik == -1])
+        return {"top": top, "bot": bot, "tk": tk, "kj": kj, "where": where, "chik": chik, "bull": bull, "bear": bear}
+
+    def _forge(self, b: str, c: dict, i: int) -> bool:
+        h, l, cl, V = self.h, self.l, self.c, self._v
+        if b.startswith("ttm_"):
+            sq = {k: c[k] for k in ("bb_length", "bb_mult", "kc_length", "kc_mult")}
+            s, m = (lambda j: V(j, "ttm_squeeze", **sq)), (lambda j: V(j, "ttm_momentum", length=c["mom_length"]))
+            s1, m1, m0 = s(i), m(i), m(i - 1)
+            if s1 is None or m1 is None:
+                return False
+            if b == "ttm_squeeze_on":
+                return s1 == 1
+            if b in ("ttm_fired_long", "ttm_fired_short"):
+                was = any(s(j) == 1 for j in range(max(0, i - c["within"]), i))
+                return was and s1 == 0 and (m1 > 0 if b.endswith("long") else m1 < 0)
+            if m0 is None:
+                return False
+            if b == "ttm_long_trend":
+                return s1 == 0 and m1 > 0 and m1 > m0
+            if b == "ttm_short_trend":
+                return s1 == 0 and m1 < 0 and m1 < m0
+            m00 = m(i - 2)
+            if m00 is None:
+                return False
+            if b == "ttm_momentum_turn_up":
+                return m1 < 0 and m1 > m0 and m0 <= m00
+            return m1 > 0 and m1 < m0 and m0 >= m00                    # ttm_momentum_turn_down
+        if b.startswith("ha_"):
+            tr_ = self.ind({"ind": "ha_trend", "doji_pct": c["doji_pct"]})
+            if b in ("ha_bull_run", "ha_bear_run"):
+                n, want = c["bars"], (1 if b == "ha_bull_run" else -1)
+                return i >= n - 1 and all(tr_[j] == want for j in range(i - n + 1, i + 1))
+            if b in ("ha_flip_bull", "ha_flip_bear"):
+                n, want = c["bars"], (1 if b == "ha_flip_bull" else -1)
+                return i >= n and tr_[i] == want and all(tr_[j] == -want for j in range(i - n, i))
+            ho, hc = self.ind({"ind": "ha_open"})[i], self.ind({"ind": "ha_close"})[i]
+            w = c["wick_pct"] / 100
+            if b == "ha_strong_bull":
+                return tr_[i] == 1 and min(l[i], ho, hc) >= ho * (1 - w)
+            return tr_[i] == -1 and max(h[i], ho, hc) <= ho * (1 + w)        # ha_strong_bear
+        if b.startswith("ma_ribbon_"):
+            kind = ("sma", "ema", "wma")[c["ma_type"]]
+
+            def state(j):
+                xs = [V(j, kind, period=min(c[k], 100) if kind == "wma" else c[k]) for k in ("short", "medium", "long")]
+                if j < 0 or None in xs:
+                    return 0
+                s_, m_, l_ = xs
+                if cl[j] > max(xs) and (not c["stacked"] or s_ > m_ > l_):
+                    return 1
+                if cl[j] < min(xs) and (not c["stacked"] or s_ < m_ < l_):
+                    return -1
+                return 0
+            now = state(i)
+            if b == "ma_ribbon_bull":
+                return now == 1
+            if b == "ma_ribbon_bear":
+                return now == -1
+            return now == (1 if b.endswith("bull") else -1) and state(i - 1) != now
+        if b.startswith("ichimoku_"):
+            ik = {k: c.get(k, d[2]) for k, d in _IK.items()}
+            x = self._ichi(ik, i)
+            if x is None:
+                return False
+            I = lambda name, j=i: V(j, "ichimoku_" + name, **ik)
+            if b in ("ichimoku_delayed_cross_up", "ichimoku_delayed_cross_down"):
+                up = b.endswith("up")
+                for j in range(max(1, i - c["lookback"] + 1), i + 1):
+                    t0, t1, k0, k1 = I("tenkan", j - 1), I("tenkan", j), I("kijun", j - 1), I("kijun", j)
+                    if None not in (t0, t1, k0, k1) and ((t1 > k1 and t0 <= k0) if up else (t1 < k1 and t0 >= k0)):
+                        return (x["tk"] > x["kj"] and cl[i] > x["kj"]) if up else (x["tk"] < x["kj"] and cl[i] < x["kj"])
+                return False
+            if b in ("ichimoku_twist_near_up", "ichimoku_twist_near_down"):
+                g1, g0 = I("future_gap"), I("future_gap", i - c["bars"])
+                if g1 is None or g0 is None:
+                    return False
+                if b.endswith("up"):
+                    return -c["gap_pct"] < g1 < 0 and g1 > g0
+                return 0 < g1 < c["gap_pct"] and g1 < g0
+            if b in ("ichimoku_extended_above", "ichimoku_extended_below"):
+                dd = I("cloud_dist")
+                return dd is not None and (dd >= c["pct"] if b.endswith("above") else dd <= -c["pct"])
+            if b in ("ichimoku_stretched_above_kijun", "ichimoku_stretched_below_kijun"):
+                dd = I("kijun_dist")
+                return dd is not None and (dd >= c["pct"] if "above" in b else dd <= -c["pct"])
+            if b == "ichimoku_kijun_flat":
+                k0 = I("kijun", i - c["bars"])
+                return k0 is not None and bool(k0) and abs(x["kj"] / k0 - 1) * 100 <= c["tol_pct"]
+            if b in ("ichimoku_tenkan_accel_up", "ichimoku_tenkan_accel_down"):
+                t0, t00 = I("tenkan", i - 1), I("tenkan", i - 2)
+                if t0 is None or t00 is None:
+                    return False
+                d1, d0 = x["tk"] - t0, t0 - t00
+                return (d1 > 0 and d1 > d0) if b.endswith("up") else (d1 < 0 and d1 < d0)
+            pos = I("cloud_pos")
+            if b == "ichimoku_deep_in_cloud":
+                return x["where"] == 0 and pos is not None and abs(pos - 0.5) <= c["band"]
+            if b in ("ichimoku_shallow_entry_from_above", "ichimoku_shallow_entry_from_below"):
+                p0 = self._ichi(ik, i - 1)
+                if p0 is None or x["where"] != 0 or pos is None:
+                    return False
+                if b.endswith("above"):
+                    return p0["where"] == 1 and pos >= 1 - c["depth"]
+                return p0["where"] == -1 and pos <= c["depth"]
+            if b in ("ichimoku_exit_momentum_up", "ichimoku_exit_momentum_down"):
+                p0 = self._ichi(ik, i - 1)
+                n = c["bars"]
+                if p0 is None or i < n or not cl[i - n]:
+                    return False
+                r = (cl[i] / cl[i - n] - 1) * 100
+                if b.endswith("up"):
+                    return x["where"] == 1 and p0["where"] != 1 and r >= c["min_pct"]
+                return x["where"] == -1 and p0["where"] != -1 and r <= -c["min_pct"]
+            if b in ("ichimoku_retest_hold", "ichimoku_retest_fail"):
+                up, tp = b.endswith("hold"), c["touch_pct"] / 100
+                if x["where"] != (1 if up else -1):
+                    return False
+                if not (l[i] <= x["top"] * (1 + tp) if up else h[i] >= x["bot"] * (1 - tp)):
+                    return False
+                for j in range(i - 1, max(0, i - c["within"]) - 1, -1):     # back to the break, staying outside
+                    y, y0 = self._ichi(ik, j), self._ichi(ik, j - 1)
+                    if y is None or y0 is None or y["where"] != (1 if up else -1):
+                        return False
+                    if y0["where"] != y["where"]:
+                        return True
+                return False
+            if b == "ichimoku_cloud_reject_bullish":
+                return x["where"] == 1 and l[i] <= x["top"] * (1 + c["touch_pct"] / 100)
+            if b == "ichimoku_cloud_reject_bearish":
+                return x["where"] == -1 and h[i] >= x["bot"] * (1 - c["touch_pct"] / 100)
+            if b == "ichimoku_kijun_reject_bearish":
+                return x["where"] == -1 and h[i] >= x["kj"] * (1 - c["touch_pct"] / 100) and cl[i] < x["kj"]
+            if b == "ichimoku_chikou_blocked":
+                k, w = i - ik["displacement"], c["width"]
+                if k - w < 0:
+                    return False
+                lo_, hi_ = min(l[k - w:min(i, k + w) + 1]), max(h[k - w:min(i, k + w) + 1])
+                return lo_ <= cl[i] <= hi_
+            if b in ("ichimoku_thin_to_thick", "ichimoku_cloud_expanding", "ichimoku_cloud_contracting"):
+                g = lambda j: (abs(v) if (v := I("future_gap", j)) is not None else None)
+                g1 = g(i)
+                if g1 is None:
+                    return False
+                if b == "ichimoku_thin_to_thick":
+                    return g1 >= c["thick_pct"] and any((v := g(j)) is not None and v <= c["thin_pct"]
+                                                        for j in range(max(0, i - c["bars"]), i))
+                g0 = g(i - c["bars"])
+                return g0 is not None and (g1 > g0 if b.endswith("expanding") else g1 < g0)
+            if b in ("ichimoku_bull_to_neutral", "ichimoku_bear_to_neutral"):
+                want = 1 if "bull" in b else -1
+                return x["where"] == 0 and any((y := self._ichi(ik, j)) is not None and y["where"] == want
+                                               for j in range(max(1, i - c["bars"]), i))
+            if b in ("ichimoku_bull_stack_weakening", "ichimoku_bear_stack_weakening"):
+                key = "bull" if "bull" in b else "bear"
+                return x[key] < c["need"] and any((y := self._ichi(ik, j)) is not None and y[key] == 4
+                                                  for j in range(max(1, i - c["bars"]), i))
+        if b.startswith("bb_"):
+            ps = {"period": c["period"], "mult": c["mult"]}
+            if b in ("bb_squeeze_release_up", "bb_squeeze_release_down"):
+                w1, w0, mid = V(i, "bb_width", **ps), V(i - 1, "bb_width", **ps), V(i, "bb_middle", **ps)
+                if None in (w1, w0, mid) or w1 <= w0:
+                    return False
+                was = any((w := V(j, "bb_width", **ps)) is not None and w * 100 <= c["squeeze_pct"]
+                          for j in range(max(0, i - c["within"]), i))
+                return was and (cl[i] > mid if b.endswith("up") else cl[i] < mid)
+            n = c["bars"]
+            if i < n - 1:
+                return False
+            if b == "bb_band_walk_up":
+                return sum(1 for j in range(i - n + 1, i + 1) if (u := V(j, "bb_upper", **ps)) is not None and h[j] >= u) >= min(c["need"], n)
+            return sum(1 for j in range(i - n + 1, i + 1) if (u := V(j, "bb_lower", **ps)) is not None and l[j] <= u) >= min(c["need"], n)
+        if b.startswith("vwap_"):
+            vw = self.ind({"ind": "vwap"})
+            if b == "vwap_band":
+                return bool(vw[i]) and abs(cl[i] / vw[i] - 1) * 100 <= c["band_pct"]
+            n = c["bars"]
+            if i < n or vw[i] is None:
+                return False
+            prev = range(i - n, i)
+            if b == "vwap_pullback_hold":
+                return all(cl[j] > vw[j] for j in prev) and l[i] <= vw[i] * (1 + c["max_pullback_pct"] / 100) and cl[i] > vw[i]
+            if b == "vwap_reclaim":
+                return all(cl[j] < vw[j] for j in prev) and cl[i] > vw[i]
+            return all(cl[j] > vw[j] for j in prev) and cl[i] < vw[i]       # vwap_loss
+        if b.startswith("donchian_"):
+            m1, m0 = V(i, "donchian_mid", period=c["period"]), V(i - c["bars"], "donchian_mid", period=c["period"])
+            hi_, lo_ = V(i, "donchian_high", period=c["period"]), V(i, "donchian_low", period=c["period"])
+            if None in (m1, m0, hi_, lo_) or not lo_ <= cl[i] <= hi_:          # inside the channel
+                return False
+            rising = m1 > m0
+            if b.startswith("donchian_up") and not rising or b.startswith("donchian_down") and not m1 < m0:
+                return False
+            return cl[i] > m1 if b.endswith("above_mid") else cl[i] < m1
+        raise ValueError(f"unknown block {b}")
+
+    def _ichimoku(self, b: str, c: dict, i: int) -> bool:
+        ik = {k: c.get(k, d[2]) for k, d in _IK.items()}
+        V, cl = (lambda j, name: self._v(j, "ichimoku_" + name, **ik)), self.c
+        top, bot = V(i, "cloud_top"), V(i, "cloud_bottom")
+        if top is None or bot is None:
+            return False
+        where = 1 if cl[i] > top else -1 if cl[i] < bot else 0        # above / inside / below the cloud
+        if b == "ichimoku_above_cloud":
+            return where == 1
+        if b == "ichimoku_below_cloud":
+            return where == -1
+        if b == "ichimoku_in_cloud":
+            return where == 0
+        if b in ("ichimoku_tk_cross_up", "ichimoku_tk_cross_down"):
+            t0, t1, k0, k1 = V(i - 1, "tenkan"), V(i, "tenkan"), V(i - 1, "kijun"), V(i, "kijun")
+            if None in (t0, t1, k0, k1):
+                return False
+            up = b.endswith("up")
+            cross = (t1 > k1 and t0 <= k0) if up else (t1 < k1 and t0 >= k0)
+            s = c["strength"]
+            ok = s == 1 or (s == 2 and where != (-1 if up else 1)) or (s == 3 and where == (1 if up else -1))
+            return cross and ok
+        if b in ("ichimoku_kumo_breakout", "ichimoku_kumo_breakdown"):
+            p_top, p_bot = V(i - 1, "cloud_top"), V(i - 1, "cloud_bottom")
+            if p_top is None or p_bot is None:
+                return False
+            return (cl[i] > top and cl[i - 1] <= p_top) if b.endswith("breakout") else (cl[i] < bot and cl[i - 1] >= p_bot)
+        if b in ("ichimoku_kumo_twist_up", "ichimoku_kumo_twist_down"):
+            a0, a1, b0, b1 = V(i - 1, "future_span_a"), V(i, "future_span_a"), V(i - 1, "future_span_b"), V(i, "future_span_b")
+            if None in (a0, a1, b0, b1):
+                return False
+            return (a1 > b1 and a0 <= b0) if b.endswith("up") else (a1 < b1 and a0 >= b0)
+        k = ik["displacement"]
+        chik = None
+        if i >= k:
+            ptop, pbot = V(i - k, "cloud_top"), V(i - k, "cloud_bottom")
+            if ptop is not None and pbot is not None:
+                chik = 1 if cl[i] > cl[i - k] and cl[i] > ptop else -1 if cl[i] < cl[i - k] and cl[i] < pbot else 0
+        if b == "ichimoku_chikou_up":
+            return chik == 1
+        if b == "ichimoku_chikou_down":
+            return chik == -1
+        tk, kj = V(i, "tenkan"), V(i, "kijun")
+        if tk is None or kj is None:
+            return False
+        if b == "ichimoku_kijun_bounce":
+            return where == 1 and self.l[i] <= kj * (1 + c["touch_pct"] / 100) and cl[i] > kj
+        if b in ("ichimoku_strong_bull", "ichimoku_strong_bear"):
+            fa, fb = V(i, "future_span_a"), V(i, "future_span_b")
+            s = 1 if b.endswith("bull") else -1
+            votes = [where == s, (tk > kj) if s == 1 else (tk < kj),
+                     fa is not None and fb is not None and ((fa > fb) if s == 1 else (fa < fb)), chik == s]
+            return sum(votes) >= c["need"]
+        raise ValueError(f"unknown block {b}")
+
+    def _compound(self, b: str, c: dict, i: int) -> bool:
+        h, l, cl, V = self.h, self.l, self.c, self._v
+        if b == "rsi_pullback_uptrend":
+            e, r = V(i, "ema", period=c["trend"]), V(i, "rsi", period=c["period"])
+            return i >= c["trend"] and None not in (e, r) and cl[i] > e and r < c["level"]
+        if b == "squeeze_breakout":
+            p, w = c["period"], c["within"]
+            if i < p + w:
+                return False
+            bu = V(i, "bb_upper", period=p, mult=c["bb_mult"])
+            if bu is None or cl[i] <= bu:
+                return False
+            for k in range(i - w, i):
+                a, d = V(k, "bb_upper", period=p, mult=c["bb_mult"]), V(k, "bb_lower", period=p, mult=c["bb_mult"])
+                ku, kl = V(k, "kc_upper", period=p, mult=c["kc_mult"]), V(k, "kc_lower", period=p, mult=c["kc_mult"])
+                if None not in (a, d, ku, kl) and a < ku and d > kl:
+                    return True
+            return False
+        if b == "bb_reversion":
+            p, m = c["period"], c["mult"]
+            if i < p + c["within"]:
+                return False
+            lo, r = V(i, "bb_lower", period=p, mult=m), V(i, "rsi", period=c["rsi_period"])
+            if None in (lo, r) or cl[i] <= lo or r >= c["level"]:
+                return False
+            return any((x := V(k, "bb_lower", period=p, mult=m)) is not None and cl[k] < x
+                       for k in range(i - c["within"], i))
+        if b == "macd_cross_below_zero":
+            ps = dict(fast=c["fast"], slow=max(c["slow"], c["fast"] + 1), signal=c["signal"])
+            m0, m1, s0, s1 = V(i - 1, "macd", **ps), V(i, "macd", **ps), V(i - 1, "macd_signal", **ps), V(i, "macd_signal", **ps)
+            return None not in (m0, m1, s0, s1) and m1 > s1 and m0 <= s0 and m1 < 0 and s1 < 0
+        if b == "stoch_oversold_cross":
+            ps = dict(period=c["period"], smooth=c["smooth"])
+            k0, k1, d0, d1 = V(i - 1, "stoch_k", **ps), V(i, "stoch_k", **ps), V(i - 1, "stoch_d", **ps), V(i, "stoch_d", **ps)
+            return None not in (k0, k1, d0, d1) and k1 > d1 and k0 <= d0 and k1 < c["level"]
+        if b == "donchian_adx_breakout":
+            dh, a = V(i, "donchian_high", period=c["period"]), V(i, "adx", period=c["adx_period"])
+            return None not in (dh, a) and cl[i] > dh and a > c["level"]
+        if b == "volume_breakout":
+            lb = c["lookback"]
+            if i < max(lb, c["vol_period"]) + 1:
+                return False
+            av = self.avg_vol(c["vol_period"])[i - 1]
+            return cl[i] > max(h[i - lb:i]) and bool(av) and self.v[i] >= c["mult"] * av
+        if b == "trend_dip_atr":
+            f, s, a = V(i, "ema", period=c["fast"]), V(i, "ema", period=c["slow"]), self.atr(14)[i]
+            return i >= c["slow"] and None not in (f, s, a) and f > s and cl[i] <= f - c["atr_mult"] * a
+        if b == "higher_low_bounce":
+            n = c["bars"]
+            if i < 2 * n:
+                return False
+            return min(l[i - n + 1:i + 1]) > min(l[i - 2 * n + 1:i - n + 1]) and cl[i] > h[i - 1]
+        if b in ("oversold_confluence", "overbought_confluence"):
+            p = c["period"]
+            vals = ((V(i, "rsi", period=min(p, 30)), c["rsi_level"]), (V(i, "stoch_k", period=p, smooth=3), c["stoch_level"]),
+                    (V(i, "williams_r", period=p), c["wr_level"]), (V(i, "cci", period=max(p, 10)), c["cci_level"]),
+                    (V(i, "mfi", period=p), c["mfi_level"]))
+            low = b == "oversold_confluence"
+            return sum(1 for x, lv in vals if x is not None and (x < lv if low else x > lv)) >= c["need"]
+        if b == "chandelier_exit":
+            lb, a = c["lookback"], self.atr(c["atr_period"])[i]
+            return i >= lb and a is not None and cl[i] < max(h[i - lb + 1:i + 1]) - c["mult"] * a
         raise ValueError(f"unknown block {b}")
 
     def all(self, conds: list, i: int) -> bool:
@@ -841,7 +1367,18 @@ IND_NAMES = {
     "bb_width": "Bollinger band width", "kc_upper": "upper Keltner channel", "kc_lower": "lower Keltner channel",
     "donchian_high": "Donchian high (prior bars)", "donchian_low": "Donchian low (prior bars)", "psar": "Parabolic SAR",
     "ichimoku_tenkan": "Ichimoku tenkan", "ichimoku_kijun": "Ichimoku kijun", "ichimoku_span_a": "Ichimoku cloud span A",
-    "ichimoku_span_b": "Ichimoku cloud span B", "rsi": "RSI", "stoch_k": "Stochastic %K", "stoch_d": "Stochastic %D",
+    "ichimoku_span_b": "Ichimoku cloud span B", "ichimoku_cloud_top": "top of the Ichimoku cloud",
+    "ichimoku_cloud_bottom": "bottom of the Ichimoku cloud", "ichimoku_future_span_a": "Ichimoku future span A (the cloud ahead)",
+    "ichimoku_future_span_b": "Ichimoku future span B (the cloud ahead)", "ichimoku_cloud_thickness": "Ichimoku cloud thickness %",
+    "ichimoku_chikou_gap": "Ichimoku lagging span vs price %", "rsi_slope": "RSI slope (its rate of change)",
+    "rsi_accel": "RSI acceleration (its slope's change)", "rsi": "RSI",
+    "ichimoku_kijun_dist": "% stretched from the Ichimoku kijun", "ichimoku_cloud_dist": "% outside the Ichimoku cloud",
+    "ichimoku_cloud_pos": "position in the Ichimoku cloud (0 bottom, 1 top)",
+    "ichimoku_future_gap": "Ichimoku cloud ahead, span A - B %", "ttm_momentum": "TTM Squeeze momentum",
+    "ttm_squeeze": "TTM Squeeze on (1) / off (0)", "ha_open": "Heikin-Ashi open", "ha_close": "Heikin-Ashi close",
+    "ha_trend": "Heikin-Ashi candle (+1 bull / -1 bear / 0 doji)", "rel_volume": "relative volume",
+    "ma_slope": "moving-average slope %", "macd_slope": "MACD slope", "vwap_dist": "% from VWAP",
+    "donchian_mid": "Donchian midline", "donchian_pos": "position in the Donchian channel", "stoch_k": "Stochastic %K", "stoch_d": "Stochastic %D",
     "stochrsi": "Stochastic RSI", "williams_r": "Williams %R", "cci": "CCI", "mfi": "Money Flow Index",
     "roc": "rate of change", "adx": "ADX (trend strength)", "plus_di": "+DI (buying pressure)",
     "minus_di": "-DI (selling pressure)", "aroon_up": "Aroon up", "aroon_down": "Aroon down", "aroon_osc": "Aroon oscillator",

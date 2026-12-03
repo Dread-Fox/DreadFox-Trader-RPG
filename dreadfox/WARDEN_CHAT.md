@@ -32,6 +32,17 @@ the Fox's at night.
   Fox's forge decides: it is crowned only if its evidence clears the bar (at least 10 trades, 3 out-of-sample,
   positive out-of-sample, clearly better than the champion).
 
+- **The finer indicators** (from the old Indicator Forge, every number tunable; `workshop families`, `workshop
+  blocks`): TTM Squeeze (on, fired long/short, trend, momentum turns), Heikin-Ashi (runs, flips, strong candles),
+  relative volume, the moving-average ribbon (short/medium/long, SMA/EMA/WMA, stacked) and average / MACD / RSI
+  slopes, Ichimoku read every classic way with its four lengths (tenkan, kijun, senkou, displacement): price vs the
+  cloud, TK crosses by strength and delayed crosses, kumo breakouts, retests that hold or fail, twists and twists
+  coming, the lagging span free or blocked, stretch from the kijun or the cloud, deep / shallow in the cloud,
+  thin-to-thick and expanding clouds, stacks forming and weakening; Bollinger squeeze releases and band walks; VWAP
+  pullback holds, reclaims and losses; Donchian channel trends with price above / below the midline. The breeder
+  also wraps about a third of its conditions in logic (within N bars, held for N bars, not, any of two), so it can
+  find sequences ("a squeeze fired in the last 5 bars, and now a Heikin-Ashi flip") and vetoes. Build what the user
+  describes from these exactly; nest them with the logic blocks below.
 - **Rules with memory and preconditions** (see `workshop blocks`): `all`, `any`, `not`, `within N bars`,
   `held_for N bars` combine any blocks; trend rules take `min_slope`. A sell rule can have a precondition:
   `armed` (once the arm blocks have held since the buy, sell when the then blocks hold; it stays armed) or `all`

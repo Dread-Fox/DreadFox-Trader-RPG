@@ -50,7 +50,7 @@ def test_validate_rejects_and_clamps():
         recipes.validate({"entry": [{"block": "inside_day"}], "exit": {}})
     r = recipes.validate({"entry": [{"block": "compare", "left": {"ind": "rsi", "period": 999}, "op": "<", "right": 30}],
                           "exit": {"target_pct": 500, "time_stop_days": 7}})
-    assert r["entry"][0]["left"]["period"] == 30 and r["exit"]["target_pct"] == 100 and r["exit"]["time_stop_bars"] == 7
+    assert r["entry"][0]["left"]["period"] == 50 and r["exit"]["target_pct"] == 100 and r["exit"]["time_stop_bars"] == 7
 
 
 def test_gid_ignores_names():

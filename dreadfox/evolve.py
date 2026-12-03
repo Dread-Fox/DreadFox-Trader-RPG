@@ -29,16 +29,25 @@ import time
 from dreadfox import backtest, recipes, ta
 
 FAMILIES = {
-    "rsi": "RSI oversold/overbought and level crosses", "stochastic": "Stochastic %K/%D",
+    "rsi": "RSI oversold/overbought, level crosses, and its derivative (slope, acceleration)", "stochastic": "Stochastic %K/%D",
     "stochrsi": "Stochastic RSI", "williams": "Williams %R", "cci": "Commodity Channel Index",
     "mfi": "Money Flow Index (volume-weighted RSI)", "roc": "Rate of change / momentum",
     "adx": "ADX trend strength and +DI/-DI", "aroon": "Aroon up/down/oscillator",
-    "macd": "MACD line/signal/histogram", "ma": "SMA/EMA/WMA: price vs average, average crosses, slope",
-    "bollinger": "Bollinger Bands: band touches, %B, squeeze", "keltner": "Keltner Channels",
-    "donchian": "Donchian channel breakouts", "psar": "Parabolic SAR", "ichimoku": "Ichimoku cloud and lines",
+    "macd": "MACD line/signal/histogram and its slope", "ma": "SMA/EMA/WMA: price vs average, average crosses, slope",
+    "bollinger": "Bollinger Bands: band touches, %B, squeeze, squeeze releases, band walks", "keltner": "Keltner Channels",
+    "donchian": "Donchian channel breakouts, its rising / falling midline with price above / below it, position in it", "psar": "Parabolic SAR",
+    "ichimoku": "Ichimoku: price vs the cloud, TK crosses (by strength), kumo breakouts and twists, the lagging span, "
+                "kijun bounces, the all-bullish signal; every length tunable",
     "obv": "On-balance volume vs its average", "cmf": "Chaikin Money Flow", "volume": "volume surges",
     "atr": "volatility regime (ATR % of price)", "supertrend": "Supertrend direction",
-    "vwap": "VWAP (intraday) / typical price", "price_action": "dips from highs, bounces, gaps, streaks, inside days",
+    "vwap": "VWAP (intraday) / typical price: crosses, pullback holds, reclaims, losses, stretch from it", "price_action": "dips from highs, bounces, gaps, streaks, inside days",
+    "ttm": "TTM Squeeze: squeeze on, fired long / short, long / short trend, momentum turns and crosses",
+    "heikin_ashi": "Heikin-Ashi candles: bullish / bearish runs, flips, strong candles without a wick",
+    "rel_volume": "relative volume: this bar's volume against its average (spikes, droughts, rising)",
+    "ribbon": "moving-average ribbon (short / medium / long, SMA / EMA / WMA, stacked or not) and average slopes",
+    "compound": "compound setups, several indicators in one tunable rule: RSI pullback in an uptrend, squeeze "
+                "breakout, Bollinger reversion, MACD turn below zero, Stochastic oversold cross, Donchian+ADX "
+                "breakout, volume breakout, ATR dip in a trend, higher-low bounce, oscillator confluence, chandelier exit",
 }
 # typical move sizes per timeframe, for exit genes (target / trail %)
 MOVE = {"1m": (0.1, 1.0), "5m": (0.15, 2.0), "10m": (0.2, 3.0), "30m": (0.3, 5.0), "1h": (0.5, 8.0), "1d": (2.0, 20.0)}
@@ -53,15 +62,107 @@ def C(left, op, right, tf=None):
     return {**c, "tf": tf} if tf else c
 
 
+def _rblock(b: str, rnd, **fixed) -> dict:
+    """A named block (recipes.BLOCKS) at random settings within its ranges; `fixed` pins some of them."""
+    c = {"block": b}
+    for k, (lo, hi, df, typ) in recipes.BLOCKS[b][1].items():
+        c[k] = fixed[k] if k in fixed else (rnd.randint(int(lo), int(hi)) if typ is int else round(rnd.uniform(lo, hi), 2))
+    return c
+
+
+def _ik(rnd) -> dict:
+    """Ichimoku lengths: classic 9/26/52/26 half the time, else other lengths (shared by a whole condition)."""
+    if rnd.random() < 0.5:
+        return {}
+    k = rnd.randint(20, 40)
+    return dict(tenkan=rnd.randint(6, 20), kijun=k, senkou=rnd.randint(40, 90), displacement=k if rnd.random() < 0.6
+                else rnd.randint(15, 40))
+
+
+def _forge_blocks(prefix: str) -> list:
+    return [b for b in recipes.FORGE if b.startswith(prefix)]
+
+
+# the old Indicator Forge's conditions (recipes.FORGE) per family: (share of draws, generator)
+def _forge_templates(fam: str, rnd: random.Random):
+    u, ri, ch = rnd.uniform, rnd.randint, rnd.choice
+    if fam == "ttm":
+        if rnd.random() < 0.7:
+            return _rblock(ch(_forge_blocks("ttm_")), rnd, bb_mult=2.0 if rnd.random() < 0.5 else round(u(1.5, 2.5), 2),
+                           kc_mult=1.5 if rnd.random() < 0.5 else round(u(1, 2.2), 2))
+        x = R("ttm_momentum", length=ri(10, 30))
+        return ch([C(x, "crosses_above", 0), C(x, "crosses_below", 0), C(x, ">", round(u(0, 3), 2))])
+    if fam == "heikin_ashi":
+        if rnd.random() < 0.8:
+            return _rblock(ch(_forge_blocks("ha_")), rnd, doji_pct=round(u(0, 0.3), 3),
+                           wick_pct=round(u(0, 0.2), 3), bars=ri(1, 4))
+        return C(R("ha_close"), "crosses_above", R("ha_open"))
+    if fam == "rel_volume":
+        x = R("rel_volume", period=ri(5, 50))
+        return ch([C(x, ">", round(u(1.2, 4), 2)), C(x, "<", round(u(0.3, 0.8), 2)), C(x, "crosses_above", round(u(1.2, 3), 2)),
+                   {"block": "trend", "ind": x, "dir": "rising", "bars": ri(2, 5)}])
+    if fam == "ribbon":
+        if rnd.random() < 0.7:
+            s = ri(5, 40)
+            m = ri(s + 5, 120)
+            return _rblock(ch(_forge_blocks("ma_ribbon_")), rnd, short=s, medium=m, long=ri(m + 10, 250),
+                           ma_type=ri(0, 2), stacked=ri(0, 1))
+        x = R("ma_slope", ma_type=ri(0, 2), period=ri(10, 100), lag=ri(1, 10))
+        return ch([C(x, ">", round(u(0, 1.5), 3)), C(x, "<", -round(u(0, 1.5), 3)), C(x, "crosses_above", 0)])
+    if fam == "ichimoku" and rnd.random() < 0.5:
+        m = _ik(rnd)
+        if rnd.random() < 0.75:
+            return _rblock(ch([b for b in recipes.ICHIMOKU if b in recipes.FORGE]), rnd, **m)
+        L = lambda n: R(n, **m)
+        return ch([C(L("ichimoku_kijun_dist"), ">", round(u(0.5, 10), 1)), C(L("ichimoku_kijun_dist"), "<", -round(u(0.5, 10), 1)),
+                   C(L("ichimoku_cloud_dist"), ">", round(u(0, 15), 1)), C(L("ichimoku_cloud_pos"), "<", round(u(0.2, 0.8), 2)),
+                   C(L("ichimoku_future_gap"), "crosses_above", 0), C(L("ichimoku_future_gap"), ">", round(u(0, 5), 2)),
+                   {"block": "trend", "ind": L("ichimoku_kijun"), "dir": ch(["rising", "falling"]), "bars": ri(2, 10)},
+                   {"block": "trend", "ind": L("ichimoku_tenkan"), "dir": "rising", "bars": ri(1, 5)}])
+    if fam == "bollinger" and rnd.random() < 0.35:
+        return _rblock(ch(_forge_blocks("bb_")), rnd, period=ri(10, 40))
+    if fam == "vwap" and rnd.random() < 0.45:
+        if rnd.random() < 0.6:
+            return _rblock(ch(_forge_blocks("vwap_")), rnd, bars=ri(1, 12))
+        x = R("vwap_dist")
+        return ch([C(x, ">", round(u(0.3, 3), 2)), C(x, "<", -round(u(0.3, 3), 2))])
+    if fam == "donchian" and rnd.random() < 0.45:
+        if rnd.random() < 0.6:
+            return _rblock(ch(_forge_blocks("donchian_")), rnd, period=ri(10, 60), bars=ri(2, 15))
+        x = R("donchian_pos", period=ri(10, 60))
+        return ch([C(x, "<", round(u(0.1, 0.5), 2)), C(x, ">", round(u(0.5, 0.95), 2)),
+                   {"block": "trend", "ind": R("donchian_mid", period=ri(10, 60)), "dir": "rising", "bars": ri(2, 10)}])
+    if fam == "macd" and rnd.random() < 0.3:
+        x = R("macd_slope", fast=ri(5, 15), slow=ri(18, 40), signal=ri(5, 12), lag=ri(1, 5))
+        return ch([C(x, "crosses_above", 0), C(x, ">", round(u(0, 0.3), 3)), C(x, "<", -round(u(0, 0.3), 3))])
+    if fam == "ma" and rnd.random() < 0.2:
+        x = R("ma_slope", ma_type=ri(0, 2), period=ri(5, 200), lag=ri(1, 10))
+        return ch([C(x, ">", round(u(0, 1), 3)), C(x, "crosses_above", 0)])
+    if fam == "volume" and rnd.random() < 0.4:
+        return C(R("rel_volume", period=ri(5, 50)), ">", round(u(1.2, 3.5), 2))
+    return None
+
+
 def _templates(fam: str, rnd: random.Random):
     """One random condition for an indicator family."""
+    c = _forge_templates(fam, rnd)
+    return c if c is not None else _templates_base(fam, rnd)
+
+
+def _templates_base(fam: str, rnd: random.Random):
     u, ri, ch = rnd.uniform, rnd.randint, rnd.choice
     p = lambda lo, hi: ri(lo, hi)
     if fam == "rsi":
         n = p(2, 21)
+        lag = p(1, 5)
         return ch([C(R("rsi", period=n), "<", round(u(8, 40))), C(R("rsi", period=n), ">", round(u(55, 85))),
                    C(R("rsi", period=n), "crosses_above", round(u(20, 45))),
-                   C(R("rsi", period=n), "crosses_below", round(u(55, 80)))])
+                   C(R("rsi", period=n), "crosses_below", round(u(55, 80))),
+                   # the RSI's derivative: turning up / down, and how hard (slope), speeding up (acceleration)
+                   C(R("rsi_slope", period=n, lag=lag), "crosses_above", 0),
+                   C(R("rsi_slope", period=n, lag=lag), ">", round(u(2, 15), 1)),
+                   C(R("rsi_slope", period=n, lag=lag), "<", -round(u(2, 15), 1)),
+                   C(R("rsi_accel", period=n, lag=lag), "crosses_above", 0)])
     if fam == "stochastic":
         n, sm = p(5, 21), p(1, 4)
         k, d = R("stoch_k", period=n, smooth=sm), R("stoch_d", period=n, smooth=sm)
@@ -121,9 +222,24 @@ def _templates(fam: str, rnd: random.Random):
     if fam == "psar":
         m = dict(step=round(u(0.01, 0.04), 3), max_step=round(u(0.1, 0.3), 2))
         return ch([C(R("close"), ">", R("psar", **m)), C(R("close"), "crosses_above", R("psar", **m))])
-    if fam == "ichimoku":
-        return ch([C(R("close"), ">", R("ichimoku_span_b")), C(R("close"), ">", R("ichimoku_span_a")),
-                   C(R("ichimoku_tenkan"), "crosses_above", R("ichimoku_kijun")), C(R("close"), ">", R("ichimoku_kijun"))])
+    if fam == "ichimoku":                                  # classic 9/26/52 half the time, else other lengths
+        m = {} if rnd.random() < 0.5 else dict(tenkan=p(6, 20), kijun=p(20, 40), senkou=p(40, 90))
+        if rnd.random() < 0.55:                            # one of the Ichimoku signals (recipes.ICHIMOKU)
+            b = ch(recipes.ICHIMOKU)
+            c = {"block": b, **m}
+            if "strength" in recipes.BLOCKS[b][1]:
+                c["strength"] = p(1, 3)
+            if "need" in recipes.BLOCKS[b][1]:
+                c["need"] = p(3, 4)
+            if "touch_pct" in recipes.BLOCKS[b][1]:
+                c["touch_pct"] = round(u(0, 2), 2)
+            return c
+        return ch([C(R("close"), ">", R("ichimoku_cloud_top", **m)), C(R("close"), "<", R("ichimoku_cloud_bottom", **m)),
+                   C(R("ichimoku_tenkan", **m), "crosses_above", R("ichimoku_kijun", **m)),
+                   C(R("close"), ">", R("ichimoku_kijun", **m)),
+                   C(R("ichimoku_future_span_a", **m), ">", R("ichimoku_future_span_b", **m)),
+                   C(R("ichimoku_chikou_gap", **m), ">", round(u(0, 10), 1)),
+                   C(R("ichimoku_cloud_thickness", **m), ">", round(u(0.5, 8), 1))])
     if fam == "obv":
         return ch([C(R("obv"), ">", R("obv_ema", period=p(10, 50))),
                    {"block": "trend", "ind": R("obv"), "dir": "rising", "bars": p(2, 10)}])
@@ -141,6 +257,12 @@ def _templates(fam: str, rnd: random.Random):
     if fam == "vwap":
         return ch([C(R("close"), ">", R("vwap")), C(R("close"), "crosses_above", R("vwap")),
                    C(R("close"), "<", R("vwap", scale=round(u(0.98, 0.999), 3)))])
+    if fam == "compound":                                  # a compound setup at random settings within its ranges
+        b = ch(recipes.COMPOUND)
+        c = {"block": b}
+        for k, (lo, hi, df, typ) in recipes.BLOCKS[b][1].items():
+            c[k] = ri(int(lo), int(hi)) if typ is int else round(u(lo, hi), 2)
+        return c
     if fam == "price_action":
         return ch([{"block": "dip_from_high", "lookback": p(5, 40), "min_pct": round(u(2, 12), 1), "max_pct": 40},
                    {"block": "close_above_prior_high"}, {"block": "gap_down", "min_pct": round(u(0.5, 4), 1)},
@@ -366,13 +488,16 @@ class Seed:
     def spike(self, rnd):
         return swing(rnd.choice(self.swing_fams), "high", rnd)
 
-    def cond(self, rnd):
-        if self.style == "multi_tf":
-            return self.mtf_cond(rnd)
+    def plain(self, rnd):
         c = _templates(rnd.choice(self.families), rnd)
         if self.filters and c["block"] in ("compare", "trend") and rnd.random() < 0.35:
             c = {**c, "tf": rnd.choice(self.filters)}
         return c
+
+    def cond(self, rnd):
+        if self.style == "multi_tf":
+            return self.mtf_cond(rnd)
+        return logic(self.plain(rnd), rnd, lambda: self.plain(rnd))
 
     def exit(self, rnd) -> dict:
         lo, hi = MOVE[self.tf]
@@ -418,10 +543,69 @@ def _jitter(x, rnd):
     if isinstance(x, bool):
         return x
     if isinstance(x, int):
-        return max(1, x + rnd.choice([-1, 1]) * max(1, round(abs(x) * 0.2)))
+        return max(0, x + rnd.choice([-1, 1]) * max(1, round(abs(x) * 0.2)))   # recipes.validate clamps to the range
     if isinstance(x, float):
         return round(x * rnd.uniform(0.8, 1.2) if x else rnd.uniform(-0.05, 0.05), 4)
     return x
+
+
+LOGIC_P = 0.3                     # share of new conditions the breeder wraps in logic (finer patterns)
+
+
+def logic(c: dict, rnd, more) -> dict:
+    """Sometimes wrap a condition in logic, so the breeder can find patterns that a single reading cannot express:
+    within N bars (it happened recently: an event, then the trigger later), held for N bars (it has lasted), not (it
+    must not hold: a veto, the old forge's block side), any of two (either reading will do). more() draws another."""
+    if rnd.random() >= LOGIC_P or c.get("block") in ("any", "all", "not", "within", "held_for"):
+        return c
+    k = rnd.random()
+    if k < 0.4:
+        return {"block": "within", "bars": rnd.randint(2, 12), "of": c}
+    if k < 0.6:
+        return {"block": "held_for", "bars": rnd.randint(2, 6), "of": c}
+    if k < 0.8:
+        return {"block": "not", "of": c}
+    return {"block": "any", "of": [c, more()]}
+
+
+def _leaves(c: dict) -> list:
+    """Every condition inside c (c itself first, then nested ones): the places a number can be nudged."""
+    out = [c]
+    for k in ("of", "arm", "then"):
+        v = c.get(k)
+        for x in (v if isinstance(v, list) else [v] if isinstance(v, dict) else []):
+            out += _leaves(x)
+    return out
+
+
+def _nudge(c: dict, rnd):
+    """Change one number in condition c (or a condition nested in it). In a comparison of two lines that share a
+    setting (e.g. both Ichimoku spans' lengths), the setting moves on both sides together."""
+    leaf = rnd.choice(_leaves(c))
+    if leaf["block"] == "compare":
+        if isinstance(leaf["right"], (int, float)) and not isinstance(leaf["right"], bool) and rnd.random() < 0.6:
+            leaf["right"] = round(leaf["right"] * rnd.uniform(0.85, 1.15) + rnd.uniform(-1, 1), 3)
+            return
+        refs = [leaf["left"]] + ([leaf["right"]] if isinstance(leaf["right"], dict) else [])
+        ref = rnd.choice(refs)
+        ks = [k for k in ref if k not in ("ind",)]
+        if ks:
+            k = rnd.choice(ks)
+            old, new = ref[k], _jitter(ref[k], rnd)
+            for r_ in refs:
+                if r_ is ref or (k in r_ and r_[k] == old and k != "scale"):
+                    r_[k] = new
+        return
+    if leaf["block"] == "trend":
+        ks = [k for k in leaf["ind"] if k != "ind"] + ["bars"]
+        k = rnd.choice(ks)
+        tgt = leaf if k == "bars" else leaf["ind"]
+        tgt[k] = _jitter(tgt[k], rnd)
+        return
+    ks = [k for k, v in leaf.items() if k not in ("block", "dir", "ind", "tf") and isinstance(v, (int, float))]
+    if ks:
+        k = rnd.choice(ks)
+        leaf[k] = _jitter(leaf[k], rnd)
 
 
 def mutate(r: dict, seed: Seed, rnd) -> dict:
@@ -430,22 +614,10 @@ def mutate(r: dict, seed: Seed, rnd) -> dict:
     if seed.style == "multi_tf" and rnd.random() < 0.45 and seed.mutate_mtf(r, rnd):
         return seed.repair(r, rnd)
     op = rnd.random()
-    if op < 0.35:                                         # nudge a number
-        c = rnd.choice(ent)
-        if c["block"] == "compare":
-            if isinstance(c["right"], (int, float)) and not isinstance(c["right"], bool):
-                c["right"] = round(c["right"] * rnd.uniform(0.85, 1.15) + rnd.uniform(-1, 1), 3)
-            else:
-                ref = rnd.choice([c["left"], c["right"]] if isinstance(c["right"], dict) else [c["left"]])
-                ks = [k for k in ref if k not in ("ind",)]
-                if ks:
-                    k = rnd.choice(ks)
-                    ref[k] = _jitter(ref[k], rnd)
-        else:
-            ks = [k for k in c if k not in ("block", "dir", "ind", "tf")]
-            if ks:
-                k = rnd.choice(ks)
-                c[k] = _jitter(c[k], rnd)
+    if op < 0.35:                                         # nudge a number (nested ones too)
+        _nudge(rnd.choice(ent), rnd)
+        if r["exit"].get("exit_on") and rnd.random() < 0.25:
+            _nudge(rnd.choice(r["exit"]["exit_on"]), rnd)
     elif op < 0.55:                                       # swap a condition (within its role)
         i = rnd.randrange(len(ent))
         if seed.style == "uptrend_swing":

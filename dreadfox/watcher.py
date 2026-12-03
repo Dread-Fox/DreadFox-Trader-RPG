@@ -22,6 +22,7 @@ Run as a service: .venv/bin/python -m dreadfox.watcher
 import json
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -48,6 +49,13 @@ def _band(pct: float, base: float, step: float) -> int:
 def _mark(pct: float, marks: list) -> float:
     hit = [m for m in sorted(marks) if abs(pct) >= m]
     return (hit[-1] if pct > 0 else -hit[-1]) if hit else 0.0
+
+
+def _news_triggers(t: dict, watch: set) -> dict:
+    """The news that may wake the Fox: nothing unless triggers.news_wakes_fox is on. The sweep is taken either way,
+    so switching it on later does not wake him for old headlines."""
+    fresh = _news_for(watch)
+    return fresh if t.get("news_wakes_fox", False) else {}
 
 
 def evaluate(st: dict, cfg: dict, quotes: dict, positions: dict, raids: list, news: dict) -> list:
@@ -246,13 +254,36 @@ def _fetch(rh, symbols):
     return quotes
 
 
-def _news(rh, symbols):
-    out = {}
-    for s in symbols:
-        items = rh.get_news(s) or []
-        out[s] = [{"id": n.get("uuid") or n.get("url"), "title": n.get("title", ""),
-                   "published_at": n.get("published_at", "")} for n in items[:20]]
-    return out
+_NEWS = {"result": None, "lock": threading.Lock()}
+
+
+def _news_desk(broker):
+    """The news desk, around the clock and weekends included (not only in the active hours): every
+    triggers.poll_news_sec it sweeps the whole universe into the news store (dreadfox/news.py), which every Fox loop
+    and the Scanner page read. The main loop takes the latest sweep for its news triggers."""
+    from dreadfox import news
+    while True:
+        wait = 300
+        try:
+            wait = int(game.cfg()["triggers"].get("poll_news_sec", 300))
+            broker.login()
+            r = news.sweep(broker.rh, log=lambda m: print(f"watcher: {m}", flush=True))
+            with _NEWS["lock"]:
+                _NEWS["result"] = r
+        except Exception as e:
+            print(f"watcher: news sweep failed {type(e).__name__}: {e}", flush=True)
+            wait = min(wait, 120)
+        time.sleep(max(60, wait))
+
+
+def _news_for(symbols) -> dict:
+    """The latest sweep's headlines for these tickers (each sweep is handed over once), for watcher.evaluate."""
+    with _NEWS["lock"]:
+        r, _NEWS["result"] = _NEWS["result"], None
+    if not r:
+        return {}
+    want = set(symbols)
+    return {s: v for s, v in r["by_symbol"].items() if s in want}
 
 
 def _load_state(today: str) -> dict:
@@ -268,7 +299,7 @@ def main():
     TRIG_DIR.mkdir(parents=True, exist_ok=True)
     proc = None
     pending = []
-    last_news = 0.0
+    threading.Thread(target=_news_desk, args=(broker,), daemon=True, name="news-desk").start()
     logged_in = False
     last_ward_check = 0.0
     while True:
@@ -372,11 +403,10 @@ def main():
                 gadget_exec.tick(broker, positions, quotes, log=lambda m: print(f"watcher: {m}", flush=True))
             except Exception as e:
                 print(f"watcher: enchanted-item error {type(e).__name__}: {e}", flush=True)
-            news = {}
-            if time.time() - last_news >= t["poll_news_sec"]:
-                news = _news(rh, sorted(set(positions) | {r["symbol"] for r in raids}))
-                last_news = time.time()
-            pending += evaluate(st, cfg, quotes, positions, raids, news)
+            # news on holdings / open raids wakes the Fox only with triggers.news_wakes_fox (off: the user,
+            # 2026-12-02); otherwise the news desk keeps it and his next loop gets it (news.md --for-run)
+            watch = set(positions) | {r["symbol"] for r in raids}
+            pending += evaluate(st, cfg, quotes, positions, raids, _news_triggers(t, watch))
         except Exception as e:
             print(f"watcher: poll error {type(e).__name__}: {e}", flush=True)
             if "401" in str(e) or "login" in str(e).lower():

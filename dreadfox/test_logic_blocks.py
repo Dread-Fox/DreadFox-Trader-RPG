@@ -98,3 +98,92 @@ def test_a_dip_buy_does_not_switch_on_a_trail_that_was_not_running():
     t = _run({"tf": "1d", "entry": [C(CL, "<", 101)], "exit": {"trail_pct": 2, "trail_after_pct": 3, "max_layers": 2}},
              path)["trade_list"][0]
     assert t["layers"] == 2 and t["px_out"] > 100
+
+
+def test_compound_setups_are_tunable_rules():
+    import random
+    from dreadfox import evolve, recipes
+    bars = []
+    px = 100.0
+    rnd = random.Random(2)
+    for k in range(400):
+        o = px
+        px = max(5.0, px * (1 + rnd.gauss(0.0005, 0.02)))
+        bars.append({"date": f"2024-{1 + k // 28 % 12:02d}-{1 + k % 28:02d}", "open": o, "high": max(o, px) * 1.01,
+                     "low": min(o, px) * 0.99, "close": px, "volume": 1e6 * (1 + rnd.random())})
+    ms = recipes.Multi({"1d": bars}, "1d")
+    for b in recipes.COMPOUND:
+        c = recipes._cond({"block": b})                       # every setting has a default and a range
+        assert set(c) - {"block"} == set(recipes.BLOCKS[b][1])
+        assert isinstance(sum(ms.check(c, i) for i in range(len(bars))), int)
+    assert recipes._cond({"block": "trend_dip_atr", "atr_mult": 99})["atr_mult"] == 5     # clamped to its range
+    c = evolve._templates("compound", random.Random(1))
+    assert c["block"] in recipes.COMPOUND and recipes._cond(c)
+
+
+def test_rsi_derivative_and_ichimoku_signals():
+    import random
+    from dreadfox import recipes, ta
+    rnd, bars, px = random.Random(5), [], 100.0
+    for k in range(300):
+        o = px
+        px = max(5.0, px * (1 + rnd.gauss(0.001, 0.02)))
+        bars.append({"date": f"2024-{1 + k // 28 % 12:02d}-{1 + k % 28:02d}", "open": o, "high": max(o, px) * 1.01,
+                     "low": min(o, px) * 0.99, "close": px, "volume": 1e6})
+    ms = recipes.Multi({"1d": bars}, "1d")
+    S = ms.b
+    r, s = S.ind({"ind": "rsi", "period": 14}), S.ind({"ind": "rsi_slope", "period": 14, "lag": 3})
+    assert s[100] == r[100] - r[97]
+    a = S.ind({"ind": "rsi_accel", "period": 14, "lag": 3})
+    assert a[100] == s[100] - s[97]
+    n = len(bars)
+    where = [sum(ms.check(recipes._cond({"block": b}), i) for b in ("ichimoku_above_cloud", "ichimoku_below_cloud",
+                                                                    "ichimoku_in_cloud")) for i in range(n)]
+    assert set(where[100:]) == {1}                      # every bar is exactly one of above / in / below the cloud
+    for b in recipes.ICHIMOKU:                          # every length tunable
+        assert {"tenkan", "kijun", "senkou"} <= set(recipes._cond({"block": b, "kijun": 30}))
+    top = S.ind({"ind": "ichimoku_cloud_top", "tenkan": 9, "kijun": 26, "senkou": 52})
+    sa, sb = S.ind({"ind": "ichimoku_span_a"}), S.ind({"ind": "ichimoku_span_b"})
+    assert top[200] == max(sa[200], sb[200])
+
+
+def _walk_bars(n=420, seed=9):
+    import random
+    rnd, bars, px = random.Random(seed), [], 100.0
+    for k in range(n):
+        o = px
+        px = max(5.0, px * (1 + rnd.gauss(0.0008, 0.02)))
+        bars.append({"date": f"2023-{1 + k // 28 % 12:02d}-{1 + k % 28:02d}", "open": o, "high": max(o, px) * 1.01,
+                     "low": min(o, px) * 0.99, "close": px, "volume": 1e6 * (0.5 + rnd.random())})
+    return bars
+
+
+def test_the_old_forge_conditions_all_run_and_tune():
+    from dreadfox import recipes
+    ms = recipes.Multi({"1d": _walk_bars()}, "1d")
+    assert len(recipes.FORGE) >= 50
+    for b, (_, ps) in recipes.FORGE.items():
+        c = recipes._cond({"block": b})
+        assert set(c) - {"block"} == set(ps)
+        fired = sum(ms.check(c, i) for i in range(len(ms.b.bars)))
+        assert isinstance(fired, int)
+    # displacement is its own Ichimoku setting; the default reads exactly the classic cloud
+    S = ms.b
+    assert S.ind({"ind": "ichimoku_span_a"}) == S.ind(recipes._ref({"ind": "ichimoku_span_a"}))
+    assert S.ind({"ind": "ichimoku_span_a", "displacement": 30}) != S.ind({"ind": "ichimoku_span_a"})
+
+
+def test_the_breeder_wraps_conditions_in_logic_and_nudges_nested_numbers():
+    import random
+    from dreadfox import evolve, recipes
+    s = evolve.Seed(["ichimoku", "ttm", "heikin_ashi", "ribbon", "rel_volume"], "1d", [], "free")
+    rnd = random.Random(1)
+    kinds = {s.cond(rnd)["block"] for _ in range(300)}
+    assert {"within", "held_for", "not", "any"} <= kinds
+    c = {"block": "within", "bars": 5, "of": {"block": "compare", "left": {"ind": "ichimoku_future_span_a", "kijun": 26},
+                                              "op": ">", "right": {"ind": "ichimoku_future_span_b", "kijun": 26}}}
+    for _ in range(60):
+        evolve._nudge(c, rnd)
+        inner = c["of"]
+        assert inner["left"].get("kijun") == inner["right"].get("kijun")    # shared settings move together
+    recipes.validate({"tf": "1d", "entry": [c], "exit": {"trail_pct": 5}})

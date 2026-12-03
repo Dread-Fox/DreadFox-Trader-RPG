@@ -842,6 +842,12 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/battle": lambda: battle_view(q.get("sym")), "/api/warden": lambda: warden_view(),
                 "/api/workshop": lambda: workshop_view(),
                 "/api/results": lambda: results_view(q.get("src", "champion"), q.get("sym", "")),
+                "/api/news": lambda: __import__("dreadfox.news", fromlist=["view"]).view(
+                    limit=200, symbol=(q.get("sym") or "").upper() or None),
+                "/api/treasure": lambda: __import__("dreadfox.treasure", fromlist=["chart"]).chart(
+                    q.get("sym", ""), q.get("tf", "1d")),
+                "/api/treasure_status": lambda: __import__("dreadfox.treasure", fromlist=["status"]).status(
+                    q.get("sym", ""), q.get("tf", "1d")),
                 "/api/job": lambda: JOBS.get(q.get("id", ""), {"state": "unknown"}),
                 "/api/hunt_pending": lambda: __import__("dreadfox.warden_study", fromlist=["pending"]).pending(),
                 "/api/accounts": lambda: accounts_view(),
@@ -876,6 +882,9 @@ class Handler(BaseHTTPRequestHandler):
             name = path[len("/api/"):]
             if name == "item":
                 return self._send(200, item_action(body))
+            if name == "news/sweep":
+                from dreadfox import news
+                return self._send(200, {"ok": True, "job": _job("news sweep", lambda: news.sweep()["stats"])})
             if name == "scanner/rescan":
                 from dreadfox import scanner
                 return self._send(200, {"ok": True, "job": _job("rescan", lambda: bool(scanner.scan()))})
@@ -888,6 +897,18 @@ class Handler(BaseHTTPRequestHandler):
                 from dreadfox import workshop
                 return self._send(200, {"ok": True, "job": _job("lab tune", workshop.lab_tune, body["symbol"].upper(),
                                                                by="user")})
+            if name.startswith("treasure/"):
+                from dreadfox import treasure
+                sym, tf = body["symbol"].upper(), body.get("tf", "1d")
+                if name == "treasure/marks":
+                    m = treasure.save_marks(sym, tf, body.get("buys") or [], body.get("sells") or [])
+                    return self._send(200, {"ok": True, **m, "live": treasure.live(sym, tf, m["buys"], m["sells"],
+                                                                                    int(body.get("tol", 2)))})
+                if name == "treasure/search":
+                    return self._send(200, treasure.start(sym, tf, float(body.get("budget") or 60), int(body.get("tol", 2))))
+                if name == "treasure/save":
+                    rec = treasure.save(sym, tf, int(body["rank"]))
+                    return self._send(200, {"ok": True, "id": rec["id"], "message": treasure.saved_message(rec)})
             if name == "workshop/handin":
                 from dreadfox import kinds, workshop
                 rec = json.loads((workshop.LAB / f"{body['lab_id']}.json").read_text())

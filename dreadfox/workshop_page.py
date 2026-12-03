@@ -227,9 +227,18 @@ class WorkshopPage:
         self.btn_hand = tk.Button(bar, text="Hand in…", bg=BG, fg=TEXT, font=F(10), command=self._hand_in,
                                   state="disabled")
         self.btn_hand.pack(side="left", padx=px(6))
+        tk.Button(bar, text="🗺 Treasure Map…", bg=BG, fg=GOLD, font=F(10),
+                  command=self._treasure).pack(side="left", padx=(0, px(6)))
         self.tool_msg = tk.Label(bar, text="", bg=PANEL, fg=MUTED, font=F(9), anchor="w")
         self.tool_msg.pack(side="left", padx=px(6))
         self._tfs()
+
+    def _treasure(self):
+        """Mark your own buys and sells on the chart; the search finds the indicator combinations closest to them."""
+        from dreadfox import treasure_page
+        sym = self.v_sym.get().strip().upper()
+        if sym:
+            treasure_page.open_map(self.app, sym, self.v_tf.get() or "1d")
 
     def _build_detail(self, parent):
         F, px = self.F, self.app.px

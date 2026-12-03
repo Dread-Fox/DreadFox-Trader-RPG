@@ -245,7 +245,38 @@ async function scanner() {
   h += `<div class="card"><h2>Quick strikes</h2>` + (s.quick_strikes.length ? table(["Ticker", "Sector", ["Hit rate", 1], ["Touches", 1], "Ready"], s.quick_strikes.map(x =>
         `<tr><td><b>${esc(x.symbol)}</b></td><td>${esc(x.sector)}</td><td class="num">${x.hit_rate == null ? "–" : Math.round(x.hit_rate * (x.hit_rate <= 1 ? 100 : 1)) + "%"}</td>
          <td class="num">${x.touches ?? "–"}</td><td>${x.ready ? '<span class="good">yes</span>' : '<span class="muted">no</span>'}</td></tr>`)) : `<div class="muted">No quick-strike candidates.</div>`) + `</div></div>`;
+  h += `<div class="card" id="news-card"><div class="muted small">Loading the news…</div></div>`;
   $("#main").innerHTML = h;
+  newsCard();
+}
+let newsSym = "", newsBusy = false;
+async function newsCard() {
+  let v; try { v = await get("news" + (newsSym ? "?sym=" + encodeURIComponent(newsSym) : "")); }
+  catch (e) { const c = $("#news-card"); if (c) c.innerHTML = `<span class="err">News unavailable: ${esc(e.message)}</span>`; return; }
+  const c = $("#news-card"); if (!c) return;
+  const sw = v.sweep || {}, age = sw.ts ? (Date.now() - Date.parse(sw.ts)) / 60000 : null;
+  const bad = !sw.ts || sw.error_count || age > 30;
+  const st = sw.ts ? `${sw.tickers} tickers swept ${Math.round(age)} min ago · ${sw.fetched} headlines, ${sw.new} new · ${v.stored} kept (14 days)` +
+      (sw.error_count ? ` · ⚠ ${sw.error_count} tickers failed` : "") + (age > 30 ? " · ⚠ STALE: is the watcher running?" : "")
+    : "no sweep yet: the watcher sweeps every few minutes (or Check now)";
+  c.innerHTML = `<div class="row"><h2 style="margin:0">📰 Latest news across the universe</h2>
+      <div class="btns"><label class="small">Ticker <input id="news-sym" value="${esc(newsSym)}" style="width:90px" autocapitalize="characters"
+        onchange="newsSym=this.value.trim().toUpperCase();newsCard()"></label>
+      <button class="sm" onclick="newsSweep(this)" ${newsBusy ? "disabled" : ""}>${newsBusy ? "Checking…" : "Check now"}</button></div></div>
+    <div class="small ${bad ? "warn" : "muted"}" style="margin:4px 0 6px">${esc(st)}. <span class="muted">Gold = a ticker you hold or have an open raid on. News doesn't wake the Fox:
+      it waits here, and every loop gets the news since his previous one.</span></div>` +
+    (v.items.length ? `<div class="scroll" style="max-height:520px">` + table(["Published", "Tickers", "Source", "Headline"], v.items.map(x =>
+      `<tr${x.watched ? ' class="gold"' : ""}><td class="small" style="white-space:nowrap">${esc(new Date(Date.parse(x.published_at)).toLocaleString(undefined, {weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"}))}</td>
+       <td class="small">${esc(x.symbols.slice(0, 5).join(", "))}</td><td class="small muted">${esc(x.source)}</td>
+       <td>${x.url ? `<a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer" style="color:inherit">${esc(x.title)}</a>` : esc(x.title)}
+         ${x.summary ? `<div class="small muted">${esc(x.summary.slice(0, 220))}${x.summary.length > 220 ? "…" : ""}</div>` : ""}</td></tr>`)) + `</div>`
+      : `<div class="muted">No headlines${newsSym ? " for " + esc(newsSym) : ""} yet.</div>`);
+}
+async function newsSweep(btn) {
+  newsBusy = true; btn.disabled = true; btn.textContent = "Checking…";
+  try { const r = await post("news/sweep"); await job(r.job, j => { if (j.state === "failed") alert("News check failed: " + j.error); }); }
+  catch (e) { alert(e.message); }
+  newsBusy = false; if (tab === "scanner") newsCard();
 }
 async function rescan(btn) {
   scanBusy = true; btn.disabled = true; btn.textContent = "Scanning…";
@@ -603,6 +634,12 @@ async function workshop() {
     <div class="card"><h2>Workshop log</h2><div class="scroll" style="max-height:330px">` +
       w.events.map(e => `<div class="small" style="padding:3px 0;border-bottom:1px solid var(--edge)"><span class="muted">${when(e.ts)} · ${esc(e.by)} · ${esc(e.cmd)}</span>
         ${e.symbol ? `<b>${esc(e.symbol)}</b>` : ""} ${esc(e.text)}</div>`).join("") + `</div></div></div>`;
+  h += `<div class="card"><h2>🗺 Treasure Map: work backwards from your trades</h2>
+      <div class="small muted" style="margin-bottom:6px">Mark on a chart where you would have bought ▲ and sold ▼. The search then tries millions of indicator
+        combinations and lists the ones whose signals land closest to your arrows, replayed as whole strategies you can save.</div>
+      <div class="btns"><label>Ticker <input id="tm-sym" list="w-syms" value="${esc(w.tickers[0] || "")}" style="width:110px" autocapitalize="characters"></label>
+        <label>Bars <select id="tm-tf">${opts(w.tfs, "1d")}</select></label>
+        <button class="primary" onclick="treasureMap($('#tm-sym').value.trim().toUpperCase(), $('#tm-tf').value)">Open the map</button></div></div>`;
   h += `<div class="card"><h2>Lab runs</h2>` + table(["Run", "Ticker", "Families", "Bars", ["Trades", 1], ["Score", 1], ["Out-of-sample", 1], ["Champion", 1], "Verdict", "By", ""], w.lab.map(r =>
     `<tr><td class="small"><span class="tap" onclick="results(${q(r.id)},${q(r.symbol)})">${esc(r.id)}</span><br><span class="muted">${when(r.ts)}</span></td>
      <td><b>${esc(r.symbol)}</b></td><td class="small">${esc((r.families || []).join("+"))}${r.filters?.length ? ` · filter ${esc(r.filters.join(","))}` : ""}${r.style && r.style !== "free" ? ` · ${esc(r.style)}` : ""}</td>
@@ -638,6 +675,247 @@ async function handIn(id, sym) {
   const lore = prompt("A line of lore (how it fights), optional:", "") ?? "";
   try { const r = await post("workshop/handin", {lab_id: id, title, lore}); alert(r.message); } catch (e) { alert(e.message); }
   render();
+}
+
+// ======================= Treasure Map (work backwards from your arrows; dreadfox/treasure.py) =======================
+let TM = null;
+async function treasureMap(sym, tf) {
+  if (!sym) return alert("pick a ticker");
+  modal(`<div class="muted">Loading ${esc(sym)} ${esc(tf)} bars…</div>`);
+  let d; try { d = await get(`treasure?sym=${encodeURIComponent(sym)}&tf=${encodeURIComponent(tf)}`); }
+  catch (e) { return modal(`<span class="err">${esc(e.message)}</span>`); }
+  if (d.dates.length < 2) return modal(`<span class="err">No stored ${esc(tf)} bars for ${esc(sym)} yet.</span>`);
+  const n = d.dates.length, pos = {}; d.dates.forEach((x, i) => pos[x] = i);
+  TM = {d, sym, tf, n, pos, buys: new Set(d.buys.map(x => pos[x]).filter(i => i != null)),
+        sells: new Set(d.sells.map(x => pos[x]).filter(i => i != null)), mode: "buy",
+        v0: Math.max(0, n - 260), v1: n - 1, overlay: null, sel: null, saveT: null, poll: null};
+  const tfo = d.tfs.map(x => `<option ${x === tf ? "selected" : ""}>${esc(x)}</option>`).join("");
+  modal(`<h2 class="t" style="font-size:17px">🗺 Treasure Map · ${esc(sym)}
+      <select onchange="treasureMap(${q(sym)}, this.value)" style="min-height:30px">${tfo}</select>
+      <span class="small muted" style="font-weight:normal">${tf.startsWith("24h:") ? "24h: with pre-market, after-hours and overnight candles (shaded); fits may trade then too"
+        : tf === "1d" ? "" : "regular hours only" + (d.tfs.includes("24h:" + tf) ? `; pick 24h:${esc(tf)} for the extended-hours candles` : "")}</span></h2>
+    <div class="btns" style="margin:4px 0 6px">
+      <span class="seg"><button id="tm-m-buy" onclick="tmMode('buy')">▲ Buy</button><button id="tm-m-sell" onclick="tmMode('sell')">▼ Sell</button><button id="tm-m-erase" onclick="tmMode('erase')">✖ Erase</button></span>
+      <button onclick="tmZoom(0.5)" title="zoom in">＋</button><button onclick="tmZoom(2)" title="zoom out">－</button><button onclick="tmAll()">All</button>
+      <span class="small muted" id="tm-count"></span>
+      <button onclick="tmClear()" class="sm">Clear arrows…</button></div>
+    <div class="small muted">Click (or tap) a bar to place the arrow; click it again to remove it. Scroll to zoom, drag to move along.
+      Mark every trade you would want in the stretch you mark: signals where you put no arrow count against a fit.</div>
+    <div id="tm-box" style="position:relative;margin-top:6px"><canvas id="tm-cv" style="width:100%;height:380px;display:block;touch-action:none;cursor:crosshair;background:#120e19;border-radius:8px"></canvas>
+      <div class="tip" id="tm-tip" style="position:absolute;pointer-events:none;background:#000c;border:1px solid var(--edge);border-radius:6px;padding:4px 7px;font-size:12px;display:none;white-space:nowrap"></div></div>
+    <input type="range" id="tm-pan" min="0" max="${n - 1}" value="${n - 1}" style="width:100%" oninput="tmPan(+this.value)">
+    <div id="tm-live" class="card" style="background:var(--bg);margin:6px 0"></div>
+    <div class="btns" style="margin-top:6px"><label>Hit within <select id="tm-tol" onchange="tmSaveSoon()">${[0, 1, 2, 3, 5].map(x => `<option value="${x}" ${x === 2 ? "selected" : ""}>${x} bar${x === 1 ? "" : "s"}</option>`).join("")}</select></label>
+      <label>Search for <select id="tm-bud"><option value="30">30 s</option><option value="60" selected>1 min</option><option value="180">3 min</option><option value="600">10 min</option></select></label>
+      <button class="primary" id="tm-go" onclick="tmSearch()">Find my pattern</button><span class="small" id="tm-st"></span></div>
+    <div id="tm-res"></div>`);
+  tmMode("buy");
+  TM.live = d.live; tmLive();
+  const cv = $("#tm-cv");
+  let drag = null;
+  cv.onpointerdown = e => { cv.setPointerCapture(e.pointerId); drag = {x: e.clientX, v0: TM.v0, v1: TM.v1, moved: false}; };
+  cv.onpointermove = e => {
+    if (drag) {
+      const r = cv.getBoundingClientRect(), dx = e.clientX - drag.x;
+      if (Math.abs(dx) > 4) drag.moved = true;
+      if (drag.moved) { const span = drag.v1 - drag.v0, shift = Math.round(-dx / tmPlotW(r.width) * span);
+                        tmView(drag.v0 + shift, drag.v1 + shift); }
+    }
+    tmHover(e);
+  };
+  cv.onpointerup = e => { if (drag && !drag.moved) tmClick(e); drag = null; };
+  cv.onpointerleave = () => { $("#tm-tip").style.display = "none"; TM.hover = null; tmDraw(); };
+  cv.onwheel = e => { e.preventDefault(); const i = tmIndexAt(e); tmZoom(e.deltaY > 0 ? 1.25 : 0.8, i); };
+  if (!window._tmResize) { window._tmResize = true; window.addEventListener("resize", () => TM && $("#tm-cv") && tmDraw()); }
+  tmDraw();
+  if (d.result) tmShowResult(d.result);
+  if ((d.status || {}).state === "running") tmPoll();
+}
+const TM_L = 64, TM_R = 10, TM_T = 10, TM_B = 24;
+function tmPlotW(w) { return w - TM_L - TM_R; }
+function tmView(a, b) {
+  const span = b - a; a = Math.max(0, Math.min(a, TM.n - 1 - span)); b = a + span;
+  if (b > TM.n - 1) { b = TM.n - 1; a = Math.max(0, b - span); }
+  TM.v0 = a; TM.v1 = b; $("#tm-pan").value = b; tmDraw();
+}
+function tmPan(b) { tmView(b - (TM.v1 - TM.v0), b); }
+function tmZoom(f, at) {
+  const span = TM.v1 - TM.v0, ns = Math.max(15, Math.min(TM.n - 1, Math.round(span * f)));
+  const c = at ?? Math.round((TM.v0 + TM.v1) / 2), k = (c - TM.v0) / (span || 1);
+  tmView(Math.round(c - ns * k), Math.round(c - ns * k) + ns);
+}
+function tmAll() { tmView(0, TM.n - 1); }
+function tmMode(m) { TM.mode = m; for (const k of ["buy", "sell", "erase"]) { const b = $("#tm-m-" + k); if (b) b.classList.toggle("primary", k === m); } }
+function tmIndexAt(e) {
+  const cv = $("#tm-cv"), r = cv.getBoundingClientRect(), x = e.clientX - r.left;
+  const span = TM.v1 - TM.v0; return Math.max(TM.v0, Math.min(TM.v1, Math.round(TM.v0 + (x - TM_L) / tmPlotW(r.width) * span)));
+}
+function tmClick(e) {
+  const i = tmIndexAt(e), set = TM.mode === "sell" ? TM.sells : TM.buys;
+  if (TM.mode === "erase") { TM.buys.delete(i); TM.sells.delete(i); }
+  else if (set.has(i)) set.delete(i);
+  else { set.add(i); (TM.mode === "sell" ? TM.buys : TM.sells).delete(i); }
+  tmDraw(); tmSaveSoon();
+}
+function tmClear() { if (!confirm("Remove every arrow on this chart?")) return; TM.buys.clear(); TM.sells.clear(); tmDraw(); tmSaveSoon(); }
+function tmSaveSoon() {
+  clearTimeout(TM.saveT); TM.saving = "saving…"; tmDraw();
+  TM.saveT = setTimeout(async () => {
+    TM.saveT = null;
+    const ds = s => [...s].sort((a, b) => a - b).map(i => TM.d.dates[i]);
+    try { const r = await post("treasure/marks", {symbol: TM.sym, tf: TM.tf, buys: ds(TM.buys), sells: ds(TM.sells), tol: +($("#tm-tol")?.value ?? 2)});
+          TM.saving = null; TM.live = r.live; tmLive(); }
+    catch (e) { TM.saving = "NOT saved: " + e.message; }
+    tmDraw();
+  }, 600);
+}
+function tmHover(e) {
+  const i = tmIndexAt(e), d = TM.d; TM.hover = i; tmDraw();
+  const tip = $("#tm-tip"), box = $("#tm-box").getBoundingClientRect();
+  tip.innerHTML = `<b>${esc(when(d.dates[i]))}</b><br>O ${num(d.o[i])} H ${num(d.h[i])}<br>L ${num(d.l[i])} C ${num(d.c[i])}` +
+    (TM.buys.has(i) ? "<br>▲ your buy" : "") + (TM.sells.has(i) ? "<br>▼ your sell" : "");
+  tip.style.display = "block";
+  const x = e.clientX - box.left; tip.style.left = Math.min(x + 14, box.width - tip.offsetWidth - 4) + "px"; tip.style.top = "8px";
+}
+function tmDraw() {
+  const cv = $("#tm-cv"); if (!cv || !TM) return;
+  const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
+  cv.width = W * dpr; cv.height = H * dpr; const g = cv.getContext("2d"); g.scale(dpr, dpr); g.clearRect(0, 0, W, H);
+  const d = TM.d, a = TM.v0, b = TM.v1, span = Math.max(1, b - a);
+  let lo = Infinity, hi = -Infinity;
+  for (let i = a; i <= b; i++) { lo = Math.min(lo, d.l[i]); hi = Math.max(hi, d.h[i]); }
+  const pad = (hi - lo) * 0.08 || 1; lo -= pad; hi += pad;
+  const X = i => TM_L + tmPlotW(W) * (i - a) / span, Y = v => TM_T + (H - TM_T - TM_B) * (1 - (v - lo) / (hi - lo));
+  g.font = "11px monospace"; g.fillStyle = "#a08f9f"; g.strokeStyle = "#2e2540"; g.lineWidth = 1;
+  for (let k = 0; k <= 4; k++) { const v = lo + (hi - lo) * k / 4, y = Y(v);
+    g.beginPath(); g.moveTo(TM_L, y); g.lineTo(W - TM_R, y); g.stroke(); g.textAlign = "right"; g.fillText(num(v), TM_L - 6, y + 4); }
+  for (let k = 0; k <= 4; k++) { const i = Math.round(a + span * k / 4);
+    g.textAlign = k === 0 ? "left" : k === 4 ? "right" : "center"; g.fillText(String(d.dates[i]).replace("T", " ").slice(0, 16), X(i), H - 6); }
+  if (d.warmup > a) { g.fillStyle = "#ffffff08"; g.fillRect(TM_L, TM_T, Math.max(0, X(Math.min(d.warmup, b)) - TM_L), H - TM_T - TM_B); }
+  if (d.ext && d.ext.length) {                                    // pre-market / after-hours / overnight: shaded
+    const ext = d._extSet || (d._extSet = new Set(d.ext)), hw = tmPlotW(W) / (span + 1) / 2; g.fillStyle = "#4a6fa51c";
+    for (let i = a; i <= b; i++) { if (!ext.has(i)) continue; let j = i; while (j + 1 <= b && ext.has(j + 1)) j++;
+      const x0 = Math.max(TM_L, X(i) - hw), x1 = Math.min(W - TM_R, X(j) + hw); g.fillRect(x0, TM_T, x1 - x0, H - TM_T - TM_B); i = j; } }
+  const bw = tmPlotW(W) / (span + 1);
+  if (bw >= 3) {                                                   // candles
+    for (let i = a; i <= b; i++) {
+      const up = d.c[i] >= d.o[i], x = X(i); g.strokeStyle = g.fillStyle = up ? "#5aa874" : "#c0504a";
+      g.beginPath(); g.moveTo(x, Y(d.h[i])); g.lineTo(x, Y(d.l[i])); g.stroke();
+      const y1 = Y(Math.max(d.o[i], d.c[i])), y2 = Y(Math.min(d.o[i], d.c[i])), w = Math.max(1, bw * 0.6);
+      g.fillRect(x - w / 2, y1, w, Math.max(1, y2 - y1));
+    }
+  } else {                                                         // too many bars: the close line
+    g.strokeStyle = "#cfd8e3"; g.lineWidth = 1.5; g.beginPath();
+    for (let i = a; i <= b; i++) { const x = X(i), y = Y(d.c[i]); i === a ? g.moveTo(x, y) : g.lineTo(x, y); } g.stroke();
+  }
+  const tri = (x, y, up, fill, stroke, size = 7) => {
+    g.beginPath();
+    if (up) { g.moveTo(x, y + 3); g.lineTo(x - size, y + 3 + size * 1.6); g.lineTo(x + size, y + 3 + size * 1.6); }
+    else { g.moveTo(x, y - 3); g.lineTo(x - size, y - 3 - size * 1.6); g.lineTo(x + size, y - 3 - size * 1.6); }
+    g.closePath(); if (fill) { g.fillStyle = fill; g.fill(); } if (stroke) { g.strokeStyle = stroke; g.lineWidth = 2; g.stroke(); }
+  };
+  const oc = (TM.live || {}).outcome;                              // your arrows as trades: a line from each buy to its sell
+  if (oc) {
+    g.lineWidth = 1.5;
+    for (const x of oc.trades) { if (x.i_out < a || x.i_in > b) continue;
+      g.strokeStyle = x.ret_pct > 0 ? "#7ed95799" : "#e0524a99"; g.setLineDash(x.below_cost ? [4, 3] : []);
+      g.beginPath(); g.moveTo(X(x.i_in), Y(x.px_in)); g.lineTo(X(x.i_out), Y(x.px_out)); g.stroke(); }
+    if (oc.open && oc.open.i_in <= b) { g.strokeStyle = "#d9a44199"; g.setLineDash([2, 4]);
+      g.beginPath(); g.moveTo(X(oc.open.i_in), Y(oc.open.px_in)); g.lineTo(X(TM.n - 1), Y(d.c[TM.n - 1])); g.stroke(); }
+    g.setLineDash([]);
+  }
+  if (TM.overlay) {                                                // the selected strategy's real trades, hollow
+    for (const m of TM.overlay) if (m.i != null && m.i >= a && m.i <= b)
+      tri(X(m.i), m.kind === "buy" ? Y(d.l[m.i]) + 16 : Y(d.h[m.i]) - 16, m.kind === "buy", null, m.kind === "buy" ? "#6aa8e8" : "#e0904a", 6);
+  }
+  for (const i of TM.buys) if (i >= a && i <= b) tri(X(i), Y(d.l[i]), true, "#7ed957", "#0d0a12");
+  for (const i of TM.sells) if (i >= a && i <= b) tri(X(i), Y(d.h[i]), false, "#e0524a", "#0d0a12");
+  if (TM.hover != null && TM.hover >= a && TM.hover <= b) { g.strokeStyle = "#a08f9f"; g.setLineDash([2, 3]); g.lineWidth = 1;
+    g.beginPath(); g.moveTo(X(TM.hover), TM_T); g.lineTo(X(TM.hover), H - TM_B); g.stroke(); g.setLineDash([]); }
+  const c = $("#tm-count");
+  if (c) c.textContent = `${TM.buys.size} buys ▲ · ${TM.sells.size} sells ▼` + (TM.saving ? ` · ${TM.saving}` : "") +
+    (TM.overlay ? " · hollow = the selected strategy's trades" : "");
+}
+function tmLive() {
+  const box = $("#tm-live"); if (!box) return;
+  const L = TM.live, o = L && L.outcome;
+  if (!o || (!o.count && !o.open)) {
+    box.innerHTML = `<span class="small muted">Your trades show here as you mark them: each ▲ is paired with the next ▼ (filled at that bar's open, after costs).</span>`;
+    tmDraw(); return;
+  }
+  let h = `<div><b class="gold">Your trades:</b> ${o.count} closed` + (o.count ? ` (${o.wins} won, ${o.win_rate}%) · average <b class="${cls(o.avg_pct)}">${pct(o.avg_pct)}</b> ·
+    compounded <b class="${cls(o.compound_pct)}">${pct(o.compound_pct, 1)}</b>` : "") +
+    (o.buy_hold_pct != null ? ` vs buy & hold <b>${pct(o.buy_hold_pct, 1)}</b> <span class="muted">(${esc(when(o.from))} → ${esc(when(o.to))})</span>` : "") +
+    (o.count ? ` · best ${pct(o.best_pct, 1)} · worst ${pct(o.worst_pct, 1)} · held ${o.avg_bars} bars on average` : "") +
+    (o.open ? ` · <span class="gold">1 still open: ${pct(o.open.unrealized_pct, 1)}</span>` + (o.with_open_pct != null ? ` (all in, counting it: ${pct(o.with_open_pct, 1)})` : "") : "") + `</div>`;
+  if (o.below_cost) h += `<div class="small warn">${o.below_cost} sold below cost (dashed line): under the Oath the Fox would keep holding those instead.</div>`;
+  if (o.unused) h += `<div class="small muted">${o.unused} arrow(s) unused: a ▲ while already holding or a ▼ while out.</div>`;
+  if (o.count) h += `<details ${TM.detOpen ? "open" : ""} ontoggle="TM.detOpen = this.open"><summary class="small">Every trade (${o.count})</summary>` + table(["Bought", ["At", 1], "Sold", ["At", 1], ["Return", 1], ["Bars", 1]],
+    o.trades.map(x => `<tr><td class="small">${esc(when(x.in))}</td><td class="num">${num(x.px_in)}</td><td class="small">${esc(when(x.out))}</td>
+      <td class="num">${num(x.px_out)}</td><td class="num ${cls(x.ret_pct)}">${pct(x.ret_pct)}${x.below_cost ? " ⚠" : ""}</td><td class="num">${x.bars}</td></tr>`)) + `</details>`;
+  const fit = (side, rs) => rs && rs.length ? `<div class="small" style="margin-top:4px"><b>${side === "buy" ? "▲ buys" : "▼ sells"}:</b> ` +
+    rs.map(x => `<div style="padding-left:12px"><b>${num(x.match, 2)}</b> <span class="muted">(${x.hit}/${x.arrows} hit, ${x.signals} signals)</span> ${esc(x.rules.join(" & "))}</div>`).join("") + `</div>` : "";
+  if (L.buy_fit || L.sell_fit) h += `<div style="margin-top:6px"><b class="gold">Already matching</b> <span class="small muted">(quick look at single conditions and pairs, updated as you mark;
+    Find my pattern searches millions more)</span>${fit("buy", L.buy_fit)}${fit("sell", L.sell_fit)}</div>`;
+  box.innerHTML = h; tmDraw();
+}
+async function tmSearch() {
+  if (TM.buys.size < 3) return alert("Mark at least 3 buys ▲ first (sells ▼ too, ideally).");
+  clearTimeout(TM.saveT);
+  const ds = s => [...s].sort((a, b) => a - b).map(i => TM.d.dates[i]);
+  try {
+    await post("treasure/marks", {symbol: TM.sym, tf: TM.tf, buys: ds(TM.buys), sells: ds(TM.sells)});
+    await post("treasure/search", {symbol: TM.sym, tf: TM.tf, budget: +$("#tm-bud").value, tol: +$("#tm-tol").value});
+  } catch (e) { return alert(e.message); }
+  tmPoll();
+}
+function tmPoll() {
+  const sym = TM.sym, tf = TM.tf; $("#tm-go").disabled = true; clearInterval(TM.poll);
+  TM.poll = setInterval(async () => {
+    if (!TM || TM.sym !== sym || TM.tf !== tf || !$("#tm-st")) return clearInterval(TM?.poll);
+    let s; try { s = await get(`treasure_status?sym=${encodeURIComponent(sym)}&tf=${encodeURIComponent(tf)}`); } catch (e) { return; }
+    const best = s.best ? Object.entries(s.best).map(([side, rs]) => rs[0] ? `<br><span class="muted">best ${side} so far (${num(rs[0].match, 3)}):</span> ${esc(rs[0].rules.join(" & "))}` : "").join("") : "";
+    if (s.state === "running") {
+      $("#tm-st").innerHTML = `⛏ ${esc(s.stage || "")}${s.side ? ` (${esc(s.side)} rules)` : ""} · ${(s.tested || 0).toLocaleString()} combinations tried` +
+        (s.rate ? ` · ${(+s.rate).toLocaleString()}/s` : "") + (s.library ? ` · ${s.library.toLocaleString()} conditions` : "") +
+        (s.elapsed != null ? ` · ${Math.round(s.elapsed)} of ${s.budget_s} s` : "") + best;
+      return;
+    }
+    clearInterval(TM.poll); $("#tm-go").disabled = false;
+    if (s.state === "failed") { $("#tm-st").innerHTML = `<span class="err">${esc(s.error || "failed")}</span>`; return; }
+    $("#tm-st").textContent = s.state === "done" ? `done: ${(s.tested || 0).toLocaleString()} combinations in ${s.seconds} s (${(s.rate || 0).toLocaleString()}/s)` : "";
+    try { const d = await get(`treasure?sym=${encodeURIComponent(sym)}&tf=${encodeURIComponent(tf)}`); if (d.result) tmShowResult(d.result); } catch (e) {}
+  }, 1000);
+}
+function tmShowResult(r) {
+  TM.result = r;
+  const m = x => x ? `${x.hit}/${x.arrows}` : "–";
+  let h = `<h2 class="t" style="margin-top:14px">Closest fits: whole strategies (best buy rules × best sell rules, replayed with the Oath)</h2>
+    <div class="small muted">${(r.tested || 0).toLocaleString()} combinations of ${r.library.toLocaleString()} conditions tried in ${r.seconds} s · judged ${esc(when(r.from))} → ${esc(when(r.to))}` +
+    ` · a hit = within ${r.tol} bar${r.tol === 1 ? "" : "s"}` + (r.holdout_from ? ` · arrows from ${esc(when(r.holdout_from))} were held out (never seen by the search)` : " · too few arrows to hold some out (6+ needed)") +
+    (r.ignored_early ? ` · ${r.ignored_early} arrow(s) in the warm-up stretch ignored` : "") + `. Click a row to see its trades (hollow) over your arrows.</div>`;
+  h += table(["#", ["Match", 1], ["Held-out", 1], ["Buys hit", 1], ["Sells hit", 1], ["Trades", 1], ["Return", 1], ["Buy & hold", 1], ["Max DD", 1], "Rules", ""],
+    (r.strategies || []).map((s, k) => `<tr class="tmrow" style="cursor:pointer" id="tm-r${k}" onclick="tmPick(${k})"><td>${k + 1}</td><td class="num"><b>${num(s.match, 3)}</b></td><td class="num">${s.test_match == null ? "–" : num(s.test_match, 3)}</td>
+      <td class="num">${m(s.buys)}</td><td class="num">${m(s.sells)}</td><td class="num">${s.trades}${s.open ? "+1" : ""}</td><td class="num ${cls(s.total_return_pct)}">${pct(s.total_return_pct, 1)}</td>
+      <td class="num">${pct(s.buy_hold_pct, 1)}</td><td class="num">${num(s.max_drawdown_pct, 1)}%</td><td class="small">${esc(s.rules)}</td>
+      <td><button class="sm" onclick="event.stopPropagation();tmSave(${k + 1})">Save → Warden</button></td></tr>`));
+  const rules = (side, rs) => `<details style="margin-top:8px"><summary class="gold">Best ${side} rules on their own (${rs.length})</summary>` +
+    table([["Match", 1], ["Held-out", 1], ["Hit", 1], ["Signals", 1], ["Avg bars off", 1], "All of these at a bar's close"],
+      rs.map(x => `<tr><td class="num">${num(x.match, 3)}</td><td class="num">${x.test ? num(x.test.match, 3) : "–"}</td><td class="num">${Math.round(x.recall * 100)}%</td>
+        <td class="num">${x.signals}</td><td class="num">${num(x.avg_off, 1)}</td><td class="small">${esc(x.rules.join("  &  "))}</td></tr>`)) + `</details>`;
+  if (r.buy_rules) h += rules("buy", r.buy_rules);
+  if (r.sell_rules) h += rules("sell", r.sell_rules);
+  $("#tm-res").innerHTML = h;
+  if ((r.strategies || []).length) tmPick(0);
+}
+function tmPick(k) {
+  const s = TM.result.strategies[k]; TM.overlay = s.marks; TM.sel = k;
+  document.querySelectorAll("#tm-res tr.tmrow").forEach((tr, j) => tr.style.background = j === k ? "var(--select)" : "");
+  tmDraw();
+}
+async function tmSave(rank) {
+  try { const r = await post("treasure/save", {symbol: TM.sym, tf: TM.tf, rank}); alert(r.message); }
+  catch (e) { alert(e.message); }
 }
 
 // ======================= Results (the desktop's "Trades & results" window) =======================

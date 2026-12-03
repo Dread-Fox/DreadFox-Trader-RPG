@@ -452,6 +452,7 @@ class App:
         self.page = key
         if key == "scanner":
             self._scanner_load(force=True)
+            self._news_load(force=True)
         if key == "battle":
             self._battle_poll()
         if key == "warden":
@@ -1051,8 +1052,40 @@ class App:
                              ("reason", "Why")], [55, 80, 160, 110, 420])
         self.tv_qs = table([("sym", "⚡ Quick Strike"), ("sector", "Sector"), ("hit", "Hit rate"),
                             ("n", "Pullbacks"), ("ready", "Ready now")], [110, 160, 80, 80, 90])
-        for tv in (self.tv_sec, self.tv_set, self.tv_qs):
+        # the news desk: the latest headlines for every ticker in the universe (dreadfox/news.py)
+        nf = tk.Frame(pw, bg=BG)
+        nh = tk.Frame(nf, bg=BG)
+        nh.pack(fill="x", pady=(px(4), px(2)))
+        tk.Label(nh, text="📰 Latest news across the universe", fg=GOLD_T, bg=BG, font=F(11, "bold")).pack(side="left")
+        self.news_st = tk.Label(nh, text="", fg=MUTED, bg=BG, font=F(9))
+        self.news_st.pack(side="left", padx=px(10))
+        self.news_btn = tk.Button(nh, text="Check now", bg=PANEL, fg=TEXT, relief="flat", font=F(9),
+                                  command=self._news_sweep)
+        self.news_btn.pack(side="right")
+        self.news_q = tk.StringVar()
+        ent = tk.Entry(nh, textvariable=self.news_q, width=8, bg=PANEL, fg=TEXT, insertbackground=TEXT, font=F(9),
+                       relief="flat")
+        ent.pack(side="right", padx=px(6))
+        tk.Label(nh, text="Ticker", fg=MUTED, bg=BG, font=F(9)).pack(side="right")
+        self.news_q.trace_add("write", lambda *a: self._news_load(force=True))
+        ni = tk.Frame(nf, bg=BG)
+        ni.pack(fill="both", expand=True)
+        self.tv_news = ttk.Treeview(ni, columns=("when", "syms", "src", "title"), show="headings")
+        for c, title, w in (("when", "Published", 150), ("syms", "Tickers", 120), ("src", "Source", 130),
+                            ("title", "Headline (double-click to open)", 640)):
+            self.tv_news.heading(c, text=title)
+            self.tv_news.column(c, width=px(w), minwidth=px(30), stretch=c == "title", anchor="w")
+        sbn = ttk.Scrollbar(ni, orient="vertical", command=self.tv_news.yview)
+        self.tv_news.configure(yscrollcommand=sbn.set)
+        self.tv_news.pack(side="left", fill="both", expand=True)
+        sbn.pack(side="right", fill="y")
+        self.tv_news.tag_configure("mine", foreground=GOLD_T)
+        self.tv_news.bind("<Double-1>", self._news_open)
+        pw.add(nf, stretch="always")
+        self._news_urls, self._news_seen = {}, None
+        for tv in (self.tv_sec, self.tv_set, self.tv_qs, self.tv_news):
             theme.cell_tooltips(tv, F)
+        self.root.after(30000, self._news_tick)
         for tv in (self.tv_sec, self.tv_set, self.tv_qs):
             for tag, col in (("leading", "#7ed957"), ("strong", "#b8e07a"), ("finding_support", "#e0c060"),
                              ("sold_off", "#e0724a"), ("weak", "#c0606a"), ("neutral", TEXT)):
@@ -1095,6 +1128,62 @@ class App:
             for sym, x in sorted(qs["candidates"].items(), key=lambda kv: -(kv[1].get("hit_rate") or 0)):
                 self.tv_qs.insert("", "end", tags=("leading" if x.get("ready") else "neutral",), values=(
                     sym, x["sector"], x.get("hit_rate"), x.get("touches"), "YES" if x.get("ready") else ""))
+
+    def _news_tick(self):
+        if self.page == "scanner":
+            self._news_load()
+        self.root.after(30000, self._news_tick)
+
+    def _news_load(self, force=False):
+        from dreadfox import news
+        if "scanner" not in self.pages:
+            return
+        m = news.STORE.stat().st_mtime if news.STORE.exists() else 0
+        if not force and m == self._news_seen:
+            return
+        self._news_seen = m
+        q = self.news_q.get().strip().upper()
+        v = news.view(limit=200, symbol=q or None)
+        sw = v["sweep"]
+        if sw:
+            age = (time.time() - datetime.fromisoformat(sw["ts"].replace("Z", "+00:00")).timestamp()) / 60
+            txt = (f"{sw['tickers']} tickers swept {age:.0f} min ago · {sw['fetched']} headlines, {sw['new']} new · "
+                   f"{v['stored']} kept (14 days)" + (f" · ⚠ {sw['error_count']} tickers failed" if sw.get("error_count") else "")
+                   + (" · ⚠ STALE: is the watcher running?" if age > 30 else ""))
+        else:
+            txt = "no sweep yet: the watcher sweeps every few minutes (or press Check now)"
+        self.news_st.config(text=txt, fg="#e0904a" if (not sw or sw.get("error_count") or "STALE" in txt) else MUTED)
+        self.tv_news.delete(*self.tv_news.get_children())
+        self._news_urls = {}
+        for x in v["items"]:
+            try:
+                when = datetime.fromisoformat(x["published_at"].replace("Z", "+00:00")).astimezone().strftime("%a %d %b %H:%M")
+            except ValueError:
+                when = x["published_at"]
+            iid = self.tv_news.insert("", "end", tags=("mine",) if x["watched"] else (), values=(
+                when, ", ".join(x["symbols"][:5]), x.get("source", ""), x["title"]))
+            self._news_urls[iid] = x.get("url")
+
+    def _news_open(self, e):
+        import webbrowser
+        iid = self.tv_news.identify_row(e.y)
+        if iid and self._news_urls.get(iid):
+            webbrowser.open(self._news_urls[iid])
+
+    def _news_sweep(self):
+        self.news_btn.config(state="disabled", text="Checking…")
+
+        def work():
+            err = None
+            try:
+                from dreadfox import news
+                news.sweep()
+            except Exception as e:
+                err = e
+            self.root.after(0, lambda: (self.news_btn.config(state="normal", text="Check now"),
+                                        self._news_load(force=True),
+                                        err and self.news_st.config(text=f"⚠ check failed: {err}", fg="#e0904a")))
+        threading.Thread(target=work, daemon=True).start()
 
     def _scanner_rescan(self):
         self.scan_btn.config(state="disabled", text="Scanning…")

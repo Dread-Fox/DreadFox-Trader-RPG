@@ -90,8 +90,8 @@ FIELDS = [
     ("Triggers", "windfall.min_room_dollars", "Windfall: minimum room ($)", "num", None),
     ("Triggers", "triggers.poll_quotes_sec", "Price check interval (seconds)", "int", None),
     ("Triggers", "triggers.poll_news_sec", "News check interval (seconds)", "int", None),
+    ("Triggers", "triggers.news_wakes_fox", "News wakes the Fox (off: news waits for his next loop)", "bool", None),
 
-    ("Risk", "universe.fox_max_adds_per_day", "Tickers the Fox may add to the universe per day", "int", None),
     ("Warden", "warden.enabled", "🦉 The Warden hunts while the market is closed and advises the Fox", "bool", None),
     ("Warden", "warden.study.scope", "Hunt which tickers", "choice", ["universe", "both", "held"]),
     ("Warden", "warden.study.tickers_per_session", "Tickers per owl session", "int", None),
