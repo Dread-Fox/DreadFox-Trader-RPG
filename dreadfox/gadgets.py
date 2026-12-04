@@ -874,6 +874,30 @@ def notes_md(max_lines: int = 45) -> str:
         return "_The Warden has not published a hunt yet._"
     if len(out) > max_lines:
         out = out[:max_lines] + [f"- … {len(out) - max_lines} more: see `$PY -m dreadfox.workshop blueprints`"]
+    return _fit_notes(out)
+
+
+# The Fox's prompt goes to claude on stdin now, but it must stay lean: on 2026-12-03 these notes grew to ~49 KB and
+# pushed the whole loop prompt past Linux's 128 KB per-argument cap, so every run failed (exit 126) for a day.
+NOTES_LINE_CAP = 1500                                  # chars per line; the full lists are one command away
+NOTES_BUDGET = 20000                                   # chars for the whole section
+_FULL_AT = {"**Champions**": "items champions", "**Proven items**": "items proven", "**Arsenal**": "items list live",
+            "**Deployed**": "items list deployed", "**ON items": "items catalog", "**OFF items": "items catalog"}
+
+
+def _fit_notes(lines: list, cap: int = NOTES_LINE_CAP, budget: int = NOTES_BUDGET) -> str:
+    out, used = [], 0
+    for i, ln in enumerate(lines):
+        if len(ln) > cap:
+            cmd = next((c for k, c in _FULL_AT.items() if k in ln[:40]), "workshop blueprints")
+            cut = ln.rfind("; ", 0, cap)
+            ln = ln[:cut if cut > cap // 2 else cap] + f"; … (cut for length: the full list is `$PY -m dreadfox.{cmd}`)"
+        if used + len(ln) > budget:
+            out.append(f"- … {len(lines) - i} more lines cut for length: see `$PY -m dreadfox.workshop blueprints` "
+                       "and `$PY -m dreadfox.items catalog`")
+            break
+        out.append(ln)
+        used += len(ln) + 1
     return "\n".join(out)
 
 

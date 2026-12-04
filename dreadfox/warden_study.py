@@ -159,11 +159,11 @@ def run_owl(day: str, batch: list, log) -> str:
         prompt += toolbox.md("owl", local=provider != "claude")
     except Exception as e:
         log(f"tool catalog unavailable: {e}")
-    cmd = ["claude", "-p", prompt, "--output-format", "text", "--tools", "Bash",
+    cmd = ["claude", "-p", "--output-format", "text", "--tools", "Bash",
            "--allowedTools", "Bash(.venv/bin/python -m dreadfox.workshop:*)", "--strict-mcp-config", *args]
     try:
         p = subprocess.run(cmd, env=brain.child_env(env), capture_output=True, text=True, timeout=45 * 60, cwd=ROOT,
-                           stdin=subprocess.DEVNULL)
+                           input=prompt)         # on stdin: an argument is capped at 128 KB
         log(f"owl session ({len(batch)} tickers) exit {p.returncode}: {(p.stdout or p.stderr).strip()[-400:]}")
         return p.stdout
     except subprocess.TimeoutExpired:

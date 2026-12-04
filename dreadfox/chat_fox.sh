@@ -32,7 +32,7 @@ $($PY -m dreadfox.skills md --chat 2>>"$LOG")
   [ "$BRAIN_LOCAL" = 1 ] && PROMPT="$PROMPT$($PY -m dreadfox.brain local-note)"
   echo "=== $(date '+%F %T') chat brain=$BRAIN_DESC ===" >> "$LOG"
   chat_once() {
-    timeout --kill-after=30 10m claude -p "$PROMPT" "${BRAIN_ARGS[@]}" --output-format text \
+    timeout --kill-after=30 10m claude -p "${BRAIN_ARGS[@]}" --output-format text <<<"$PROMPT" \
     --allowedTools \
       "Bash(.venv/bin/python -m dreadfox.raid plan:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.raid plan:*)" "Bash(.venv/bin/python -m dreadfox.raid council)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.raid council)" \
       "Bash(.venv/bin/python -m dreadfox.news show:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.news show:*)" \

@@ -546,10 +546,10 @@ def ask(role: str, prompt: str, b: dict | None = None, timeout=600, _retry: bool
     Raises RuntimeError on failure."""
     env, args, _ = resolve(role, b)
     env = bridged(env, choice(role, b)[0]["provider"])
-    cmd = ["claude", "-p", prompt, "--output-format", "text", "--tools", "", "--strict-mcp-config", *args]
-    try:
+    cmd = ["claude", "-p", "--output-format", "text", "--tools", "", "--strict-mcp-config", *args]
+    try:                                           # the prompt goes on stdin: an argument is capped at 128 KB
         p = subprocess.run(cmd, env=child_env(env), capture_output=True, text=True, timeout=timeout,
-                           cwd=game.STATE.parent.parent, stdin=subprocess.DEVNULL)
+                           cwd=game.STATE.parent.parent, input=prompt)
     except FileNotFoundError:
         raise RuntimeError("the claude command was not found")
     except subprocess.TimeoutExpired:
@@ -614,7 +614,7 @@ def main(argv):
         ok = claude_failed(argv[1], text, job)
         switched = account_state()["active"] != before
         print(("claude out of usage: retrying on the backup Claude account" if switched else
-               "claude unavailable: retrying on the local backup") if ok else "not a Claude outage (or no backup)")
+               "claude unavailable: retrying on the local backup") if ok else "no retry: not a Claude outage or usage limit (or no backup set)")
         return 0 if ok else 1
     elif argv and argv[0] == "forge-waits":            # exit 0: the forge should wait for Claude now
         return 0 if forge_waits_for_claude() else 1

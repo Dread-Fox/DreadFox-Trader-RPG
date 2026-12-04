@@ -90,7 +90,7 @@ ${FENCE}
 $CROWNED
 ${FENCE}"
   forge_once() {
-  timeout --kill-after=60 40m claude -p "$PROMPT" "${BRAIN_ARGS[@]}" \
+  timeout --kill-after=60 40m claude -p "${BRAIN_ARGS[@]}" <<<"$PROMPT" \
     --allowedTools \
       "Bash(.venv/bin/python -m dreadfox.universe add:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.universe add:*)" "Bash(.venv/bin/python -m dreadfox.universe sector:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.universe sector:*)" "Bash(.venv/bin/python -m dreadfox.universe sectors)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.universe sectors)" "Bash(.venv/bin/python -m dreadfox.workshop:*)" "Bash(.venv/bin/python -m dreadfox.balance:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.balance:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.workshop:*)" "Bash(.venv/bin/python -m dreadfox.items:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.items:*)" "Bash(.venv/bin/python -m dreadfox.items status)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.items status)" \
       "Bash(.venv/bin/python -m dreadfox.spells)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.spells)" "Bash(.venv/bin/python -m dreadfox.spells suggestions)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.spells suggestions)" "Bash(.venv/bin/python -m dreadfox.spells suggest:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.spells suggest:*)" "Bash(.venv/bin/python -m dreadfox.skills list)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.skills list)" "Bash(.venv/bin/python -m dreadfox.skills show:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.skills show:*)" "Bash(.venv/bin/python -m dreadfox.skills propose:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.skills propose:*)" "Bash(.venv/bin/python -m dreadfox.skills revise:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.skills revise:*)" "Bash(.venv/bin/python -m dreadfox.settings get:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.settings get:*)" "Bash(.venv/bin/python -m dreadfox.settings set:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.settings set:*)" \
@@ -115,14 +115,14 @@ ${FENCE}"
     > dreadfox/state/forge_status.json
   [ $STATUS -ne 0 ] && $PY -m dreadfox.widget set-state idle "Forge failed (exit $STATUS); see $LOG"
   if [ $STATUS -ne 0 ]; then                       # the Overview shows why the Fox's part did not run
-    WHY="$(tail -n 3 "$LOG" | grep -v '^---' | tail -n 1 | cut -c1-200)"
+    WHY="$(tail -n 4 "$LOG" | grep -v -e '^---' -e '^no retry: ' | tail -n 1 | cut -c1-200)"   # the real error, not the retry check's verdict
     $PY -c 'import sys; from dreadfox import chat; chat.append("system", "⚒ The Fox could not finish his forge (exit " + sys.argv[1] + "): " + sys.argv[2] + ". The rule'"'"'s crowning above still applies.", note=True)' "$STATUS" "$WHY" 2>>"$LOG"
   fi
   exit $STATUS
 fi
 # hard time limit: a hung run must never block later triggers or sessions (watcher waits for it; run.lock)
 run_once() {
-timeout --kill-after=60 40m claude -p "$PROMPT" "${BRAIN_ARGS[@]}" \
+timeout --kill-after=60 40m claude -p "${BRAIN_ARGS[@]}" <<<"$PROMPT" \
   --allowedTools \
     "Bash(.venv/bin/python -m dreadfox.raid:*)" "Bash(.venv/bin/python -m dreadfox.balance:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.balance:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.raid:*)" "Bash(.venv/bin/python -m dreadfox.scanner board)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.scanner board)" "Bash(.venv/bin/python -m dreadfox.news show:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.news show:*)" \
     "Bash(.venv/bin/python -m dreadfox.memory:*)" "Bash($HOME/Zenko_Agent/.venv/bin/python -m dreadfox.memory:*)" \
@@ -162,7 +162,7 @@ echo "--- exit $STATUS at $(date)" >> "$LOG"
 [ $STATUS -eq 124 ] && $PY -m dreadfox.chat tell "My $SESSION run hit the 40-minute limit and was stopped; the next trigger or session runs as normal."
 [ $STATUS -ne 0 ] && $PY -m dreadfox.widget set-state idle "Raid run failed (exit $STATUS); see $LOG"
 if [ $STATUS -ne 0 ] && [ $STATUS -ne 124 ]; then
-  WHY="$(tail -n 3 "$LOG" | grep -v '^---' | tail -n 1 | cut -c1-200)"
+  WHY="$(tail -n 4 "$LOG" | grep -v -e '^---' -e '^no retry: ' | tail -n 1 | cut -c1-200)"   # the real error, not the retry check's verdict
   $PY -c 'import sys; from dreadfox import chat; chat.append("system", "🦊 The " + sys.argv[1] + " run failed (exit " + sys.argv[2] + "): " + sys.argv[3], note=True)' "$SESSION" "$STATUS" "$WHY" 2>>"$LOG"
 fi
 exit $STATUS

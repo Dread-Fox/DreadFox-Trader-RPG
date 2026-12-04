@@ -174,7 +174,7 @@ def _once() -> tuple[int, str]:
     env = {**brain.bridged(env, provider), "DREADFOX_WORKSHOP_SOURCE": "warden"}
     prompt = build_prompt(local=local)
     _log(f"=== {datetime.now():%F %T} warden chat brain={brain.describe('warden', job='warden')} ===")
-    cmd = ["claude", "-p", prompt, "--output-format", "text", "--tools", "Bash", "--strict-mcp-config",
+    cmd = ["claude", "-p", "--output-format", "text", "--tools", "Bash", "--strict-mcp-config",
            "--allowedTools",
            "Bash(.venv/bin/python -m dreadfox.workshop briefing:*)", "Bash(.venv/bin/python -m dreadfox.workshop briefing)",
            "Bash(.venv/bin/python -m dreadfox.workshop families)", "Bash(.venv/bin/python -m dreadfox.workshop blocks)",
@@ -188,7 +188,7 @@ def _once() -> tuple[int, str]:
            "--disallowedTools", "Edit", "Write", *args]
     try:
         p = subprocess.run(cmd, env=brain.child_env(env), capture_output=True, text=True, timeout=TIMEOUT, cwd=ROOT,
-                           stdin=subprocess.DEVNULL)
+                           input=prompt)         # on stdin: an argument is capped at 128 KB
     except subprocess.TimeoutExpired:
         return 124, ""
     except FileNotFoundError:
