@@ -176,6 +176,13 @@ def _tick(broker, positions: dict, quotes: dict, log=print, now: datetime | None
                 continue
             tr["peak"] = max(tr.get("peak", tr["entry"]), px)
             floor = tr["entry"] * (1 + bt["min_lock_pct"] / 100) if bt["oath"] else 0
+            if tr.get("pieces") and _sell_pieces(broker, log, g, lib, sym, tr, px, floor, ex, ph):
+                s.pop("trade")                                 # the last piece sold the last share
+                s.pop("pending_exit", None)
+                if ex.get("cooldown_bars"):
+                    s["cool"] = ex["cooldown_bars"]
+                open_trades -= 1
+                continue
             why = None
             if ex["target_pct"] and px >= tr["entry"] * (1 + ex["target_pct"] / 100):
                 why = f"target +{ex['target_pct']:g}%"
@@ -186,6 +193,8 @@ def _tick(broker, positions: dict, quotes: dict, log=print, now: datetime | None
                 why = "Hunter's Patience trailing stop"
             elif not bt["oath"] and ex["stop_pct"] and px <= tr["entry"] * (1 - ex["stop_pct"] / 100):
                 why = f"stop -{ex['stop_pct']:g}%"
+            elif not bt["oath"] and ex["atr_stop"] and tr.get("atr") and px <= tr["entry"] - ex["atr_stop"] * tr["atr"]:
+                why = f"ATR stop {ex['atr_stop']:g}xATR"
             elif s.get("pending_exit"):
                 why = s["pending_exit"]
             elif ex.get("flat_eod") and ph == "regular" and (et.hour, et.minute) >= (15, 58):
@@ -229,15 +238,17 @@ def _tick(broker, positions: dict, quotes: dict, log=print, now: datetime | None
             continue
         prev, s["last_bar"] = s.get("last_bar"), last
         ms = recipes.Multi(data, tf)
-        if tr and rec.get("session") == "24h" and tf != "1d" and ex["exit_on"]:
+        if tr and rec.get("session") == "24h" and tf != "1d" and (ex["exit_on"] or ex.get("scale_out_on")):
             # the sell rules (and arming) also watch the extended-hours bars since the last look, as in the
             # backtest; a sell decided there waits for the market (the price check above sells at the next tick)
             dates = [b["date"] for b in base]
             for j in range(dates.index(prev) + 1 if prev in dates else len(base) - 1, len(base)):
                 if not base[j].get("judge", True):
-                    hit = ms.exit_hit(ex["exit_on"], j, tr.setdefault("armed", {}))
+                    hit = bool(ex["exit_on"]) and ms.exit_hit(ex["exit_on"], j, tr.setdefault("armed", {}))
                     if hit and not s.get("pending_exit") and tr.get("bars", 0) >= ex.get("min_hold_bars", 0):
                         s["pending_exit"] = "exit signal (outside regular hours)"
+                    if ex.get("scale_out_on"):
+                        _place_piece(log, g, sym, tr, s, ex, ms, base, j)
         if not base[-1].get("judge", True) and ph == "regular":   # in regular hours, as in the backtest: no
             continue                                   # decision on a bar that closed outside them (it feeds the
         #                                                indicators); outside them items trade, so every bar decides
@@ -251,6 +262,8 @@ def _tick(broker, positions: dict, quotes: dict, log=print, now: datetime | None
                     s["pending_exit"] = "time stop"
                 elif hit:
                     s["pending_exit"] = "exit signal"
+            if ex.get("scale_out_on"):                     # scaling out: a piece of the original position
+                _place_piece(log, g, sym, tr, s, ex, ms, base, i)
             L = ex.get("max_layers", 1)
             if L > 1:                                      # scaling in: a fresh buy signal adds a layer
                 sig = ms.entry(rec, i)
@@ -295,7 +308,8 @@ def _tick(broker, positions: dict, quotes: dict, log=print, now: datetime | None
             tid = raid.record_open(sym, qty, fill, "none", oid,
                                    rationale=f"gadget:{g} {gadgets.title(g, lib)}")
             s["trade"] = {"trade_id": tid, "qty": qty, "entry": fill, "peak": fill, "bars": 0, "opened": now.isoformat(),
-                          "layers": [{"trade_id": tid, "qty": qty, "entry": fill, "bar": 0}]}
+                          "layers": [{"trade_id": tid, "qty": qty, "entry": fill, "bar": 0}], "orig_qty": qty,
+                          "atr": float(ms.b.atr(ex.get("atr_period", 14))[i] or 0.0)}   # for atr_stop
             open_trades += 1
             _tell(f"{gadgets.title(g, lib)} bought {qty} {sym} at {fill:.2f} (its {tf} entry fired"
                   + ("" if ph == "regular" else f", {ph} session") + ")")
@@ -339,6 +353,55 @@ def _order(broker, side: str, sym: str, qty: int, reason: str, ph: str, px: floa
         return qty, _fill(broker, res, px), (res or {}).get("id", "dry-run")
     r = broker.session_order(side, sym, qty, reason)
     return int(r.get("filled") or 0), float(r.get("avg_price") or px), r.get("order_id") or "dry-run"
+
+
+def _place_piece(log, g: str, sym: str, tr: dict, s: dict, ex: dict, ms, base: list, i: int):
+    """At a decision bar: a scale-out rule that holds gives a piece of the original position its own trail (the
+    rules are called every decision bar, so arming is never missed)."""
+    hit = ms.exit_hit(ex["scale_out_on"], i, tr.setdefault("so_armed", {}))
+    orig = tr.setdefault("orig_qty", tr["qty"])
+    pcs = tr.setdefault("pieces", [])
+    free = tr["qty"] - sum(x["qty"] for x in pcs)
+    if hit and not s.get("pending_exit") and free > 0 and tr.get("bars", 0) >= ex.get("min_hold_bars", 0):
+        q = min(free, max(1, round(orig * ex["scale_out_pct"] / 100)))
+        pcs.append({"qty": q, "hh": float(base[i]["high"]), "atr": float(ms.b.atr(ex.get("atr_period", 14))[i] or 0.0)})
+        log(f"gadget {g} {sym}: scale-out piece of {q} placed (trail {ex['scale_out_trail_atr']:g}xATR)")
+
+
+def _sell_pieces(broker, log, g: str, lib: dict, sym: str, tr: dict, px: float, floor: float, ex: dict,
+                 ph: str) -> bool:
+    """Scale-out pieces on the live price: each trails its highest price by scale_out_trail_atr x its frozen ATR
+    and sells its own shares (never below the Oath floor). True when the last share went and the trade is closed."""
+    for pc in list(tr["pieces"]):
+        stop = max(pc["hh"] - ex["scale_out_trail_atr"] * pc["atr"], floor or 0)
+        if ex["scale_out_trail_atr"] and px > stop:            # no trail (0): the piece sells right away
+            pc["hh"] = max(pc["hh"], px)
+            continue
+        if px < floor:
+            continue                                   # under the Oath: wait for the price to clear the floor
+        why = (f"scale-out piece ({ex['scale_out_trail_atr']:g}xATR trail)" if ex["scale_out_trail_atr"]
+               else "scale-out piece")
+        try:
+            done, fill, _ = _order(broker, "sell", sym, min(pc["qty"], tr["qty"]), f"gadget {g}: {why}", ph, px)
+        except Exception as e:
+            log(f"gadget {g} {sym}: piece sell refused: {e}")
+            continue
+        if done < 1:
+            continue
+        pc["qty"] -= done
+        if pc["qty"] <= 0:
+            tr["pieces"].remove(pc)
+        if done >= tr["qty"]:                          # the last shares: close the journal trade
+            _close(tr, fill, f"gadget {g}: {why}")
+            _tell(f"{gadgets.title(g, lib)} sold its last {done} {sym} at {fill:.2f} ({why})")
+            log(f"gadget {g} {sym}: last piece sold, trade closed")
+            return True
+        _shrink(tr, done)
+        game.append("partial", symbol=sym, qty=float(done), exit=float(fill), reason=f"gadget {g}: {why}",
+                    trade_id=tr["trade_id"])
+        _tell(f"{gadgets.title(g, lib)} sold {done} {sym} at {fill:.2f} ({why}; {tr['qty']} left)")
+        log(f"gadget {g} {sym}: sold a piece of {done} at {fill:.2f}")
+    return False
 
 
 def _shrink(tr: dict, sold: int):

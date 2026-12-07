@@ -357,7 +357,7 @@ def save_settings(body: dict) -> dict:
 def act(path: str, body: dict) -> dict:
     from dreadfox import actions, chat
     if path == "chat":
-        chat.send(str(body.get("text", ""))[:4000])
+        chat.send(str(body.get("text", "")))
         return {"ok": True}
     if path == "chat/clear":
         chat.clear_view()
@@ -368,7 +368,7 @@ def act(path: str, body: dict) -> dict:
     if path in ("warden_chat", "warden_chat/clear", "warden_chat/showall"):
         from dreadfox import warden_chat as wc
         if path == "warden_chat":
-            wc.send(str(body.get("text", ""))[:4000])
+            wc.send(str(body.get("text", "")))
         elif path == "warden_chat/clear":
             wc.clear_view()
         else:
@@ -877,7 +877,7 @@ class Handler(BaseHTTPRequestHandler):
         if not path.startswith("/api/"):
             return self._send(404, {"error": "not found"})
         try:
-            n = min(int(self.headers.get("content-length") or 0), 50000)
+            n = min(int(self.headers.get("content-length") or 0), 400000)   # a long pasted spec (JSON-escaped)
             body = json.loads(self.rfile.read(n) or b"{}")
             name = path[len("/api/"):]
             if name == "item":

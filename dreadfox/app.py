@@ -139,9 +139,9 @@ class WardenChatView:
         text = self.entry.get("1.0", "end").strip()
         if not text:
             return
-        self.entry.delete("1.0", "end")
         try:
             self.wc.send(text)
+            self.entry.delete("1.0", "end")            # only once it was sent: a refused message stays to fix
         except Exception as e:
             self.status.config(text=f"⚠ {e}")
         self.refresh(True)
@@ -248,9 +248,9 @@ class ChatView:
         text = self.var.get().strip()
         if not text:
             return
-        self.var.set("")
         try:
             chat_mod.send(text)
+            self.var.set("")                           # only once it was sent: a refused message stays to fix
         except Exception as e:
             self.status.config(text=f"⚠ {e}")
         self.app.refresh_chats(force=True)

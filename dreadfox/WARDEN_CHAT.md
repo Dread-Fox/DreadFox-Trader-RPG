@@ -51,7 +51,12 @@ the Fox's at night.
   `cooldown_bars` (no new buy for N bars after a sell). Scaling in: `max_layers` 2..5 keeps buying on each NEW buy
   signal while the position is open (each buy 1/max_layers of the size; `layer_gap_bars`, `add_below_pct` space
   them out); any sell sells every layer. A dip buy leaves the trailing stop as it was (peak and switch-on point from the first buy). Without it a strategy holds one position and ignores buy signals until it
-  sells: when the user expects "multiple dip buys", that is max_layers. Build the user's rules exactly as they say
+  sells: when the user expects "multiple dip buys", that is max_layers. Scaling out: `scale_out_on` (sell rules
+  like exit_on, armed works) places a PIECE of `scale_out_pct` % of the original position at each bar where one
+  holds, each on its own trailing stop `scale_out_trail_atr` x ATR below the highest high since it was placed (ATR
+  frozen then; 0 = sells at the next open), until all is allocated; full exits still sell everything left. When
+  the user wants "sell in pieces / partials on trailing stops", that is scale-out. `atr_period` (default 14) sets
+  the ATR for `atr_stop` and the piece trails. Scale-out and max_layers can't be combined. Build the user's rules exactly as they say
   them; when a rule can be read two ways, ask, or test both readings and report both.
 - **Trading hours.** Every intraday breed and test is also tried trading outside regular hours (pre-market,
   after-hours, and the overnight market where the ticker has it; limit orders). The "Both trading hours tried"

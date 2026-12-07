@@ -83,6 +83,18 @@ def warmup(ms) -> int:
     return WARMUP
 
 
+def _trade(pos: dict, out_date: str, i: int, ret: float, why: str) -> dict:
+    """A closed position as one trade: the scale-out pieces sold earlier count in its return and its average exit."""
+    sold = pos["sold"]
+    px_out = sum(sh * px for sh, px in sold) / (sum(sh for sh, _ in sold) or 1)
+    pieces = len(sold) - (0 if why == "scale-out pieces" else 1)
+    return {"in": pos["date"], "out": out_date, "ret_pct": round((pos["realized"] + ret) * 100, 2),
+            "bars": i - pos["i"], "why": why + (f" (after {pieces} scale-out piece{'s' * (pieces != 1)})"
+                                                 if pieces > 0 and why != "scale-out pieces" else ""),
+            "px_in": round(pos["px"], 4), "px_out": round(px_out, 4), "i_in": pos["i"], "i_out": i,
+            "layers": pos["n"], **({"pieces": pieces} if pieces else {})}
+
+
 def series_for(data, recipe_or_session, base: str, hours: str = "regular"):
     """The recipes.Multi a strategy is replayed on: the bars its indicators read (view) and, when items trade
     outside regular hours, the sessions its orders may fill in (Multi.hours). A strategy with regular-hours
@@ -134,10 +146,20 @@ def run(recipe: dict, data, start: int = 0, end: int | None = None, oath: bool =
     intraday = base != "1d"
     pos, pending_entry, trades, curve, cool = None, False, [], [], 0
     L = ex.get("max_layers", 1)                                  # scaling in (1 = one buy per position)
-    watch_ext = recipe.get("session") == "24h" and bool(ex["exit_on"])   # sell rules also watch extended hours
+    SO = ex.get("scale_out_on") or []                            # scaling out: pieces on their own trails
+    watch_ext = recipe.get("session") == "24h" and bool(ex["exit_on"] or SO)   # sell rules also watch extended hours
     prev_sig = False
     equity, peak_eq, max_dd, days_in, last_mtm = 1.0, 1.0, 0.0, 0, 1.0
-    atr14 = s.atr(14)
+    atrN = s.atr(ex.get("atr_period", 14))                       # atr_stop and the scale-out trails
+
+    def scale_out(i_, h_):
+        """At a decision bar: a scale-out rule that holds places a piece of the original position (the rules are
+        called every decision bar, so arming is never missed)."""
+        if (ms.exit_hit(SO, i_, pos["so_armed"]) and not pos["pending_exit"] and pos["unalloc"] > 1e-9
+                and pos["held"] >= ex.get("min_hold_bars", 0)):
+            share = min(ex["scale_out_pct"] / 100, pos["unalloc"])
+            pos["unalloc"] -= share
+            pos["pieces"].append({"share": share, "hh": h_, "atr": atrN[i_] or 0.0})
     rth, judge = s.rth, s.judge
     H = ms.hours                                                 # trading outside regular hours
     kx = k + ext_cost_bps / 10000
@@ -158,8 +180,9 @@ def run(recipe: dict, data, start: int = 0, end: int | None = None, oath: bool =
         ki = kf[i] if kf else k
         if pos is None and pending_entry and rth_[i]:
             pos = {"i": i, "date": s.d[i], "cost": o * (1 + ki), "px": o, "peak": o, "pending_exit": None,
-                   "atr": atr14[i - 1] or 0.0, "held": 0, "armed": {}, "n": 1, "frac": 1 / L, "last_px": o, "px0": o,
-                   "last_i": i}
+                   "atr": atrN[i - 1] or 0.0, "held": 0, "armed": {}, "n": 1, "frac": 1 / L, "last_px": o, "px0": o,
+                   "last_i": i, "left": 1.0, "unalloc": 1.0, "pieces": [], "so_armed": {}, "realized": 0.0,
+                   "sold": []}
         elif pos is not None and pending_entry and rth_[i]:      # another layer: equal money, so average costs
             m_ = pos["n"]                                        # are harmonic means
             pos["cost"] = (m_ + 1) / (m_ / pos["cost"] + 1 / (o * (1 + ki)))
@@ -169,6 +192,32 @@ def run(recipe: dict, data, start: int = 0, end: int | None = None, oath: bool =
         if pos is not None and not rth_[i]:                      # outside the trading hours: nothing can fill
             pass
         elif pos is not None:
+            floor = pos["px"] * (1 + min_lock_pct / 100) if oath else None
+            out, why = None, ""
+            for pc in list(pos["pieces"]):                       # scale-out pieces first, each on its own trail
+                px_ = None
+                if not ex["scale_out_trail_atr"]:                # no trail: the piece sells at this open
+                    px_ = o if floor is None or o >= floor else (floor if h >= floor else None)
+                else:
+                    stop = pc["hh"] - ex["scale_out_trail_atr"] * pc["atr"]
+                    if floor is not None:
+                        stop = max(stop, floor)
+                    if l <= stop:
+                        px_ = min(o, stop)
+                if px_ is not None:
+                    r_ = (px_ * (1 - ki) / pos["cost"] - 1) * pos["frac"] * pc["share"]
+                    equity *= 1 + r_
+                    pos["realized"] += r_
+                    pos["left"] -= pc["share"]
+                    pos["sold"].append((pc["share"], px_))
+                    pos["pieces"].remove(pc)
+                else:
+                    pc["hh"] = max(pc["hh"], h)
+            if pos["left"] <= 1e-9:                              # every piece sold: the trade is done
+                trades.append(_trade(pos, s.d[i], i, 0.0, "scale-out pieces"))
+                pos = None
+                cool = ex.get("cooldown_bars", 0)
+        if pos is not None and rth_[i]:
             floor = pos["px"] * (1 + min_lock_pct / 100) if oath else None
             out, why = None, ""
             if pos["pending_exit"]:                                  # decided at the previous close
@@ -203,11 +252,10 @@ def run(recipe: dict, data, start: int = 0, end: int | None = None, oath: bool =
                 elif ex.get("flat_eod") and session_end and (floor is None or c >= floor):
                     out, why = c, "flat by the close"
             if out is not None:
-                ret = (out * (1 - ki) / pos["cost"] - 1) * pos["frac"]
+                ret = (out * (1 - ki) / pos["cost"] - 1) * pos["frac"] * pos["left"]
                 equity *= 1 + ret
-                trades.append({"in": pos["date"], "out": s.d[i], "ret_pct": round(ret * 100, 2),
-                               "bars": i - pos["i"], "why": why, "px_in": round(pos["px"], 4), "px_out": round(out, 4),
-                               "i_in": pos["i"], "i_out": i, "layers": pos["n"]})
+                pos["sold"].append((pos["left"], out))
+                trades.append(_trade(pos, s.d[i], i, ret, why))
                 pos = None
                 cool = ex.get("cooldown_bars", 0)
             else:
@@ -222,10 +270,14 @@ def run(recipe: dict, data, start: int = 0, end: int | None = None, oath: bool =
                     pos["pending_exit"] = "time stop"
                 elif hit:
                     pos["pending_exit"] = "exit signal"
+            if SO:                                               # scaling out: a piece of the original position
+                scale_out(i, h)
         elif pos is not None and watch_ext:                      # pre-market, after-hours, overnight: the sell rules
             hit = ms.exit_hit(ex["exit_on"], i, pos["armed"])    # (and arming) still watch; a sell waits for the open
             if hit and not pos["pending_exit"] and pos["held"] >= ex.get("min_hold_bars", 0):
                 pos["pending_exit"] = "exit signal (outside regular hours)"
+            if SO:                                               # and the scale-out rules: a piece's trail
+                scale_out(i, h)                                  # fills once orders can
         if pos is None and judge[i] and cool:                    # cooldown after a sell
             cool -= 1
         elif pos is None and i < n - 1 and judge[i] and ms.entry(recipe, i):
@@ -238,7 +290,7 @@ def run(recipe: dict, data, start: int = 0, end: int | None = None, oath: bool =
                 pending_entry = True
         if L > 1 and judge[i]:
             prev_sig = ms.entry(recipe, i)
-        mtm = equity * (1 + (c * (1 - k) / pos["cost"] - 1) * pos["frac"]) if pos else equity
+        mtm = equity * (1 + (c * (1 - k) / pos["cost"] - 1) * pos["frac"] * pos["left"]) if pos else equity
         days_in += 1 if pos else 0
         peak_eq = max(peak_eq, mtm)
         max_dd = max(max_dd, (peak_eq - mtm) / peak_eq * 100)
@@ -253,7 +305,8 @@ def run(recipe: dict, data, start: int = 0, end: int | None = None, oath: bool =
     open_ = None
     if pos:
         open_ = {"in": pos["date"], "bars": n - 1 - pos["i"],
-                 "unrealized_pct": round((s.c[n - 1] * (1 - k) / pos["cost"] - 1) * pos["frac"] * 100, 2),
+                 "unrealized_pct": round((s.c[n - 1] * (1 - k) / pos["cost"] - 1) * pos["frac"] * pos["left"] * 100, 2),
+                 **({"realized_pct": round(pos["realized"] * 100, 2)} if pos["sold"] else {}),
                  "layers": pos["n"]}
     return {"trades": len(trades), "win_rate": round(len(wins) / len(rets) * 100, 1) if rets else None,
             "avg_trade_pct": round(sum(rets) / len(rets), 2) if rets else None,

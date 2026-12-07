@@ -104,10 +104,16 @@ def busy() -> bool:
         return False
 
 
+MAX_MESSAGE = 20000        # characters; a longer message is refused whole, never cut (both apps call send)
+
+
 def send(text: str) -> dict:
     text = text.strip()
     if not text:
         raise ValueError("empty message")
+    if len(text) > MAX_MESSAGE:
+        raise ValueError(f"message too long ({len(text):,} characters; the most is {MAX_MESSAGE:,}). "
+                         "Nothing was sent: split it into parts")
     rec = append("user", text)
     if busy():
         append("system", "The Warden is still answering the last message; he'll read this one next.")

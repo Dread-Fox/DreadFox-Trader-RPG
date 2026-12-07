@@ -266,7 +266,14 @@ BEHAVIOR = {"min_hold_bars": (0, 500, 0, int), "cooldown_bars": (0, 500, 0, int)
             # scaling in: up to max_layers buys per position, each 1/max_layers of the full size; a new layer needs a
             # FRESH buy signal (off at the previous decision bar), layer_gap_bars since the last buy, and, if set,
             # a price at least add_below_pct % under the last buy
-            "max_layers": (1, 5, 1, int), "layer_gap_bars": (0, 500, 0, int), "add_below_pct": (0, 50, 0, float)}
+            "max_layers": (1, 5, 1, int), "layer_gap_bars": (0, 500, 0, int), "add_below_pct": (0, 50, 0, float),
+            # the ATR period behind atr_stop and the scale-out trail
+            "atr_period": (2, 50, 14, int)}
+# scaling out (on when scale_out_on has rules): at a decision bar where any scale_out_on rule holds, a piece of
+# scale_out_pct % of the ORIGINAL position gets its own trailing stop: scale_out_trail_atr x ATR(atr_period) (ATR
+# frozen when the piece is placed) below the highest high since placement; 0 = the piece sells at the next open.
+# Every such bar places another piece until the whole position is allocated. Full exits sell all that is left.
+SCALE_OUT = {"scale_out_pct": (5, 100, 25, float), "scale_out_trail_atr": (0, 10, 1.0, float)}
 LOGIC = ("any", "all", "not", "within", "held_for")      # blocks that combine other blocks (nest up to 3 deep)
 MAX_DEPTH = 3
 MAX_TFS, MAX_PER_TF = 3, 6          # a strategy reads at most 3 timeframes, each with up to 6 entry rules
@@ -284,8 +291,8 @@ def catalog() -> str:
         p = ", ".join(f"{n} {lo}..{hi} (default {df})" for n, (lo, hi, df, _) in ps.items())
         lines.append(f"- {k}: {d}" + (f" [{p}]" if p else ""))
     lines.append("Exit levels (0 = off): " + ", ".join(f"{n} {lo}..{hi}" for n, (lo, hi, _, _) in EXIT.items()))
-    lines.append("trail_pct starts once the position is up trail_after_pct; atr_stop = multiples of ATR(14) "
-                 "below the entry. At most %d entry blocks and %d exit_on blocks." % (MAX_ENTRY, MAX_EXIT_ON))
+    lines.append("trail_pct starts once the position is up trail_after_pct; atr_stop = multiples of ATR(atr_period, "
+                 "default 14) below the entry. At most %d entry blocks and %d exit_on blocks." % (MAX_ENTRY, MAX_EXIT_ON))
     lines.append("Logic (combine any blocks, nest up to %d deep): any {of: [..]} = at least one holds; all {of: [..]} = "
                  "every one holds; not {of: block} = it does NOT hold; within {bars: N, of: block} = it held at least once "
                  "in the last N bars (this one included); held_for {bars: N, of: block} = it held on every one of the "
@@ -303,6 +310,14 @@ def catalog() -> str:
                  "full size; layer_gap_bars = at least this many bars between buys; add_below_pct = only add when the "
                  "price is at least this % under the last buy. Targets, trails and the Oath floor use the average "
                  "cost; the trailing stop works as if the dip buys had not happened: it keeps the peak since the first buy and switches on from the first buy's price (a dip buy neither restarts it nor switches it on); any sell sells every layer.")
+    lines.append("Scaling out (exit fields): scale_out_on = sell rules like exit_on (at most %d; armed works) that "
+                 "place a PIECE instead of selling everything: at each decision bar where one holds, scale_out_pct "
+                 "(5..100, default 25) %% of the ORIGINAL position gets its own trailing stop scale_out_trail_atr "
+                 "(0..10, default 1) x ATR below the highest high since the piece was placed (ATR frozen at placement; "
+                 "0 = the piece sells at the next open). Pieces keep coming until the whole position is allocated; "
+                 "stops, targets, exit_on, the time stop and flat_eod still sell everything left, pieces included. "
+                 "atr_period (2..50, default 14) sets the ATR for atr_stop and the piece trails. Not with max_layers."
+                 % MAX_EXIT_ON)
     lines.append("Trading hours: \"hours\": \"24h\" = the strategy also trades pre-market (7:00-9:30 ET) and after-hours "
                  "(16:00-20:00), and the overnight market on tickers that have it, with limit orders (as far as the "
                  "items' trading-hours setting allows); absent = regular hours only. Intraday only. Tests and breeding "
@@ -432,11 +447,16 @@ def _all_tfs(c: dict, base: str) -> set:
     return {c.get("tf") or base}
 
 
+def sell_rules(ex: dict) -> list:
+    """Every rule a recipe's exit reads: exit_on and the scale-out rules."""
+    return list(ex.get("exit_on") or []) + list(ex.get("scale_out_on") or [])
+
+
 def timeframes(r: dict) -> list:
     """Every timeframe a recipe reads (its trading timeframe first, then coarser), entries and exit signals."""
     base = r.get("tf", "1d")
     ts = {base}
-    for c in r["entry"] + r["exit"].get("exit_on", []):
+    for c in r["entry"] + sell_rules(r["exit"]):
         ts |= _all_tfs(c, base)
     return sorted(ts, key=TFS.index)
 
@@ -465,7 +485,8 @@ def validate(r: dict) -> dict:
         raise ValueError("exit must be an object")
     if "time_stop_days" in ex:                                 # older recipes: days on daily bars
         ex["time_stop_bars"] = ex.pop("time_stop_days")
-    extra = set(ex) - set(EXIT) - set(BEHAVIOR) - {"exit_on", "flat_eod", "patience", "protect_uptrend"}
+    extra = set(ex) - set(EXIT) - set(BEHAVIOR) - set(SCALE_OUT) - {"exit_on", "scale_out_on", "flat_eod", "patience",
+                                                                     "protect_uptrend"}
     if extra:
         raise ValueError(f"exit: unknown field(s) {sorted(extra)}")
     exit_ = {n: _num(ex.get(n, df), lo, hi, typ) for n, (lo, hi, df, typ) in EXIT.items()}
@@ -484,8 +505,18 @@ def validate(r: dict) -> dict:
     if exit_.get("max_layers", 1) == 1:                         # the add rules mean nothing without layers
         exit_.pop("layer_gap_bars", None)
         exit_.pop("add_below_pct", None)
+    so = ex.get("scale_out_on") or []
+    if not isinstance(so, list) or len(so) > MAX_EXIT_ON:
+        raise ValueError(f"scale_out_on takes at most {MAX_EXIT_ON} blocks")
+    if so:                                                      # stored only when on, so older recipes keep their ids
+        if exit_.get("max_layers", 1) > 1:
+            raise ValueError("scaling out (scale_out_on) and scaling in (max_layers) can't be combined")
+        exit_["scale_out_on"] = [_cond(c, base, sell=True) for c in so]
+        for n, (lo, hi, df, typ) in SCALE_OUT.items():
+            exit_[n] = _num(ex.get(n, df), lo, hi, typ)
     if not (exit_["stop_pct"] or exit_["atr_stop"] or exit_["target_pct"] or exit_["trail_pct"]
-            or exit_["time_stop_bars"] or exit_["exit_on"] or exit_["flat_eod"] or exit_.get("patience")):
+            or exit_["time_stop_bars"] or exit_["exit_on"] or exit_["flat_eod"] or exit_.get("patience")
+            or exit_.get("scale_out_on")):
         raise ValueError("the recipe needs at least one way out")
     ents, seen = [], set()
     for c in entry:                                             # identical conditions count once
@@ -496,7 +527,7 @@ def validate(r: dict) -> dict:
             ents.append(c)
     out = {"name": str(r.get("name") or "unnamed")[:60], "idea": str(r.get("idea") or "")[:300],
            "tf": base, "entry": ents, "exit": exit_}
-    tfs = sorted({t for c in ents + exit_["exit_on"] for t in _all_tfs(c, base)}, key=TFS.index)
+    tfs = sorted({t for c in ents + sell_rules(exit_) for t in _all_tfs(c, base)}, key=TFS.index)
     if len(tfs) > MAX_TFS:                                      # the trading bars alone (price exits) don't count
         raise ValueError(f"a recipe reads at most {MAX_TFS} timeframes (this one reads {', '.join(tfs)})")
     lg = legs(out)
@@ -507,7 +538,7 @@ def validate(r: dict) -> dict:
         a = int(r["agree"])
         if 1 <= a < len(lg):
             out["agree"] = a
-    intraday = base != "1d" or any(c.get("tf") not in (None, "1d") for c in ents + exit_["exit_on"])
+    intraday = base != "1d" or any(c.get("tf") not in (None, "1d") for c in ents + sell_rules(exit_))
     if r.get("session") == "24h" and intraday:                  # indicators on around-the-clock bars (bars.py)
         out["session"] = "24h"
     if r.get("hours") == "24h" and base != "1d":               # trades outside regular hours too (gadgets.live)
@@ -577,6 +608,12 @@ def describe(r: dict) -> str:
         outs.append(f"sell rules wait {e['min_hold_bars']} bars")
     if e.get("cooldown_bars"):
         outs.append(f"no new buy for {e['cooldown_bars']} bars after a sell")
+    if e.get("scale_out_on"):
+        outs.append(f"scale out {e['scale_out_pct']:g}% pieces"
+                    + (f" on a {e['scale_out_trail_atr']:g}xATR trail" if e["scale_out_trail_atr"] else " at the next open")
+                    + " when " + " or ".join(_cond_text(c) for c in e["scale_out_on"]))
+    if e.get("atr_period", 14) != 14:
+        outs.append(f"ATR({e['atr_period']})")
     if e.get("max_layers", 1) > 1:
         outs.append(f"scale in up to {e['max_layers']} buys on fresh signals"
                     + (f" {e['layer_gap_bars']}+ bars apart" if e.get("layer_gap_bars") else "")
@@ -1465,12 +1502,19 @@ def parts(r: dict) -> list:
            "max_layers": ("Scale in", "buy again on each new buy signal while holding, up to {v:g} buys, each "
                                       "1/{v:g} of the full size; any sell sells them all"),
            "layer_gap_bars": ("Scale in: spacing", "at least {v:g} bars between buys"),
-           "add_below_pct": ("Scale in: only lower", "add only {v:g}% or more under the last buy")}
+           "add_below_pct": ("Scale in: only lower", "add only {v:g}% or more under the last buy"),
+           "atr_period": ("ATR period", "ATR stops and scale-out trails use ATR({v:g})")}
     for k, (role, words) in lvl.items():
         if e.get(k):
             out.append((role, base, f"{k.replace('_', ' ')} {e[k]:g}", words.format(v=e[k])))
     for c in e.get("exit_on", []):
         out.append(("Exit signal", c.get("tf") or base, _cond_text(c), "sell at the next open when " + cond_words(c)))
+    for c in e.get("scale_out_on", []):
+        trail = (f"on a trailing stop {e['scale_out_trail_atr']:g} × ATR below the high since placement"
+                 if e["scale_out_trail_atr"] else "at the next open")
+        out.append(("Scale out", c.get("tf") or base, _cond_text(c),
+                    f"sell {e['scale_out_pct']:g}% of the original position {trail} when " + cond_words(c)
+                    + "; again at each such bar until all is allocated"))
     if r.get("hours") == "24h":
         out.append(("Trading hours", base, "regular + extended (+ overnight)",
                     "trades in pre-market and after-hours too, and in the overnight market where the ticker has it "
@@ -1486,7 +1530,7 @@ def parts(r: dict) -> list:
 
 def indicator_summary(r: dict) -> str:
     seen = []
-    for c in r["entry"] + r["exit"].get("exit_on", []):
+    for c in r["entry"] + sell_rules(r["exit"]):
         for i in _inds(c):
             if i not in seen and i != "close":
                 seen.append(i)

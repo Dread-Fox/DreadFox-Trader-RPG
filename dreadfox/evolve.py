@@ -436,6 +436,11 @@ class Seed:
         r["entry"] = [c for t in sorted(lg, key=lambda t: -recipes.TFS.index(t)) for c in lg[t]]
         ex = r.get("exit") or {}
         ex["exit_on"] = [c for c in ex.get("exit_on") or [] if recipes.cond_tf(c, self.tf) in lg]
+        if ex.get("scale_out_on"):                     # the scale-out rules follow the same timeframes
+            ex["scale_out_on"] = [c for c in ex["scale_out_on"] if recipes.cond_tf(c, self.tf) in lg]
+            if not ex["scale_out_on"]:
+                for k_ in ("scale_out_on", *recipes.SCALE_OUT):
+                    ex.pop(k_, None)
         if not (ex.get("target_pct") or ex.get("trail_pct") or ex.get("time_stop_bars") or ex.get("stop_pct")
                 or ex["exit_on"] or ex.get("flat_eod")):
             ex["time_stop_bars"] = rnd.randint(5, 40)
