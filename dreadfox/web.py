@@ -436,6 +436,16 @@ def act(path: str, body: dict) -> dict:
     if path == "brain/login/code":
         from dreadfox import brain
         return {"ok": True, **brain.login_code(str(body.get("id")), str(body.get("code", "")))}
+    if path == "robinhood/login":                      # the password is passed on, never logged or returned
+        from dreadfox import rh_link
+        return {"ok": True, **rh_link.login_start(str(body.get("email") or ""), str(body.get("password") or ""),
+                                                  by="browser app")}
+    if path == "robinhood/login/code":
+        from dreadfox import rh_link
+        return {"ok": True, **rh_link.login_code(str(body.get("id")), str(body.get("code", "")))}
+    if path == "robinhood/logout":
+        from dreadfox import rh_link
+        return rh_link.logout(by="browser app")
     if path == "vtrail/cancel":
         from rh_individual import vtrail
         v = vtrail.cancel(str(body["id"]), "cancelled by the user in the browser")
@@ -851,6 +861,9 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/job": lambda: JOBS.get(q.get("id", ""), {"state": "unknown"}),
                 "/api/hunt_pending": lambda: __import__("dreadfox.warden_study", fromlist=["pending"]).pending(),
                 "/api/accounts": lambda: accounts_view(),
+                "/api/robinhood": lambda: __import__("dreadfox.rh_link", fromlist=["info"]).info(),
+                "/api/robinhood/login": lambda: __import__("dreadfox.rh_link", fromlist=["login_poll"]).login_poll(
+                    q.get("id", "")),
                 "/api/login": lambda: __import__("dreadfox.brain", fromlist=["login_poll"]).login_poll(q.get("id", "")),
                 "/api/explain": lambda: {"text": __import__("dreadfox.acquired", fromlist=["explain"]).explain(
                     unquote(q.get("key", "classic")), unquote(q.get("sym", "")) or None)},

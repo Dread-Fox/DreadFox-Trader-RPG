@@ -193,7 +193,7 @@ FIELDS = [
     ("Alerts", "notifications.telegram_chat", "Telegram chat id", "text", None),
 ]
 TABS = ["Controls", "Sessions", "Spells", "Skills", "Strategy", "Iron Purse", "Patience", "Warden", "Risk", "After hours", "Levels", "Sectors",
-        "Triggers", "Alerts", "Brain", "All settings"]
+        "Triggers", "Alerts", "Robinhood", "Brain", "All settings"]
 
 # settings that exist in config.json but that no code acts on yet (shown with a warning in the panel)
 NOT_ENFORCED = ("daily_loss_limit.scope", "daily_loss_limit.on_hit", "leveraged_exit.price_band", "leveraged_exit.applies_to",
@@ -447,6 +447,7 @@ class ControlPanel:
         self._skills(self.frames["Skills"])
         self._sessions(self.frames["Sessions"])
         self._brain(self.frames["Brain"])
+        self._robinhood(self.frames["Robinhood"])
         self._all_settings(self.frames["All settings"])
         self._assets(self.frames["Sectors"])
         self._levels_table(self.frames["Levels"])
@@ -789,6 +790,169 @@ class ControlPanel:
                    else f"you defined it: “{sk.get('user_words', '')}”")
             tk.Label(box, text=src + (f"\nwhy: {sk['why']}" if sk.get("why") else ""), bg=PANEL, fg=MUTED,
                      font=self.F(9), justify="left", anchor="w", wraplength=wrap).pack(anchor="w", padx=8, pady=(4, 6))
+
+    # ---------- Robinhood: the broker link ----------
+    def _robinhood(self, fr):
+        """Log the broker in (Robinhood email + password, then a texted/emailed code or an app approval) or out.
+        The same as Control → Robinhood in the browser app (both use dreadfox.rh_link)."""
+        from dreadfox import rh_link
+
+        def head(text):
+            tk.Label(fr, text=f"— {text} —", bg=BG, fg=GOLD, font=self.F(10, "bold")).pack(anchor="w", padx=10,
+                                                                                         pady=(10, 2))
+
+        def note(text, parent=fr, fg=MUTED):
+            tk.Label(parent, text=text, bg=parent["bg"], fg=fg, font=self.F(9), justify="left",
+                     wraplength=tkfont.Font(font=self.F(9)).measure("0") * 100).pack(anchor="w", padx=10, pady=(0, 4))
+
+        head("Robinhood broker link")
+        note("The Fox and his loops trade through this login. Log in with your Robinhood email and password; "
+             "Robinhood then texts or emails you a code, or asks you to approve the login in its app. Once it "
+             "accepts, the session and your login are saved privately on this PC so the loops can renew the session "
+             "by themselves. Log out unlinks the broker: nothing trades until you log in again.")
+        card = tk.Frame(fr, bg=PANEL)
+        card.pack(fill="x", padx=10, pady=(2, 6))
+        lines = {}
+        for k in ("status", "email", "method", "session", "last"):
+            lines[k] = tk.Label(card, text="checking…" if k == "status" else "", bg=PANEL, fg=TEXT, font=self.F(10),
+                                anchor="w", justify="left")
+            lines[k].pack(anchor="w", padx=8, pady=(4 if k == "status" else 0, 0))
+        btns = tk.Frame(card, bg=PANEL)
+        btns.pack(anchor="w", padx=8, pady=(4, 8))
+
+        head("Log in")
+        form = tk.Frame(fr, bg=BG)
+        form.pack(fill="x", padx=10)
+        email, pw, code = tk.StringVar(), tk.StringVar(), tk.StringVar()
+        for label, v, show in (("Robinhood email", email, ""), ("Password", pw, "•")):
+            r = tk.Frame(form, bg=BG)
+            r.pack(fill="x", pady=2)
+            tk.Label(r, text=label, bg=BG, fg=TEXT, font=self.F(10), width=18, anchor="w").pack(side="left")
+            tk.Entry(r, textvariable=v, show=show, font=self.F(10), width=40, bg=PANEL, fg=TEXT,
+                     insertbackground=TEXT, relief="flat").pack(side="left")
+        go = tk.Frame(form, bg=BG)
+        go.pack(fill="x", pady=(4, 2))
+        msg = tk.Label(fr, text="", bg=BG, fg=MUTED, font=self.F(10), anchor="w", justify="left")
+        msg.pack(anchor="w", padx=10, pady=(4, 2))
+        codebox = tk.Frame(fr, bg=BG)                         # shown only while Robinhood waits for a code
+        tk.Label(codebox, text="Verification code", bg=BG, fg=TEXT, font=self.F(10), width=18,
+                 anchor="w").pack(side="left")
+        tk.Entry(codebox, textvariable=code, font=self.F(10), width=14, bg=PANEL, fg=TEXT, insertbackground=TEXT,
+                 relief="flat").pack(side="left")
+        job = {"id": None}
+
+        def in_background(fn, done):
+            """Run fn off the window thread; the window polls for the result (no Tk calls from the thread)."""
+            box = {}
+
+            def run():
+                try:
+                    box["v"] = fn()
+                except Exception as e:
+                    box["v"] = e
+            threading.Thread(target=run, daemon=True).start()
+
+            def wait():
+                if "v" in box:
+                    done(box["v"])
+                elif fr.winfo_exists():
+                    fr.after(150, wait)
+            fr.after(150, wait)
+
+        def draw(i):
+            if not card.winfo_exists():
+                return
+            if isinstance(i, Exception):
+                lines["status"].config(text=f"⚠ could not check: {i}", fg=WARN)
+                return
+            col = {"connected": GOOD, "offline": WARN}.get(i.get("status"), "#e0524a")
+            word = {"connected": "● Linked: the session is accepted", "offline": "● Offline: no network to check",
+                    "needs_login": "● Not linked: log in below"}.get(i.get("status"), "● unknown")
+            lines["status"].config(text=word + (f" ({i['detail']})" if i.get("detail") else ""), fg=col)
+            lines["email"].config(text="Saved login: " + (f"{i['email']} (password saved)" if i.get("email")
+                                                           and i.get("password_saved") else "none"))
+            lines["method"].config(text="Verification: " + i["method"])
+            lines["session"].config(text="Saved session: " + (f"since {str(i['session_since'])[:16].replace('T', ' ')}"
+                                                              if i.get("session_saved") else "none"))
+            last = i.get("last") or {}
+            lines["last"].config(text=(f"Last change: {last.get('status')} by {last.get('by')} "
+                                       f"{str(last.get('ts', ''))[:16].replace('T', ' ')}"
+                                       + (f" ({last['detail']})" if last.get("detail") else "")) if last else "",
+                                 fg=MUTED)
+            for w in btns.winfo_children():
+                w.destroy()
+            tk.Button(btns, text="Check now", font=self.F(9), bg=BG, fg=TEXT, command=refresh).pack(side="left",
+                                                                                                padx=(0, 6))
+            if i.get("email") and i.get("password_saved"):
+                tk.Button(btns, text="Reconnect with the saved login", font=self.F(9), bg=BG, fg=TEXT,
+                          command=lambda: start(saved=True)).pack(side="left", padx=(0, 6))
+            if i.get("session_saved") or i.get("email"):
+                tk.Button(btns, text="Log out", font=self.F(9), bg=BG, fg=WARN, command=logout).pack(side="left")
+
+        def refresh():
+            lines["status"].config(text="checking…", fg=MUTED)
+            in_background(rh_link.info, draw)
+
+        def show_job(r):
+            if isinstance(r, Exception):
+                msg.config(text=str(r), fg=WARN)
+                return
+            col = {"done": GOOD, "failed": WARN, "unknown": WARN}.get(r["state"], TEXT)
+            msg.config(text=r["message"], fg=col)
+            if r["state"] == "code":
+                codebox.pack(anchor="w", padx=10, pady=(0, 6), after=msg)
+            else:
+                codebox.pack_forget()
+            if r["state"] in ("starting", "code", "approve"):
+                fr.after(1500, poll)
+            else:
+                job["id"] = None
+                pw.set("")                                    # never keep the password on screen
+                refresh()
+                if self.app is not None and hasattr(self.app, "_rh_check"):
+                    self.app._rh_check()                      # the sidebar light follows at once
+
+        def poll():
+            if job["id"] and fr.winfo_exists():
+                in_background(lambda: rh_link.login_poll(job["id"]), show_job)
+
+        def start(saved=False):
+            e, p_ = ("", "") if saved else (email.get().strip(), pw.get())
+            if not saved and not (e and p_):
+                msg.config(text="Enter your Robinhood email and password.", fg=WARN)
+                return
+            msg.config(text="Logging in to Robinhood…", fg=TEXT)
+
+            def started(r):
+                if not isinstance(r, Exception):
+                    job["id"] = r["id"]
+                show_job(r)
+            in_background(lambda: rh_link.login_start(e, p_, by="desktop app"), started)
+
+        def send_code():
+            if not job["id"] or not code.get().strip():
+                return
+            c = code.get()
+            code.set("")
+            in_background(lambda: rh_link.login_code(job["id"], c), show_job)
+
+        def logout():
+            if not messagebox.askyesno("Robinhood", "Log out of Robinhood?\n\nThis unlinks the broker: the session is "
+                                       "ended at Robinhood and your saved email and password are forgotten. Nothing "
+                                       "trades until you log in again.", parent=self.top):
+                return
+            in_background(lambda: rh_link.logout(by="desktop app"),
+                          lambda r: (msg.config(text=("Logged out." if not isinstance(r, Exception) else str(r)),
+                                                fg=TEXT if not isinstance(r, Exception) else WARN), refresh()))
+
+        tk.Button(go, text="Log in", font=self.F(10, "bold"), bg=GOLD, fg=BG, command=start).pack(side="left")
+        tk.Button(codebox, text="Submit code", font=self.F(9), bg=BG, fg=TEXT, command=send_code).pack(side="left",
+                                                                                                    padx=6)
+        note("Your password is sent only to Robinhood's login and saved in a file only you can read "
+             "(~/.config/rh_individual/credentials.env). It is never shown again. An authenticator-app key in that "
+             "file, if you set one up, fills in codes by itself.")
+        self.rh_refresh = refresh
+        refresh()
 
     # ---------- brain: which model answers ----------
     def _claude_accounts(self, fr, var, note):
@@ -1419,6 +1583,13 @@ class ControlPanel:
     def select(self, tab):
         if tab in self.outer:
             self.nb.select(self.outer[tab])
+
+    def open_tab(self, name: str):
+        """Show one sub menu (e.g. the sidebar's Robinhood light opens "Robinhood")."""
+        if name in self.outer:
+            self.nb.select(self.outer[name])
+            if name == "Robinhood" and getattr(self, "rh_refresh", None):
+                self.rh_refresh()
 
     def reload(self):
         """Embedded: rebuild every tab from config.json (e.g. after a chat Apply)."""

@@ -1128,6 +1128,7 @@ async function settings(reload = false, top = null) {
   if (sub === "Sectors") h += sectorsHtml();
   else if (sub === "Levels") h += levelsHtml();
   else if (sub === "Brain") h += brainHtml();
+  else if (sub === "Robinhood") h += robinhoodHtml();
   else if (sub === "Sessions") h += sessionsHtml();
   else if (sub === "Spells") h += spellsHtml();
   else if (sub === "Skills") h += skillsHtml();
@@ -1408,6 +1409,76 @@ async function pollLogin() {
           if (changed) { drawLogin(); if ($("#lcode")) $("#lcode").value = keep; } } catch (e) { break; }
   }
   if (LOGIN && LOGIN.state === "done") accountsCard();
+}
+
+// ---- Robinhood: the broker link (the same as Control → Robinhood in the desktop app; both use rh_link) ----
+let RH = null;
+function robinhoodHtml() {
+  setTimeout(rhCard, 0);
+  return `<div class="card" id="rhcard"><span class="muted">checking the Robinhood link…</span></div>
+    <div class="card"><h2>Log in</h2>
+      <div class="small muted" style="margin-bottom:8px">Your Robinhood email and password. Robinhood then texts or emails you a code, or asks you to approve the login in its app. Once it accepts, the session and your login are saved privately on the PC so the loops can renew the session by themselves.</div>
+      <div class="field"><label>Robinhood email</label><div><input id="rhemail" type="email" autocomplete="username" autocapitalize="none" placeholder="you@example.com"></div></div>
+      <div class="field"><label>Password</label><div><input id="rhpw" type="password" autocomplete="current-password"></div></div>
+      <div class="btns" style="margin-top:6px"><button class="primary" onclick="rhLogin(false)">Log in</button></div>
+      <div id="rhjob"></div>
+      <div class="small muted" style="margin-top:8px">Your password goes only to Robinhood's login and is saved in a file on the PC that only you can read. It is never shown again. An authenticator-app key in that file, if you set one up, fills in codes by itself.</div></div>`;
+}
+async function rhCard() {
+  const box = $("#rhcard"); if (!box) return;
+  box.innerHTML = `<span class="muted">checking the Robinhood link…</span>`;
+  let i; try { i = await get("robinhood"); } catch (e) { box.innerHTML = `<span class="err">${esc(e.message)}</span>`; return; }
+  const st = {connected: ["good", "● Linked: the session is accepted"], offline: ["warn", "● Offline: no network to check"],
+              needs_login: ["bad", "● Not linked: log in below"]}[i.status] || ["muted", "● unknown"];
+  const L = i.last;
+  box.innerHTML = `<h2>Robinhood broker link</h2>
+    <div class="small muted" style="margin-bottom:8px">The Fox and his loops trade through this login. Log out unlinks the broker: nothing trades until you log in again.</div>
+    <div class="${st[0]}"><b>${st[1]}</b>${i.detail ? ` <span class="small">(${esc(i.detail)})</span>` : ""}</div>
+    <div class="small">Saved login: ${i.email && i.password_saved ? `${esc(i.email)} (password saved)` : "none"}</div>
+    <div class="small">Verification: ${esc(i.method)}</div>
+    <div class="small">Saved session: ${i.session_saved ? "since " + when(i.session_since) : "none"}</div>
+    ${L ? `<div class="small muted">Last change: ${esc(L.status)} by ${esc(L.by || "")} ${when(L.ts)}${L.detail ? " (" + esc(L.detail) + ")" : ""}</div>` : ""}
+    <div class="btns" style="margin-top:8px"><button class="sm" onclick="rhCard()">Check now</button>
+      ${i.email && i.password_saved ? `<button class="sm" onclick="rhLogin(true)">Reconnect with the saved login</button>` : ""}
+      ${i.session_saved || i.email ? `<button class="sm danger" onclick="rhLogout()">Log out</button>` : ""}</div>`;
+}
+function rhDraw() {
+  const box = $("#rhjob"); if (!box || !RH) return;
+  const cls = RH.state === "done" ? "good" : (RH.state === "failed" || RH.state === "unknown") ? "warn" : "";
+  box.innerHTML = `<div class="small ${cls}" style="margin-top:8px">${esc(RH.message || "")}</div>` +
+    (RH.state === "code" ? `<div class="btns" style="margin-top:6px"><input id="rhcode" inputmode="numeric" autocomplete="one-time-code" placeholder="${esc(RH.kind || "")} code" style="width:140px">
+      <button class="sm primary" onclick="rhCode()">Submit code</button></div>` : "");
+}
+async function rhLogin(saved) {
+  const email = saved ? "" : $("#rhemail").value.trim(), password = saved ? "" : $("#rhpw").value;
+  if (!saved && !(email && password)) { RH = {state: "failed", message: "Enter your Robinhood email and password."}; rhDraw(); return; }
+  RH = {state: "starting", message: "Logging in to Robinhood…"}; rhDraw();
+  try { RH = await post("robinhood/login", {email, password}); } catch (e) { RH = {state: "failed", message: e.message}; }
+  if ($("#rhpw")) $("#rhpw").value = "";                       // never keep the password on the page
+  rhDraw(); rhPoll();
+}
+async function rhCode() {
+  const c = ($("#rhcode") || {}).value || ""; if (!c.trim() || !RH) return;
+  try { RH = await post("robinhood/login/code", {id: RH.id, code: c}); } catch (e) { RH = {...RH, message: e.message}; }
+  rhDraw(); rhPoll();
+}
+let rhPolling = false;
+async function rhPoll() {
+  if (rhPolling) return; rhPolling = true;
+  try {
+    while (RH && RH.id && ["starting", "code", "approve"].includes(RH.state)) {
+      await new Promise(r => setTimeout(r, 2000));
+      let r; try { r = await get("robinhood/login?id=" + RH.id); } catch (e) { break; }
+      const changed = r.state !== RH.state || r.message !== RH.message; RH = {...RH, ...r};
+      if (changed) rhDraw();                                    // a code being typed stays
+    }
+  } finally { rhPolling = false; }
+  if (RH && ["done", "failed"].includes(RH.state)) rhCard();
+}
+async function rhLogout() {
+  if (!confirm("Log out of Robinhood?\n\nThis unlinks the broker: the session is ended at Robinhood and your saved email and password are forgotten. Nothing trades until you log in again.")) return;
+  try { await post("robinhood/logout"); RH = {state: "done", message: "Logged out."}; } catch (e) { RH = {state: "failed", message: e.message}; }
+  rhDraw(); rhCard();
 }
 
 function brainHtml() {

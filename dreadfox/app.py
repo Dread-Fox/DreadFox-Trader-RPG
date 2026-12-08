@@ -1748,22 +1748,15 @@ class App:
     def _rh_check(self):
         """Background: is the saved session valid? (a read-only call; never starts a login)"""
         def work():
-            import pickle
-            import requests
-            st = {"status": "needs_login", "detail": "no saved session"}
-            try:
-                d = pickle.load(open(Path.home() / ".config" / "rh_individual" / "robinhoodsession.pickle", "rb"))
-                r = requests.get("https://api.robinhood.com/positions/?nonzero=true", timeout=15,
-                                 headers={"Authorization": f"{d['token_type']} {d['access_token']}"})
-                st = {"status": "connected" if r.status_code == 200 else "needs_login",
-                      "detail": "" if r.status_code == 200 else f"session refused (HTTP {r.status_code})"}
-            except requests.RequestException as e:
-                st = {"status": "offline", "detail": f"no network: {type(e).__name__}"}
-            except Exception as e:
-                st = {"status": "needs_login", "detail": f"{type(e).__name__}: {e}"}
+            from dreadfox import rh_link
+            st = rh_link.check()
             self.root.after(0, lambda: self._rh_show(st))
         threading.Thread(target=work, daemon=True).start()
-        self.root.after(5 * 60 * 1000, self._rh_check)
+        if not getattr(self, "_rh_timer", None):           # one 5-minute loop (a manual check doesn't start another)
+            def again():
+                self._rh_timer = None
+                self._rh_check()
+            self._rh_timer = self.root.after(5 * 60 * 1000, again)
 
     def _rh_show(self, st):
         self.rh = st
@@ -1774,50 +1767,9 @@ class App:
         self.rh_btn.config(text="●" if self.compact else f"●  {label}", fg=col)
 
     def reconnect(self):
-        """Log the broker in again (saved session first, then your credentials file). If Robinhood asks
-        for an SMS/email code the app asks you for it; app approvals are waited for (2 minutes)."""
-        import subprocess
-        from tkinter import messagebox, simpledialog
-        if self.rh.get("status") == "connected" and not messagebox.askyesno(
-                "Robinhood", "The session is connected. Check it again anyway?", parent=self.root):
-            return
-        self._rh_show({"status": "connecting", "detail": ""})
-        proc = subprocess.Popen([sys.executable, "-m", "rh_individual.broker", "login"], cwd=HERE.parent,
-                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-
-        def ask_code(kind):
-            code = simpledialog.askstring("Robinhood verification", f"Enter the {kind} code Robinhood sent you:",
-                                          parent=self.root)
-            try:
-                proc.stdin.write(((code or "") + "\n").encode())
-                proc.stdin.flush()
-            except OSError:
-                pass
-
-        def work():
-            buf = ""
-            while True:
-                ch = proc.stdout.read(1)
-                if not ch:
-                    break
-                buf += ch.decode(errors="replace")
-                low = buf.lower()
-                if "verification code sent" in low and low.rstrip().endswith(":"):
-                    kind = "SMS" if "sms" in low[-80:] else "email"
-                    buf = ""
-                    self.root.after(0, lambda k=kind: ask_code(k))
-                elif "check robinhood app" in low:
-                    buf = ""
-                    self.root.after(0, lambda: self.rh_btn.config(text="●  Approve in the Robinhood app"))
-            ok = proc.wait() == 0
-            st = {"status": "connected" if ok else "needs_login", "detail": "" if ok else buf[-200:]}
-            (game.STATE / "rh_status.json").write_text(json.dumps({**st, "by": "app",
-                                                                   "ts": datetime.now().astimezone().isoformat()}))
-            self.root.after(0, lambda: self._rh_show(st))
-            if not ok:
-                self.root.after(0, lambda: messagebox.showerror("Robinhood", f"Login failed:\n{buf[-400:]}",
-                                                                parent=self.root))
-        threading.Thread(target=work, daemon=True).start()
+        """The sidebar's Robinhood light: open Control → Robinhood (status, log in, log out)."""
+        self.show("control")
+        self.control.open_tab("Robinhood")
 
     def loss(self, rid, sell):
         from tkinter import messagebox
