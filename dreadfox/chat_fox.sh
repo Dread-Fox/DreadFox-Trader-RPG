@@ -30,6 +30,7 @@ $($PY -m dreadfox.skills md --chat 2>>"$LOG")
 - local time: $(date '+%F %H:%M %Z')"
   PROMPT="$PROMPT$($PY -m dreadfox.toolbox md chat $BRAIN_LOCAL 2>>"$LOG")"   # every command chat may run
   [ "$BRAIN_LOCAL" = 1 ] && PROMPT="$PROMPT$($PY -m dreadfox.brain local-note)"
+  PROMPT="$PROMPT$($PY -m dreadfox.skin note fox 2>>"$LOG")"   # the chosen look (Swifty): who you are, its words
   echo "=== $(date '+%F %T') chat brain=$BRAIN_DESC ===" >> "$LOG"
   chat_once() {
     timeout --kill-after=30 10m claude -p "${BRAIN_ARGS[@]}" --output-format text <<<"$PROMPT" \

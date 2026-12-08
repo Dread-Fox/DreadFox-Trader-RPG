@@ -591,7 +591,7 @@ def submit(sym: str, title: str, explanation: str = "", kind: str | None = None)
     _save_blueprints(bps)
     h["named"] = {"blueprint": bp["id"], "title": title, "kind": kind, "comment": bp["comment"], "ts": _now()}
     _save_hunt(h)
-    log_event("submit", sym, f"{title} ({kinds.KINDS[kind][0]}, {bp['id']}): {bp['comment']}", beats=bool(bp["beats"]))
+    log_event("submit", sym, f"{title} ({kinds.table()[kind][0]}, {bp['id']}): {bp['comment']}", beats=bool(bp["beats"]))
     return (f"{title} ({kinds.label(kind)}) handed to the Fox as blueprint {bp['id']} for {sym}: score {bp['score']} vs champion "
             f"{bp['champion_score']}" + (" (beats it)." if bp["beats"] else " (the champion holds)."))
 
@@ -627,7 +627,7 @@ def propose(lid: str, title: str, explanation: str = "") -> str:
           "comment": explanation.strip()[:400], "by": "warden-chat", "lab": lid, "trades": rec.get("trades"),
           "oos_trades": rec.get("oos_trades"), "stats": stats(rec["recipe"], sym), "status": "new", "ts": _now()}
     _save_blueprints(blueprints() + [bp])
-    log_event("submit", sym, f"{title} ({kinds.KINDS[kind][0]}, {bid}, from a chat with the user): {bp['comment']}",
+    log_event("submit", sym, f"{title} ({kinds.table()[kind][0]}, {bid}, from a chat with the user): {bp['comment']}",
               beats=bool(bp["beats"]))
     try:                                                   # straight to the Fox's forge, not the next hunt
         from dreadfox import warden_study

@@ -20,10 +20,10 @@ from pathlib import Path
 
 from PIL import Image, ImageSequence, ImageTk
 
-from dreadfox import game
+from dreadfox import game, skin
 
 HERE = Path(__file__).resolve().parent
-ANIM = HERE / "assets" / "anim"
+ANIM = skin.anim_dir()                # the chosen skin's animations (DreadFox's when it has none)
 STATE = HERE / "state"
 AGENT_STATE = STATE / "agent_state.json"
 PRICES = STATE / "prices.json"
@@ -33,11 +33,12 @@ WIDGET_SCALE = STATE / "widget_scale.json"   # {"zoom": 1.0, "on_top": true}: us
 STATES = ["idle", "review", "research", "ponder", "raid", "done"]
 BG = "#0d0a12"
 PANEL = "#17121f"
-GOLD_T = "#d9a441"
-TEXT = "#e8d9b0"
-MUTED = "#a08f9f"
-WARDEN_C = "#c9b27c"                 # the Warden's colour in the chat (old parchment gold)
-BAR = {"cash": "#3fa34d", "gold": "#d9a441", "red": "#c0302a", "mana": "#2f6fe0", "edge": "#5a4a3f",
+GOLD_T = skin.color("#d9a441")
+TEXT = skin.color("#e8d9b0")
+MUTED = skin.color("#a08f9f")
+WARDEN_C = skin.color("#c9b27c")                 # the Warden's colour in the chat (old parchment gold)
+BAR = {"cash": "#3fa34d", "gold": "#d9a440",   # gains stay gold in every skin (#d9a440: not the accent, so never repainted)
+       "red": "#c0302a", "mana": "#2f6fe0", "edge": "#5a4a3f",
        "empty": "#231b2b", "damage": "#3a1418", "mana_empty": "#141c33"}
 BASE_W = 300                      # layout designed at 1x; graphics multiply by S, text by S * TF
 W = SPRITE_H = BASE_W
@@ -278,7 +279,7 @@ class Widget:
         from dreadfox.control_panel import Inventory
         key = f"portrait_{self.sheet['health'] if self.sheet else 'healthy'}"
         if key not in self.cache:
-            self.cache[key] = load_frames(ANIM / f"{key}.webp", SPRITE_H - px(10))
+            self.cache[key] = load_frames(skin.anim(key), SPRITE_H - px(10))
         Inventory(self.root, self.F, self.cache[key][0][0])
 
     def toggle_pause(self):
@@ -515,7 +516,7 @@ class Widget:
     # ---------- the Warden ----------
     def _owl_frames(self, key):
         if key not in self.owl_cache:
-            im = Image.open(ANIM / f"{key}.webp")
+            im = Image.open(skin.anim(key))
             frames, durs = [], []
             for f in ImageSequence.Iterator(im):
                 f = f.convert("RGBA")
@@ -578,7 +579,7 @@ class Widget:
             return
         if key not in self.cache:
             h = SPRITE_H - px(10)
-            self.cache[key] = load_frames(ANIM / f"{key}.webp", h)
+            self.cache[key] = load_frames(skin.anim(key), h)
         self.anim_key, self.frame_i = key, 0
         if self.after_id:
             self.root.after_cancel(self.after_id)
@@ -620,6 +621,7 @@ def main(argv):
     except OSError:
         print("Dread Fox widget is already running.")
         return 0
+    skin.install_tk()                            # the chosen look's words and colours
     w = Widget()
     if "--portrait" in argv:
         w.view = "portrait"

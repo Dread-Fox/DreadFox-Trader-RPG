@@ -18,6 +18,8 @@ def send(title: str, message: str, priority: str = "default", tags: str = "fox")
                     note=True)
     except Exception:
         pass
+    from dreadfox import skin
+    title, message = skin.t(title), skin.t(message)     # the phone speaks the chosen skin's words
     n = game.cfg().get("notifications", {})
     if n.get("channel") != "ntfy":
         return False

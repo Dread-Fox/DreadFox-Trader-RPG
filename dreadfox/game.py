@@ -19,6 +19,8 @@ import sys
 from datetime import date, datetime, timezone
 from pathlib import Path
 
+from dreadfox import skin
+
 HERE = Path(__file__).resolve().parent
 CONFIG = HERE / "config.json"
 JOURNAL = HERE / "journal.jsonl"
@@ -203,6 +205,8 @@ def asset_info(sym: str, c: dict) -> dict:
     slot = c.get("item_types", {}).get(it, {}).get("slot", "backpack") if it else "backpack"
     els = c.get("elements", {})
     el = els.get(sector) or els.get(sector.split(" - ")[0]) or els.get("Unclassified", {"name": "Mundane", "icon": "·"})
+    k = sector if sector in els else (sector.split(" - ")[0] if sector.split(" - ")[0] in els else "Unclassified")
+    el = skin.element({"elements": {k: el}}, k)       # the chosen skin's element name and icon (config keeps DreadFox's)
     return {"symbol": sym, "sector": sector, "item_type": it, "slot": slot, "element": el.get("name"),
             "element_icon": el.get("icon"), "element_color": el.get("color"),
             "leveraged": bool(a.get("leveraged")), "inverse": bool(a.get("inverse")),

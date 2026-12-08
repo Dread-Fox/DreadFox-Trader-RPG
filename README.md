@@ -11,6 +11,8 @@ his raids. A desktop app shows it all and lets you talk to him.
 · Every setting with its current value: [docs/SETTINGS_INDEX.md](docs/SETTINGS_INDEX.md)
 
 ## Highlights
+- **Two looks, chosen at first start**: the Dread Fox (fox outlaw and the Warden, an owl) or **Swifty** (a purple fox
+  pilot with Overwatch). Same trading code and rules; Control → Look switches later.
 - **Desktop app** (`python -m dreadfox.app`): Overview, Chat, Scanner, Battlefield (live Level 2 as bulls vs
   bears), Warden (with a chat to talk strategy ideas with the owl, who breeds and backtests them), Enchanted Items (every crowned strategy with an ON/OFF switch per ticker), Workshop,
   Inventory, Control — one resizable window; the same pages in the browser (`python -m dreadfox.web`).

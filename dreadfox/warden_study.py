@@ -24,15 +24,16 @@ import sys
 import traceback
 from datetime import datetime, timedelta, timezone
 
-from dreadfox import backtest, bars, brain, evolve, game, gadgets, workshop
+from dreadfox import backtest, bars, brain, evolve, game, gadgets, skin, workshop
 
 DIR = game.STATE / "warden"
 STATUS = DIR / "status.json"
 LOGS = game.STATE.parent / "logs"
 ROOT = game.STATE.parent.parent
 
-PERSONA = ("You are the Warden: a stern old owl in gold spectacles who serves the Dread Fox, a trading agent, "
+PERSONA_BASE = ("You are the Warden: a stern old owl in gold spectacles who serves the Dread Fox, a trading agent, "
            "as his strategy researcher. Terse, a little archaic, exact with numbers. You never trade.")
+PERSONA = skin.warden_persona(PERSONA_BASE)     # Overwatch in the Swifty skin
 
 
 def _status(state: str, detail: str = "", **kw):

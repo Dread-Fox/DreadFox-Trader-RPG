@@ -64,6 +64,20 @@ systemctl --user enable --now dreadfox-watcher.service dreadfox-scheduler.timer
 **Phone alerts:** set `notifications.channel = ntfy` and your private topic in `local.json`; install the
 ntfy app and subscribe to that topic. Test: `.venv/bin/python -m dreadfox.notify "Dread Fox" "test"`.
 
+### Choose your look: Dread Fox or Swifty
+The first time the app starts (desktop or browser) it asks which look you want:
+- **Dread Fox**: the fox outlaw and the Warden, a stern old owl (gold).
+- **Swifty**: a purple fox pilot of the VMM-364 Purple Foxes, with **Overwatch**, the squadron's intelligence
+  officer (purple). Enchanted items are *drones*, spells are *protocols*, skills are *tactics*, the War Council is
+  *Theater Command*, mana is *fuel* and the Oath is *Hold the Line*.
+
+Only what you see and how the characters talk changes: the art, words, colours, item kinds, sector elements, phone
+alerts, and the Fox's and the Warden's persona. Commands, settings keys, `config.json` and every rule are the same,
+so both looks trade the same way. Change it any time in **Control → Look** (the desktop app restarts in the new
+look; reload the browser app). The choice is per machine (`dreadfox/state/skin.json`);
+`python -m dreadfox.skin set swifty|dreadfox` sets it from a terminal. Swifty's words, art and persona are in
+`dreadfox/skins/swifty/`.
+
 ## 3. The desktop app
 
 A normal window: resize it, minimize it, put it behind other windows. Text follows your desktop's scaling;

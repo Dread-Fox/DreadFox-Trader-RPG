@@ -8,7 +8,10 @@ import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import ttk
 
-BG, PANEL, TEXT, MUTED, GOLD = "#0d0a12", "#17121f", "#e8d9b0", "#a08f9f", "#d9a441"
+from dreadfox import skin
+
+BG, PANEL = "#0d0a12", "#17121f"
+TEXT, MUTED, GOLD = skin.color("#e8d9b0"), skin.color("#a08f9f"), skin.color("#d9a441")   # GOLD: the accent
 SELECT = "#2a2033"        # selected item background
 HOVER = "#221a2c"         # hovered item on a panel
 EDGE = "#2e2540"          # hairline around inputs

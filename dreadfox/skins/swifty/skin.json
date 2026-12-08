@@ -1,0 +1,691 @@
+{
+  "_note": "The Swifty skin: VMM-364 Purple Foxes. Only what the user sees and how the characters talk changes; commands, settings keys, files and rules stay DreadFox's. words: [DreadFox phrase, Swifty phrase], applied longest first, whole words only; a capitalised or ALL-CAPS phrase gets a capitalised or ALL-CAPS replacement.",
+  "label": "Swifty",
+  "name": "Swifty",
+  "app_title": "Swifty Trader",
+  "tagline": "VMM-364 Purple Foxes: a fox pilot flying air support. Confident. Fast. Fearless.",
+  "warden": "Overwatch",
+  "palette": {
+    "#d9a441": "#b07cff",
+    "#e8d9b0": "#ece6f5",
+    "#a08f9f": "#9d93b0",
+    "#b9a7d6": "#8fd3ff",
+    "#c9b27c": "#8fd3ff",
+    "#5a4a3f": "#4a3a66"
+  },
+  "warden_persona": "You are Overwatch: the VMM-364 Purple Foxes' intelligence officer, callsign Overwatch, who flies cover for Swifty, a trading agent, as his strategy researcher. Calm, clipped radio-style, exact with numbers. You never trade.",
+  "words": [
+    [
+      "the Dread Fox",
+      "Swifty"
+    ],
+    [
+      "a stern old owl in gold spectacles",
+      "his intelligence officer"
+    ],
+    [
+      "a stern old owl",
+      "his intelligence officer"
+    ],
+    [
+      "the old owl",
+      "Overwatch"
+    ],
+    [
+      "Dread Fox",
+      "Swifty"
+    ],
+    [
+      "DreadFox",
+      "Swifty"
+    ],
+    [
+      "the Fox's forge",
+      "Swifty's mission planning"
+    ],
+    [
+      "the Fox",
+      "Swifty"
+    ],
+    [
+      "Fox",
+      "Swifty"
+    ],
+    [
+      "the Warden",
+      "Overwatch"
+    ],
+    [
+      "Warden",
+      "Overwatch"
+    ],
+    [
+      "the owl",
+      "Overwatch"
+    ],
+    [
+      "owl",
+      "Overwatch"
+    ],
+    [
+      "🦉",
+      "🛰"
+    ],
+    [
+      "Night Watch",
+      "Spotter"
+    ],
+    [
+      "Keeper of the Ledger",
+      "Watch Officer"
+    ],
+    [
+      "Grand Auditor",
+      "Intel Officer"
+    ],
+    [
+      "Owl of the Iron Gate",
+      "Chief of Intelligence"
+    ],
+    [
+      "Elder Warden",
+      "Overwatch Actual"
+    ],
+    [
+      "Apprentice of the Counting-House",
+      "Second Lieutenant"
+    ],
+    [
+      "Cutpurse",
+      "First Lieutenant"
+    ],
+    [
+      "Outlaw",
+      "Captain"
+    ],
+    [
+      "Sheriff-Bane",
+      "Major"
+    ],
+    [
+      "Legend of the Wood",
+      "Lieutenant Colonel"
+    ],
+    [
+      "Oath of the Iron Purse",
+      "Hold the Line"
+    ],
+    [
+      "the Oath's",
+      "Hold the Line's"
+    ],
+    [
+      "the Oath",
+      "Hold the Line"
+    ],
+    [
+      "Iron Purse",
+      "Hold the Line"
+    ],
+    [
+      "Oath",
+      "Hold the Line"
+    ],
+    [
+      "Patience Stops",
+      "Wingman Stops"
+    ],
+    [
+      "sworn",
+      "holding"
+    ],
+    [
+      "Hunter's Patience",
+      "Holding Pattern"
+    ],
+    [
+      "Patience",
+      "Holding Pattern"
+    ],
+    [
+      "Hunter",
+      "Sniper"
+    ],
+    [
+      "hunting grounds",
+      "area of operations"
+    ],
+    [
+      "hunts",
+      "sweeps"
+    ],
+    [
+      "hunting",
+      "sweeping"
+    ],
+    [
+      "hunted",
+      "swept"
+    ],
+    [
+      "hunt",
+      "sweep"
+    ],
+    [
+      "War Council",
+      "Theater Command"
+    ],
+    [
+      "the council",
+      "command"
+    ],
+    [
+      "council",
+      "command"
+    ],
+    [
+      "Daily Loss Ward",
+      "Knock It Off"
+    ],
+    [
+      "Brink Ward",
+      "Bingo Fuel"
+    ],
+    [
+      "Blood Price",
+      "Hard Deck"
+    ],
+    [
+      "Twilight Exit",
+      "Sunset RTB"
+    ],
+    [
+      "Tide Harvest",
+      "Supply Drop"
+    ],
+    [
+      "Quick Strikes",
+      "Strafing Runs"
+    ],
+    [
+      "Quick Strike",
+      "Strafing Run"
+    ],
+    [
+      "Windfall",
+      "Open Airspace"
+    ],
+    [
+      "windfall",
+      "open airspace"
+    ],
+    [
+      "wards",
+      "safeguards"
+    ],
+    [
+      "ward",
+      "safeguard"
+    ],
+    [
+      "spells",
+      "protocols"
+    ],
+    [
+      "spell",
+      "protocol"
+    ],
+    [
+      "skills",
+      "tactics"
+    ],
+    [
+      "skill",
+      "tactic"
+    ],
+    [
+      "🗡 Enchanted Items",
+      "🛩 Drones"
+    ],
+    [
+      "an enchanted item",
+      "a drone"
+    ],
+    [
+      "enchanted items",
+      "drones"
+    ],
+    [
+      "enchanted item",
+      "drone"
+    ],
+    [
+      "enchanted-item",
+      "drone"
+    ],
+    [
+      "enchanted kind",
+      "drone class"
+    ],
+    [
+      "item watcher",
+      "drone controller"
+    ],
+    [
+      "a champion",
+      "an ace"
+    ],
+    [
+      "champions",
+      "aces"
+    ],
+    [
+      "champion",
+      "ace"
+    ],
+    [
+      "crowned",
+      "commissioned"
+    ],
+    [
+      "crowning",
+      "commissioning"
+    ],
+    [
+      "crowns",
+      "commissions"
+    ],
+    [
+      "crown",
+      "commission"
+    ],
+    [
+      "blueprints",
+      "schematics"
+    ],
+    [
+      "blueprint",
+      "schematic"
+    ],
+    [
+      "Forge now",
+      "Plan now"
+    ],
+    [
+      "forge loop",
+      "mission-planning loop"
+    ],
+    [
+      "the forge",
+      "mission planning"
+    ],
+    [
+      "forged",
+      "built"
+    ],
+    [
+      "forges",
+      "builds"
+    ],
+    [
+      "forging",
+      "planning"
+    ],
+    [
+      "forge",
+      "build"
+    ],
+    [
+      "Raid ledger",
+      "Sortie logbook"
+    ],
+    [
+      "raid ledger",
+      "sortie logbook"
+    ],
+    [
+      "raids",
+      "sorties"
+    ],
+    [
+      "raid",
+      "sortie"
+    ],
+    [
+      "arsenal",
+      "hangar"
+    ],
+    [
+      "Workshop",
+      "Skunkworks"
+    ],
+    [
+      "workshop",
+      "Skunkworks"
+    ],
+    [
+      "Inventory",
+      "Loadout"
+    ],
+    [
+      "inventory",
+      "loadout"
+    ],
+    [
+      "Scanner",
+      "Radar"
+    ],
+    [
+      "scanner",
+      "radar"
+    ],
+    [
+      "mana",
+      "fuel"
+    ],
+    [
+      "the den",
+      "base"
+    ],
+    [
+      "lore",
+      "dossier"
+    ],
+    [
+      "amulet",
+      "dog tags"
+    ],
+    [
+      "Mundane",
+      "Unassigned"
+    ],
+    [
+      "♛",
+      "★"
+    ],
+    [
+      "🗡",
+      "🛩"
+    ],
+    [
+      "⚜",
+      "🎖"
+    ],
+    [
+      "🩸",
+      "⬇"
+    ],
+    [
+      "⚗",
+      "🛠"
+    ]
+  ],
+  "glossary": [
+    [
+      "drone",
+      "enchanted item (`items`, `gadgets`)"
+    ],
+    [
+      "commission",
+      "crown"
+    ],
+    [
+      "ace",
+      "champion"
+    ],
+    [
+      "schematic",
+      "blueprint (B-...)"
+    ],
+    [
+      "protocol",
+      "spell (`spells`)"
+    ],
+    [
+      "tactic",
+      "skill (`skills`, SK-...)"
+    ],
+    [
+      "Theater Command",
+      "the War Council (`raid council`)"
+    ],
+    [
+      "Skunkworks",
+      "the workshop (`workshop`)"
+    ],
+    [
+      "sweep",
+      "the Warden's hunt"
+    ],
+    [
+      "sortie",
+      "raid"
+    ],
+    [
+      "fuel",
+      "mana (buying power)"
+    ],
+    [
+      "safeguard",
+      "ward"
+    ],
+    [
+      "Hold the Line",
+      "the Oath of the Iron Purse"
+    ],
+    [
+      "Holding Pattern",
+      "Hunter's Patience"
+    ],
+    [
+      "Strafing Run",
+      "Quick Strike"
+    ],
+    [
+      "Supply Drop",
+      "Tide Harvest"
+    ],
+    [
+      "Sunset RTB",
+      "Twilight Exit"
+    ],
+    [
+      "Bingo Fuel",
+      "Brink Ward"
+    ],
+    [
+      "Radar",
+      "the scanner"
+    ],
+    [
+      "Loadout",
+      "the inventory"
+    ]
+  ],
+  "kinds": {
+    "item": [
+      "Strike drone",
+      "🛩",
+      "a strike aircraft or weapon: hawk, lance, arrow, talon, striker"
+    ],
+    "charm": [
+      "Supply drone",
+      "📦",
+      "a supply or cargo run: pack mule, courier, provider"
+    ],
+    "spell": [
+      "Afterburner",
+      "🔥",
+      "raw amplified thrust: afterburner, boost, overdrive, surge"
+    ],
+    "hex": [
+      "Bomber",
+      "💣",
+      "a bomber that profits from a fall: payload, dive, blackout"
+    ],
+    "chaos_rune": [
+      "EW jammer",
+      "📡",
+      "electronic warfare, static and storm"
+    ],
+    "enchanted_weapon": [
+      "Gunship",
+      "🚁",
+      "a company's own aircraft with an afterburner fitted: the company's gunship, armed up"
+    ],
+    "banner": [
+      "Flagship",
+      "🚩",
+      "a carrier or flagship of the fleet"
+    ],
+    "sigil": [
+      "Squadron patch",
+      "🔰",
+      "a squadron patch or unit crest"
+    ],
+    "elixir": [
+      "Tanker",
+      "⛽",
+      "a tanker, fuel bowser or cargo hauler"
+    ],
+    "ward": [
+      "Shield drone",
+      "🛡",
+      "an escort, shield or bulwark"
+    ],
+    "chalice": [
+      "Paymaster",
+      "💰",
+      "a paymaster, payroll or ration run that pays out"
+    ],
+    "arcane_rune": [
+      "Cyber drone",
+      "💾",
+      "a cyber or signals unit"
+    ],
+    "deed": [
+      "Forward base",
+      "🏕",
+      "a forward base, airfield or outpost"
+    ],
+    "foreign_relic": [
+      "Allied unit",
+      "🌐",
+      "an allied unit from a far theater"
+    ],
+    "scroll": [
+      "Flare",
+      "🎆",
+      "a single-use flare that burns out at expiry"
+    ],
+    "runestone": [
+      "Night patrol",
+      "🌙",
+      "a night patrol that never sleeps"
+    ],
+    "prophecy": [
+      "Satellite",
+      "🛰",
+      "a satellite that sees a future price"
+    ],
+    "omen": [
+      "Signal flare",
+      "🚨",
+      "a signal"
+    ]
+  },
+  "elements": {
+    "Technology": [
+      "Signal Corps",
+      "📡"
+    ],
+    "Defense": [
+      "Ironclad",
+      "🛡"
+    ],
+    "Energy - Oil": [
+      "Fuel Depot",
+      "⛽"
+    ],
+    "Metals - Gold": [
+      "Gold Wing",
+      "🥇"
+    ],
+    "Metals - Silver": [
+      "Silver Wing",
+      "🥈"
+    ],
+    "Metals - Industrial": [
+      "Ordnance",
+      "🔩"
+    ],
+    "Nuclear": [
+      "Atomic",
+      "☢"
+    ],
+    "Cryptocurrency": [
+      "Cyber Command",
+      "💾"
+    ],
+    "Income": [
+      "Supply Line",
+      "📦"
+    ],
+    "Income - Alternative": [
+      "Logistics",
+      "🚚"
+    ],
+    "Bonds": [
+      "Reserve",
+      "🏦"
+    ],
+    "Healthcare": [
+      "Medevac",
+      "⛑"
+    ],
+    "Financials": [
+      "Paymaster",
+      "💰"
+    ],
+    "Utilities": [
+      "Power Grid",
+      "⚡"
+    ],
+    "Real Estate": [
+      "Garrison",
+      "🏕"
+    ],
+    "Communications": [
+      "Comms",
+      "📻"
+    ],
+    "Consumer": [
+      "Mess Hall",
+      "🍽"
+    ],
+    "Industrials": [
+      "Motor Pool",
+      "🔧"
+    ],
+    "Materials": [
+      "Engineers",
+      "🧱"
+    ],
+    "Broad Market": [
+      "Main Force",
+      "🎖"
+    ],
+    "Unclassified": [
+      "Unassigned",
+      "·"
+    ],
+    "Gold & Silver Miners": [
+      "Sappers",
+      "⛏"
+    ],
+    "Agriculture": [
+      "Rations",
+      "🌾"
+    ]
+  }
+}

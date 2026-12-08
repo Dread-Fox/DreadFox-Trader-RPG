@@ -443,7 +443,7 @@ class WorkshopPage:
         from dreadfox import kinds
         kind = kinds.kind_for(rec["symbol"])
         title = simpledialog.askstring("Hand in", f"{rec['symbol']} makes a {kinds.label(kind)} "
-                                       f"({kinds.KINDS[kind][2]}).\nName the enchanted item (what the ticker is + what "
+                                       f"({kinds.table()[kind][2]}).\nName the enchanted item (what the ticker is + what "
                                        "the strategy does):", parent=root)
         if not title:
             return

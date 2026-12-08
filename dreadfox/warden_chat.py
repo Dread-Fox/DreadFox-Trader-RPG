@@ -154,8 +154,9 @@ def _live() -> str:
 
 
 def build_prompt(local: bool = False) -> str:
-    from dreadfox import toolbox, warden_study
-    text = INSTRUCTIONS.read_text().replace("{PERSONA}", warden_study.PERSONA)
+    from dreadfox import skin, toolbox, warden_study
+    text = INSTRUCTIONS.read_text().replace("{PERSONA}", skin.warden_persona(warden_study.PERSONA_BASE))
+    text += skin.prompt_note("warden")
     lines = ["## Conversation (oldest first; reply to the last user message)"]
     for h in history(CONTEXT_TURNS):
         lines.append(f"**{WHO.get(h['role'], h['role'])}** ({h['ts'][:16].replace('T', ' ')} UTC): {h['text']}")

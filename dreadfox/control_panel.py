@@ -20,9 +20,11 @@ CONFIG = HERE / "config.json"
 CHANGES = game.STATE / "config_changes.jsonl"
 KILL = HERE / "KILL"
 
-BG, PANEL, GOLD, TEXT, MUTED, WARN = "#0d0a12", "#17121f", "#d9a441", "#e8d9b0", "#a08f9f", "#e0904a"
+from dreadfox import skin as _skin
+BG, PANEL, WARN = "#0d0a12", "#17121f", "#e0904a"
+GOLD, TEXT, MUTED = _skin.color("#d9a441"), _skin.color("#e8d9b0"), _skin.color("#a08f9f")
 GOOD = "#7ed957"
-BAR = {"cash": "#3fa34d", "gold": "#d9a441", "red": "#c0302a", "mana": "#2f6fe0"}
+BAR = {"cash": "#3fa34d", "gold": "#d9a440", "red": "#c0302a", "mana": "#2f6fe0"}
 
 # (tab, path, label, kind, options)  kind: num | int | bool | text | choice | time
 FIELDS = [
@@ -268,6 +270,8 @@ def sector_groups(cfg: dict) -> list:
     out = []
     for sec in sorted(groups):
         el = els.get(sec) or els.get(sec.split(" - ")[0]) or els.get("Unclassified", {"name": "Mundane", "icon": "·"})
+        k = sec if sec in els else (sec.split(" - ")[0] if sec.split(" - ")[0] in els else "Unclassified")
+        el = _skin.element({"elements": {k: el}}, k)   # the chosen skin's element name and icon
         syms = sorted(groups[sec])
         out.append({"sector": sec, "element": el.get("name"), "icon": el.get("icon") or "·",
                     "color": el.get("color"), "symbols": syms,

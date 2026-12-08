@@ -62,6 +62,7 @@ JOB=run; [ "$SESSION" = forge ] && JOB=forge                 # the forge has its
 eval "$($PY -m dreadfox.brain shell run $JOB 2>>"$LOG")"     # model / effort / provider (Control → Brain)
 PROMPT="$PROMPT$($PY -m dreadfox.toolbox md $JOB $BRAIN_LOCAL 2>>"$LOG")"   # every command this loop may run
 [ "$BRAIN_LOCAL" = 1 ] && PROMPT="$PROMPT$($PY -m dreadfox.brain local-note)"
+PROMPT="$PROMPT$($PY -m dreadfox.skin note fox 2>>"$LOG")"   # the chosen look (Swifty): who you are, its words
 echo "=== $(date '+%F %T') session=$SESSION trigger=${TRIGGER:-none} brain=$BRAIN_DESC ===" >> "$LOG"
 if [ -e rh_individual/KILL ] || [ -e dreadfox/KILL ]; then
   $PY -m dreadfox.widget set-state idle "Kill switch present; no run." ; exit 0

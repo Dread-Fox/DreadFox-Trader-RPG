@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from dreadfox import game
+from dreadfox import game, skin
 
 HERE = Path(__file__).resolve().parent
 STATIC = HERE / "web"
@@ -28,12 +28,30 @@ def build() -> str:
     return str(max(int(f.stat().st_mtime) for f in STATIC.iterdir() if f.is_file()))
 
 
+def skin_model() -> dict:
+    """What the page needs to speak the chosen skin: its id, whether the user chose yet, its words, every skin."""
+    cur = skin.current()
+    return {"id": cur, "chosen": skin.chosen(), "words": skin.words(cur),
+            "skins": [{**skin.info(n), "accent": skin.color("#d9a441", n)} for n in skin.available()]}
+
+
 def index_html() -> bytes:
     v = build()
     html = (STATIC / "index.html").read_text()
     for a in ("app.css", "app.js"):
-        html = html.replace(f"/static/{a}\"", f"/static/{a}?v={v}\"")
-    return html.replace("<head>", f'<head><meta name="fox-build" content="{v}">', 1).encode()
+        html = html.replace(f"/static/{a}\"", f"/static/{a}?v={v}&s={skin.current()}\"")
+    model = json.dumps(skin_model(), ensure_ascii=False).replace("</", "<\\/")
+    return html.replace("<head>", f'<head><meta name="fox-build" content="{v}"><script>window.SKIN = {model};</script>', 1).encode()
+
+
+def skin_static(name: str, data: bytes) -> bytes:
+    """app.js / app.css in the chosen skin's colours (the DreadFox palette repainted)."""
+    pal = skin.palette()
+    if not pal or name not in ("app.js", "app.css"):
+        return data
+    import re
+    txt = data.decode()
+    return re.sub("|".join(re.escape(k) for k in pal), lambda m: pal[m.group(0).lower()], txt, flags=re.I).encode()
 JOBS = {}                                                # background jobs (rescans, breeding): id -> status
 
 
@@ -86,21 +104,24 @@ def state() -> dict:
     }
 
 
-ANIM = HERE / "assets" / "anim"
-ANIM_CACHE = game.STATE / "web_anim"
+ANIM = HERE / "assets" / "anim"                         # DreadFox's art; a skin's own comes from skin.anim()
+ANIM_CACHE = game.STATE / "web_anim"                    # browser copies, one folder per skin
 FOX_STATES = ("idle", "review", "research", "ponder", "raid", "done")
 
 
-def anim_bytes(name: str) -> bytes | None:
+def anim_bytes(name: str, sk: str | None = None) -> bytes | None:
     """A sprite animation for the browser: the Fox's are recompressed (lossy, ~4x smaller) once and cached;
     the owl's are small already. Only known names (no paths)."""
-    src = ANIM / f"{name}.webp"
-    if "/" in name or ".." in name or not src.exists():
+    if "/" in name or ".." in name:
+        return None
+    sk = sk if sk in skin.available() else skin.current()
+    src = skin.anim(name, sk)
+    if not src.exists():
         return None
     once = name in PLAY_ONCE                            # the desktop plays these once (finales, the owl's nod/veto)
     if name.startswith("warden_") and not once:
         return src.read_bytes()
-    out = ANIM_CACHE / f"{name}.webp"
+    out = ANIM_CACHE / sk / f"{name}.webp"
     if not out.exists() or out.stat().st_mtime < src.stat().st_mtime:
         from PIL import Image, ImageSequence
         im = Image.open(src)
@@ -108,7 +129,7 @@ def anim_bytes(name: str) -> bytes | None:
         for f in ImageSequence.Iterator(im):
             frames.append(f.convert("RGBA"))
             durs.append(f.info.get("duration", 90))
-        ANIM_CACHE.mkdir(parents=True, exist_ok=True)
+        out.parent.mkdir(parents=True, exist_ok=True)
         tmp = out.with_suffix(".tmp")
         frames[0].save(tmp, "WEBP", save_all=True, append_images=frames[1:], duration=durs, loop=1 if once else 0,
                        quality=72 if not name.startswith("warden_") else 90, method=6)
@@ -125,16 +146,18 @@ def anim_ms(name: str) -> int:
     if name not in _MS:
         try:
             from PIL import Image, ImageSequence
-            _MS[name] = sum(max(40, f.info.get("duration", 100)) for f in ImageSequence.Iterator(Image.open(ANIM / f"{name}.webp")))
+            _MS[name] = sum(max(40, f.info.get("duration", 100)) for f in ImageSequence.Iterator(Image.open(skin.anim(name))))
         except Exception:
             _MS[name] = 0
     return _MS[name]
 
 
-def still_png(name: str, h: int) -> bytes | None:
+def still_png(name: str, h: int, sk: str | None = None) -> bytes | None:
     """The first frame of an animation as a PNG (the Inventory's portrait, as on the desktop)."""
-    src = ANIM / f"{name}.webp"
-    if "/" in name or ".." in name or not src.exists():
+    if "/" in name or ".." in name:
+        return None
+    src = skin.anim(name, sk if sk in skin.available() else None)
+    if not src.exists():
         return None
     import io
     from PIL import Image
@@ -493,7 +516,7 @@ def scanner_view() -> dict:
     for sec, r in b["sectors"].items():
         sectors.append({**{k: r.get(k) for k in ("rank", "state", "score", "rs20", "rs60", "uptrend_share",
                                                  "reversal_share", "mtf_rank", "tf", "delevered")},
-                        "sector": sec, "icon": c.get("elements", {}).get(sec, {}).get("icon", ""),
+                        "sector": sec, "icon": skin.element(c, sec).get("icon", ""),
                         "budget": (w.get(sec) or {}).get("weight"), "preferred": pref.get(sec), "actual": act.get(sec, 0)})
     qs = []
     if scalps.STATE_F.exists():
@@ -825,21 +848,21 @@ class Handler(BaseHTTPRequestHandler):
                 if STATIC.resolve() not in f.parents or not f.is_file():
                     return self._send(404, {"error": "not found"})
                 ctype = {".js": "text/javascript", ".css": "text/css", ".html": "text/html", ".svg": "image/svg+xml", ".png": "image/png", ".webp": "image/webp"}.get(f.suffix, "application/octet-stream")
-                return self._send(200, f.read_bytes(), ctype + "; charset=utf-8", cache="no-cache")
+                return self._send(200, skin_static(f.name, f.read_bytes()), ctype + "; charset=utf-8", cache="no-cache")
             if path in ("/favicon.ico", "/favicon.png"):
-                return self._send(200, (HERE / "assets" / "icon.png").read_bytes(), "image/png", cache="public, max-age=86400")
+                return self._send(200, skin.icon().read_bytes(), "image/png", cache="no-cache")
             if path.startswith("/battle/") and path.endswith(".png"):
                 data = battle_png(path[len("/battle/"):-len(".png")])
                 if data is None:
                     return self._send(404, {"error": "no such art"})
                 return self._send(200, data, "image/png", cache="private, max-age=604800")
             if path.startswith("/still/") and path.endswith(".png"):
-                data = still_png(path[len("/still/"):-len(".png")], int(q.get("h", "300") or 300))
+                data = still_png(path[len("/still/"):-len(".png")], int(q.get("h", "300") or 300), q.get("s"))
                 if data is None:
                     return self._send(404, {"error": "no such sprite"})
                 return self._send(200, data, "image/png", cache="private, max-age=3600")
             if path.startswith("/anim/") and path.endswith(".webp"):
-                data = anim_bytes(path[len("/anim/"):-len(".webp")])
+                data = anim_bytes(path[len("/anim/"):-len(".webp")], q.get("s"))
                 if data is None:
                     return self._send(404, {"error": "no such animation"})
                 return self._send(200, data, "image/webp", cache="private, max-age=604800")
@@ -893,6 +916,8 @@ class Handler(BaseHTTPRequestHandler):
             n = min(int(self.headers.get("content-length") or 0), 400000)   # a long pasted spec (JSON-escaped)
             body = json.loads(self.rfile.read(n) or b"{}")
             name = path[len("/api/"):]
+            if name == "skin":                                  # Control → Look (and the first-start chooser)
+                return self._send(200, {"ok": True, "skin": skin.choose(body.get("skin", ""))})
             if name == "item":
                 return self._send(200, item_action(body))
             if name == "news/sweep":

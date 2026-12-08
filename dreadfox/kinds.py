@@ -8,7 +8,7 @@ choice, it follows the asset (a single stock is an Item, a leveraged ETF a Spell
 import json
 import sys
 
-from dreadfox import game
+from dreadfox import game, skin
 
 NAMES = game.STATE / "ticker_names.json"
 
@@ -119,8 +119,13 @@ def kind_for(sym: str, c: dict | None = None) -> str:
     return "banner"
 
 
+def table() -> dict:
+    """KINDS as the active skin names them (keys never change)."""
+    return skin.kinds(KINDS)
+
+
 def label(kind: str) -> str:
-    k = KINDS.get(kind)
+    k = table().get(kind)
     return f"{k[1]} {k[0]}" if k else kind
 
 
@@ -138,7 +143,7 @@ def identity(sym: str, c: dict | None = None) -> str:
             + (f" ({nm['country']})" if nm.get("country") and nm["country"] != "US" else "")
             + f"; {', '.join((a.get('sectors') or []) + ([a['group']] if a.get('group') else []))}"
             + (f"; {', '.join(flags)}" if flags else "")
-            + f"; enchanted kind: {KINDS[k][0]} ({KINDS[k][2]}; name it as {KINDS[k][3]})"
+            + f"; enchanted kind: {table()[k][0]} ({table()[k][2]}; name it as {table()[k][3]})"
             + (f". {d[:220]}" if d else ""))
 
 
@@ -155,10 +160,10 @@ if __name__ == "__main__":
 
 
 def icon(kind: str | None, default: str = "·") -> str:
-    k = KINDS.get(kind or "")
+    k = table().get(kind or "")
     return k[1] if k else default
 
 
 def name_of(kind: str | None) -> str:
-    k = KINDS.get(kind or "")
-    return k[0] if k else (kind or "enchanted item")
+    k = table().get(kind or "")
+    return k[0] if k else skin.t(kind or "enchanted item")

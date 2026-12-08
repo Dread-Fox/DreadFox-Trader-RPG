@@ -8,6 +8,59 @@ const cls = v => v == null ? "" : v >= 0 ? "good" : "bad";
 const when = t => t ? String(t).replace("T", " ").slice(0, 16) : "–";
 const q = s => `'${esc(String(s).replace(/\\/g, "\\\\").replace(/'/g, "\\'"))}'`;   // a JS string inside an onclick
 
+// ======================= skins (DreadFox / Swifty), chosen on the first start =======================
+// The server puts the chosen skin's word list in the page (window.SKIN). Every text the page shows is said in that
+// skin's words as it appears; inputs, text the user types and anything marked .noskin stay as they are.
+const SK = window.SKIN || {id: "dreadfox", chosen: true, words: [], skins: []};
+const skinRx = SK.words.length ? new RegExp("(?<![\\w./@])(?:" + SK.words.map(w => w[0].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")
+  + ")(?![\\w@]|\\.[A-Za-z_])", "g") : null;
+const skinMap = new Map(SK.words);
+const sk = s => (skinRx && typeof s === "string" && s) ? s.replace(skinRx, m => skinMap.get(m) ?? m) : s;
+const SKIP = new Set(["SCRIPT", "STYLE", "TEXTAREA", "INPUT", "CODE"]);
+function skinText(node) {
+  const p = node.parentElement;
+  if (!p || SKIP.has(p.tagName) || p.isContentEditable || p.closest(".noskin")) return;
+  const v = node.nodeValue, t = sk(v);
+  if (t === v) return;
+  if (p.tagName === "OPTION" && !p.hasAttribute("value")) p.setAttribute("value", v);   // keep what gets saved
+  node.nodeValue = t;
+}
+function skinTree(root) {
+  if (!skinRx || !root) return;
+  if (root.nodeType === 3) return skinText(root);
+  if (root.nodeType !== 1 || root.closest?.(".noskin")) return;
+  const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let n = w.nextNode(); n; n = w.nextNode()) skinText(n);
+  for (const el of [root, ...root.querySelectorAll("[title],[placeholder],[alt]")])
+    for (const a of ["title", "placeholder", "alt"]) if (el.hasAttribute?.(a)) { const v = el.getAttribute(a), t = sk(v); if (t !== v) el.setAttribute(a, t); }
+}
+if (skinRx) {
+  new MutationObserver(ms => { for (const m of ms) {
+    if (m.type === "characterData") skinText(m.target);
+    else m.addedNodes.forEach(skinTree);
+  } }).observe(document.documentElement, {childList: true, subtree: true, characterData: true});
+  for (const f of ["alert", "confirm", "prompt"]) { const o = window[f].bind(window); window[f] = (msg, ...r) => o(sk(msg), ...r); }
+  document.title = sk(document.title);
+  skinTree(document.body);
+}
+const anim = (name, extra = "") => `/anim/${name}.webp?s=${SK.id}${extra ? "&" + extra : ""}`;   // per skin: no stale art
+async function lookDialog(first = false) {
+  const card = k => `<div class="card" style="flex:1;min-width:220px;text-align:center;border:2px solid ${k.id === SK.id && SK.chosen ? k.accent : "transparent"}">
+      <img src="/still/portrait_healthy.png?h=240&s=${k.id}" alt="" style="max-width:100%;height:220px;object-fit:contain">
+      <h2 style="color:${k.accent};margin:6px 0">${esc(k.name)}</h2><div class="small">${esc(k.tagline)}</div>
+      <div class="small muted" style="margin-top:4px">Researcher: ${esc(k.warden.charAt(0).toUpperCase() + k.warden.slice(1))}</div>
+      <div class="btns" style="justify-content:center;margin-top:10px"><button class="primary" style="background:${k.accent}" onclick="pickLook('${k.id}')">
+        ${k.id === SK.id && SK.chosen ? "In use" : "Play as " + esc(k.name)}</button></div></div>`;
+  modal(`<div class="noskin"><h2>Choose your look</h2>
+    <div class="small muted">Same trading app, same rules and settings: only the characters, words, art and colours differ.
+    ${first ? "You can change it later in Control." : "The desktop app switches the next time it starts."}</div>
+    <div class="row" style="gap:12px;align-items:stretch;flex-wrap:wrap;margin-top:12px">${SK.skins.map(card).join("")}</div></div>`);
+}
+async function pickLook(id) {
+  if (id === SK.id && SK.chosen) return closeModal();
+  try { await post("skin", {skin: id}); location.reload(); } catch (e) { alert(e.message); }
+}
+
 const PAGES = [["overview", "🦊", "Overview"], ["chat", "💬", "Chat"], ["scanner", "📡", "Scanner"], ["battle", "⚔", "Battlefield"],
                ["warden", "🦉", "Warden"], ["items", "🗡", "Enchanted Items"], ["workshop", "⚗", "Workshop"],
                ["inventory", "🎒", "Inventory"], ["control", "⚙", "Control"]];
@@ -106,15 +159,15 @@ function setSprites(sp) {
     const id = `${sp.fox}@${sp.fox_since}`;
     if (foxOnce.id !== id) { foxOnce = {id, until: Date.now() + sp.fox_ms};
                              clearTimeout(restTimer); restTimer = setTimeout(() => setSprites(sp), sp.fox_ms + 50); }
-    fs = Date.now() < foxOnce.until ? `/anim/${fox}.webp?play=${encodeURIComponent(foxOnce.id)}` : "/anim/idle.webp";
-  } else fs = `/anim/${portrait ? sp.portrait : fox}.webp`;
+    fs = Date.now() < foxOnce.until ? anim(fox, `play=${encodeURIComponent(foxOnce.id)}`) : anim("idle");
+  } else fs = anim(portrait ? sp.portrait : fox);
   if (f.getAttribute("src") !== fs) f.setAttribute("src", fs);
   // the owl: idle loops beside the Fox; a nod or veto plays once and holds its last frame
   if (sp.owl && !portrait) {
     if (sp.owl !== "warden_idle" && !owlOnce.startsWith(sp.owl + "@")) owlOnce = sp.owl + "@" + Date.now();
     if (sp.owl === "warden_idle") owlOnce = "";
-    const os = sp.owl === "warden_idle" ? "/anim/warden_idle.webp" : `/anim/${sp.owl}.webp?play=${encodeURIComponent(owlOnce)}`;
-    if (!(o.getAttribute("src") || "").startsWith(`/anim/${sp.owl}.webp`)) o.setAttribute("src", os);
+    const os = sp.owl === "warden_idle" ? anim("warden_idle") : anim(sp.owl, `play=${encodeURIComponent(owlOnce)}`);
+    if (!(o.getAttribute("src") || "").startsWith(anim(sp.owl))) o.setAttribute("src", os);
     o.style.display = "block";
   } else { o.style.display = "none"; o.removeAttribute("src"); }
 }
@@ -1019,7 +1072,7 @@ async function inventory() {
   const cols = [[], [], []];
   for (const [slot, [col, row]] of Object.entries(v.layout).sort((x, y) => x[1][1] - y[1][1])) {
     const s = v.slots[slot] || {label: slot, role: "", cap: 0, items: []}, items = s.items, cap = s.cap, lines = [];
-    if (col === 1 && row === 3) cols[1].push(`<img class="eqportrait" src="/still/${esc(v.portrait)}.png?h=420" alt="The Fox">`);
+    if (col === 1 && row === 3) cols[1].push(`<img class="eqportrait" src="/still/${esc(v.portrait)}.png?h=420&s=${SK.id}" alt="The Fox">`);
     for (const it of items) {
       lines.push(line(`${it.icon} ${it.symbol}${it.arrow || ""} ×${+it.qty.toFixed(6)}  ${usd(it.value)}  ${(Math.round(it.pnl) >= 0 ? "+" : "-") + Math.abs(Math.round(it.pnl)).toLocaleString()}`, it.pnl >= 0 ? GOLD : RED));
       if (it.acquired) lines.push(line(`   ↳ ${it.acquired}`, it.master ? GOLD : MUT));
@@ -1077,7 +1130,9 @@ async function control() {
       <button onclick="doAct('forge','Start the Fox\\'s forge now? He crowns the most effective strategy per ticker.')">⚒ Forge now</button></div>
       <div class="btns" style="margin-top:8px"><select id="sess">${(M ? M.sessions.runnable : ["premarket", "open", "preclose", "close", "event"]).map(n => `<option ${n === "event" ? "selected" : ""}>${esc(n)}</option>`).join("")}</select>
         <button onclick="runSession()">Run session now</button></div></div>
-    <div class="card"><h2 class="owl">The Warden</h2><div class="btns"><button onclick="huntDialog()">🦉 Hunt now</button></div></div></div>`;
+    <div class="card"><h2 class="owl">The Warden</h2><div class="btns"><button onclick="huntDialog()">🦉 Hunt now</button></div></div>
+    <div class="card"><h2>Look</h2><div class="small muted noskin">The characters, words, art and colours: ${esc(SK.skins.find(k => k.id === SK.id)?.name || "Dread Fox")}.</div>
+      <div class="btns" style="margin-top:8px"><button onclick="lookDialog()">🎨 Change look…</button></div></div></div>`;
   await settings(false, top);
 }
 async function pause(on) {
@@ -1593,3 +1648,4 @@ setInterval(() => { if (!document.hidden && tab !== "overview") get("state").the
 document.addEventListener("visibilitychange", () => { if (!document.hidden) render(); });
 { const [want, sub0] = location.hash.slice(1).split("/"); if (sub0) sub = decodeURIComponent(sub0); show(want || "overview", false); }
 get("state").then(s => { S = s; header(s); }).catch(() => {});
+if (!SK.chosen) lookDialog(true);                         // first start: pick DreadFox or Swifty

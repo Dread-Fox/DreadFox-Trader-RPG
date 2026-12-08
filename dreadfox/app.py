@@ -21,14 +21,14 @@ from tkinter import ttk
 
 from PIL import Image, ImageSequence, ImageTk
 
-from dreadfox import chat as chat_mod, game, theme
+from dreadfox import chat as chat_mod, game, skin, theme
 from dreadfox.widget import (AGENT_STATE, ANIM, BAR, BG, GOLD_T, MUTED, PANEL, PRICES, STATES, TEXT, WARDEN_C,
                              _text_factor, load_frames)
 
 HERE = Path(__file__).resolve().parent
 PREFS = game.STATE / "app_window.json"
 KILL = HERE / "KILL"
-ICON = HERE / "assets" / "icon.png"
+ICON = skin.icon()
 PAGES = [("overview", "🦊", "Overview"), ("chat", "💬", "Chat"), ("scanner", "📡", "Scanner"),
          ("battle", "⚔", "Battlefield"), ("warden", "🦉", "Warden"), ("staging", "🗡", "Enchanted Items"), ("workshop", "⚗", "Workshop"), ("inventory", "🎒", "Inventory"), ("control", "⚙", "Control")]
 BATTLE_ART = HERE / "assets" / "battle"
@@ -781,7 +781,7 @@ class App:
     def _prepare_anim(self, ck):
         from dreadfox.widget import prepare_frames
         try:
-            prep = prepare_frames(ANIM / f"{ck[0]}.webp", ck[1])
+            prep = prepare_frames(skin.anim(ck[0]), ck[1])
         except Exception:
             prep = None
         try:
@@ -819,7 +819,7 @@ class App:
         h = max(30, round(self.sprite_h * 0.42))
         ck = (key, h)
         if ck not in self.owl_cache:
-            im = Image.open(ANIM / f"{key}.webp")
+            im = Image.open(skin.anim(key))
             frames, durs = [], []
             for f in ImageSequence.Iterator(im):
                 f = f.convert("RGBA").resize((round(f.width * h / f.height), h), Image.NEAREST)
@@ -1109,7 +1109,7 @@ class App:
         from dreadfox import balance as _bal
         pref, act = _bal.load(), _bal.actual()
         for sec, r in b["sectors"].items():
-            icon = c.get("elements", {}).get(sec, {}).get("icon", "·")
+            icon = skin.element(c, sec).get("icon", "·")
             tf = r.get("tf") or {}
             cell = lambda n: (f"{tf[n]['rs']:+.1f}% #{tf[n].get('rank', '-')}" if (tf.get(n) or {}).get("rs") is not None
                               else "–")
@@ -1353,7 +1353,7 @@ class App:
     def _portrait(self, h):
         key = f"portrait_{self.sheet['health'] if self.sheet else 'healthy'}"
         from PIL import Image as _I
-        im = _I.open(ANIM / f"{key}.webp").convert("RGBA")          # the first frame only (not the whole animation)
+        im = _I.open(skin.anim(key)).convert("RGBA")          # the first frame only (not the whole animation)
         im = im.resize((round(im.width * h / im.height), h), _I.LANCZOS)
         base = _I.new("RGBA", im.size, BG)
         base.alpha_composite(im)
@@ -1717,7 +1717,28 @@ class App:
         from dreadfox.control_panel import ControlPanel
         pg = tk.Frame(self.body, bg=BG)
         self.pages["control"] = pg
+        look = tk.Frame(pg, bg=BG)
+        look.pack(fill="x", padx=12, pady=(8, 0))
+        with skin.raw():                                  # the skin's own name, as it calls itself
+            tk.Label(look, text=f"Look: {skin.info()['name']}", bg=BG, fg=MUTED, font=self.F(9)).pack(side="left")
+        tk.Button(look, text="🎨 Change look…", bg=PANEL, fg=TEXT, font=self.F(9),
+                  command=self._change_look).pack(side="left", padx=8)
         self.control = ControlPanel(pg, self.F, embed=True, app=self)
+
+    def _change_look(self):
+        """Control → Look: the same chooser as the first start; the app restarts in the new look."""
+        from tkinter import messagebox
+
+        from dreadfox import skin_chooser
+        before = skin.current()
+        picked = skin_chooser.ask(before, master=self.root)
+        if not picked or picked == before:
+            return
+        if messagebox.askyesno("Change look", "Restart the app now in the new look?\n\n(The browser app switches "
+                               "when you reload it; phone alerts and the Fox's next run use it right away.)",
+                               parent=self.root):
+            self.root.destroy()
+            os.execv(sys.executable, [sys.executable, "-m", "dreadfox.app", "--page=control"])
 
     def _live_poller(self):
         """Background: the account from Robinhood every app.live_refresh_s seconds (default 15), so the Overview
@@ -1903,6 +1924,13 @@ def main(argv):
     except OSError:
         print("Dread Fox Trader is already running.")
         return 0
+    if not skin.chosen():                  # first start: pick the look, then start again in it
+        from dreadfox import skin_chooser
+        if not skin_chooser.ask():
+            return 0
+        lock.close()
+        os.execv(sys.executable, [sys.executable, "-m", "dreadfox.app", *argv])
+    skin.install_tk()
     page = next((a.split("=", 1)[1] for a in argv if a.startswith("--page=")), "overview")
     page = {"items": "staging", "champions": "staging"}.get(page, page)
     App(page).run()
