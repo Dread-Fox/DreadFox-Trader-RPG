@@ -272,7 +272,7 @@ def _tick(broker, positions: dict, quotes: dict, log=print, now: datetime | None
                 if (sig and not s.get("sig") and len(lays) < L and not s.get("pending_exit") and a is not None
                         and tr["bars"] - lays[-1].get("bar", 0) >= ex.get("layer_gap_bars", 0)
                         and px <= lays[-1]["entry"] * (1 - ex.get("add_below_pct", 0) / 100)):
-                    _add_layer(broker, log, g, lib, sym, tr, px, cfg, L, ph)
+                    _add_layer(broker, log, g, lib, sym, tr, px, cfg, L, ph, fresh)
                 s["sig"] = sig
             continue
         if s.get("cool"):                              # cooldown after a sell, counted in decision bars
@@ -296,9 +296,15 @@ def _tick(broker, positions: dict, quotes: dict, log=print, now: datetime | None
             log(f"gadget {g} {sym}: entry fired but a ward blocks buys ({ward})")
             continue
         hp = game.sync()["sheet"]["hp"]
-        qty = _size(broker, hp * cfg["pct_of_hp"] / 100 / ex.get("max_layers", 1), px, ph)
+        want = hp * cfg["pct_of_hp"] / 100 / ex.get("max_layers", 1)
+        dollars, cut = _budget(sym, want, px, fresh)        # whole shares within the War Council's room
+        qty = _size(broker, dollars, px, ph)
         if qty < 1:
+            if cut:
+                log(f"gadget {g} {sym}: entry fired but {cut}: no whole share fits (${px:,.2f} each)")
             continue
+        if cut:
+            log(f"gadget {g} {sym}: buy cut to {qty} share(s) ({cut})")
         try:
             qty, fill, oid = _order(broker, "buy", sym, qty, f"gadget {g} {gadgets.title(g, lib)}: entry", ph, px)
             if qty < 1:
@@ -307,6 +313,7 @@ def _tick(broker, positions: dict, quotes: dict, log=print, now: datetime | None
             from dreadfox import raid
             tid = raid.record_open(sym, qty, fill, "none", oid,
                                    rationale=f"gadget:{g} {gadgets.title(g, lib)}")
+            _spent(sym, qty * fill, fresh)
             s["trade"] = {"trade_id": tid, "qty": qty, "entry": fill, "peak": fill, "bars": 0, "opened": now.isoformat(),
                           "layers": [{"trade_id": tid, "qty": qty, "entry": fill, "bar": 0}], "orig_qty": qty,
                           "atr": float(ms.b.atr(ex.get("atr_period", 14))[i] or 0.0)}   # for atr_stop
@@ -335,6 +342,51 @@ def _hours(rec: dict, sym: str, broker, cfg: dict) -> set:
         if ok:
             out.add("overnight")
     return out
+
+
+def _council(cache: dict) -> dict:
+    """The War Council's money limits for item buys, read once per watcher pass (the same numbers as the Fox's own
+    buys: raid.council_report): {"room": {sector: $ left in its budget}, "cap_room": $ left under the exposure
+    ceiling} or {"error": why} when they can't be read (item buys then wait: a limit that can't be read holds)."""
+    if "council" not in cache:
+        try:
+            from dreadfox import raid
+            c = game.cfg()
+            mk = json.loads(raid.MARKET.read_text())["market"]
+            acct = json.loads(game.ACCOUNT.read_text())
+            rep = raid.council_report(c, mk, acct)
+            invested = sum(float(p["qty"]) * float(p["price"]) for p in acct["positions"])
+            total = invested + float(acct["cash"])
+            cap = total * c.get("exposure", {}).get("max_total_invested_pct", 100.0) / 100 - invested
+            cache["council"] = {"room": {s: b["room"] for s, b in rep["budgets"].items()}, "cap_room": cap}
+        except Exception as e:
+            cache["council"] = {"error": f"{type(e).__name__}: {e}"}
+    return cache["council"]
+
+
+def _budget(sym: str, dollars: float, px: float, cache: dict) -> tuple:
+    """An item buy of `dollars` cut to the War Council's room: its sector's budget left and the room under the
+    exposure ceiling (every item, the user's own switches and pins too). (dollars allowed, why not more | None)."""
+    w = _council(cache)
+    if "error" in w:
+        return 0.0, f"the War Council can't be read ({w['error']})"
+    sec = game.asset_info(sym, game.cfg())["sector"]
+    room = w["room"].get(sec, 0.0)
+    ok = min(dollars, room, w["cap_room"])
+    if ok >= dollars:
+        return dollars, None
+    if room <= w["cap_room"]:
+        return max(ok, 0.0), f"War Council: {sec} budget has ${max(room, 0):,.0f} left"
+    return max(ok, 0.0), f"exposure ceiling has ${max(w['cap_room'], 0):,.0f} left"
+
+
+def _spent(sym: str, dollars: float, cache: dict):
+    """A buy just went through: take it off the rooms for the rest of this pass (the account file catches up)."""
+    w = cache.get("council") or {}
+    if "room" in w:
+        sec = game.asset_info(sym, game.cfg())["sector"]
+        w["room"][sec] = w["room"].get(sec, 0.0) - dollars
+        w["cap_room"] -= dollars
 
 
 def _size(broker, dollars: float, px: float, ph: str) -> int:
@@ -418,7 +470,7 @@ def _shrink(tr: dict, sold: int):
 
 
 def _add_layer(broker, log, g: str, lib: dict, sym: str, tr: dict, px: float, cfg: dict, L: int,
-               ph: str = "regular"):
+               ph: str = "regular", cache: dict | None = None):
     """Scaling in: buy one more layer (1/L of the full size) into an item's open trade. The trade's entry becomes
     the average cost, the trail keeps running from the peak since the first buy, and the layer is its own journal trade."""
     from dreadfox import raid, wards
@@ -429,8 +481,12 @@ def _add_layer(broker, log, g: str, lib: dict, sym: str, tr: dict, px: float, cf
     except Exception:
         pass
     hp = game.sync()["sheet"]["hp"]
-    qty = _size(broker, hp * cfg["pct_of_hp"] / 100 / L, px, ph)
+    cache = {} if cache is None else cache
+    dollars, cut = _budget(sym, hp * cfg["pct_of_hp"] / 100 / L, px, cache)   # whole shares within the room
+    qty = _size(broker, dollars, px, ph)
     if qty < 1:
+        if cut:
+            log(f"gadget {g} {sym}: add skipped, {cut}: no whole share fits")
         return
     try:
         qty, fill, oid = _order(broker, "buy", sym, qty,
@@ -440,6 +496,7 @@ def _add_layer(broker, log, g: str, lib: dict, sym: str, tr: dict, px: float, cf
             return
         tid = raid.record_open(sym, qty, fill, "none", oid,
                                rationale=f"gadget:{g} {gadgets.title(g, lib)} layer {len(tr['layers']) + 1}")
+        _spent(sym, qty * fill, cache)
         tr["layers"].append({"trade_id": tid, "qty": qty, "entry": fill, "bar": tr.get("bars", 0)})
         tot = sum(x["qty"] for x in tr["layers"])
         tr["entry"] = sum(x["qty"] * x["entry"] for x in tr["layers"]) / tot

@@ -162,6 +162,8 @@ def sandbox(tmp_path, monkeypatch):
     journal = []
     monkeypatch.setattr(gadgets.game, "append", lambda ev, **k: journal.append((ev, k)))
     monkeypatch.setattr(backtest, "settings", lambda: {"oath": True, "min_lock_pct": 0.5, "cost_bps": 0})
+    # the War Council's room is not what these tests are about (test_council_limits.py is): no limit here
+    monkeypatch.setattr(gadget_exec, "_budget", lambda sym, dollars, px, cache: (dollars, None))
     rnd = random.Random(11)
     closes, x = [], 100.0
     for i in range(600):
