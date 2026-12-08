@@ -62,6 +62,13 @@ def current() -> str:
     return _choice_cache["value"]
 
 
+def other(name: str | None = None) -> str:
+    """The look a one-click toggle switches to (like light/dark mode): the next skin after `name`, wrapping round."""
+    names = available()
+    name = name or current()
+    return names[(names.index(name) + 1) % len(names)] if name in names else DEFAULT
+
+
 def choose(name: str) -> str:
     name = (name or "").strip().lower()
     if name not in available():

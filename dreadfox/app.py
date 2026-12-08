@@ -1719,26 +1719,18 @@ class App:
         self.pages["control"] = pg
         look = tk.Frame(pg, bg=BG)
         look.pack(fill="x", padx=12, pady=(8, 0))
-        with skin.raw():                                  # the skin's own name, as it calls itself
+        with skin.raw():                                  # the skins' own names, as they call themselves
             tk.Label(look, text=f"Look: {skin.info()['name']}", bg=BG, fg=MUTED, font=self.F(9)).pack(side="left")
-        tk.Button(look, text="🎨 Change look…", bg=PANEL, fg=TEXT, font=self.F(9),
-                  command=self._change_look).pack(side="left", padx=8)
+            tk.Button(look, text=f"🎨 Switch to {skin.info(skin.other())['name']}", bg=PANEL, fg=TEXT,
+                      font=self.F(9), command=self._change_look).pack(side="left", padx=8)
         self.control = ControlPanel(pg, self.F, embed=True, app=self)
 
     def _change_look(self):
-        """Control → Look: the same chooser as the first start; the app restarts in the new look."""
-        from tkinter import messagebox
-
-        from dreadfox import skin_chooser
-        before = skin.current()
-        picked = skin_chooser.ask(before, master=self.root)
-        if not picked or picked == before:
-            return
-        if messagebox.askyesno("Change look", "Restart the app now in the new look?\n\n(The browser app switches "
-                               "when you reload it; phone alerts and the Fox's next run use it right away.)",
-                               parent=self.root):
-            self.root.destroy()
-            os.execv(sys.executable, [sys.executable, "-m", "dreadfox.app", "--page=control"])
+        """Control → Look: a one-click toggle, like light/dark mode. The window reopens in the other look
+        (the browser app follows on its next reload; phone alerts and the Fox's next run use it right away)."""
+        skin.choose(skin.other())
+        self.root.destroy()
+        os.execv(sys.executable, [sys.executable, "-m", "dreadfox.app", "--page=control"])
 
     def _live_poller(self):
         """Background: the account from Robinhood every app.live_refresh_s seconds (default 15), so the Overview

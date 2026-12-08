@@ -33,6 +33,14 @@ def test_first_start_has_no_choice_and_dreadfox_changes_nothing(state):
         skin.choose("pirate")
 
 
+def test_toggle_flips_between_the_two_looks(state):
+    assert skin.other() == "swifty"
+    skin.choose(skin.other())
+    assert skin.current() == "swifty" and skin.other() == "dreadfox"
+    skin.choose(skin.other())
+    assert skin.current() == "dreadfox"
+
+
 @pytest.mark.parametrize("src,want", [
     ("The Dread Fox raids with the Warden.", "Swifty sorties with Overwatch."),
     ("the Fox's forge", "Swifty's mission planning"),

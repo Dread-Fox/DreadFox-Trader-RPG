@@ -53,8 +53,12 @@ async function lookDialog(first = false) {
         ${k.id === SK.id && SK.chosen ? "In use" : "Play as " + esc(k.name)}</button></div></div>`;
   modal(`<div class="noskin"><h2>Choose your look</h2>
     <div class="small muted">Same trading app, same rules and settings: only the characters, words, art and colours differ.
-    ${first ? "You can change it later in Control." : "The desktop app switches the next time it starts."}</div>
+    You can switch it any time in Control → Look.</div>
     <div class="row" style="gap:12px;align-items:stretch;flex-wrap:wrap;margin-top:12px">${SK.skins.map(card).join("")}</div></div>`);
+}
+async function toggleLook() {                             // like light/dark mode: one click, the page reloads in the other look
+  const other = SK.skins.find(k => k.id !== SK.id);
+  if (other) pickLook(other.id);
 }
 async function pickLook(id) {
   if (id === SK.id && SK.chosen) return closeModal();
@@ -1132,7 +1136,7 @@ async function control() {
         <button onclick="runSession()">Run session now</button></div></div>
     <div class="card"><h2 class="owl">The Warden</h2><div class="btns"><button onclick="huntDialog()">🦉 Hunt now</button></div></div>
     <div class="card"><h2>Look</h2><div class="small muted noskin">The characters, words, art and colours: ${esc(SK.skins.find(k => k.id === SK.id)?.name || "Dread Fox")}.</div>
-      <div class="btns" style="margin-top:8px"><button onclick="lookDialog()">🎨 Change look…</button></div></div></div>`;
+      <div class="btns noskin" style="margin-top:8px"><button onclick="toggleLook()">🎨 Switch to ${esc(SK.skins.find(k => k.id !== SK.id)?.name || "")}</button></div></div></div>`;
   await settings(false, top);
 }
 async function pause(on) {
