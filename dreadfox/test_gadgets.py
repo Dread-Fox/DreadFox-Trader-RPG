@@ -164,6 +164,7 @@ def sandbox(tmp_path, monkeypatch):
     monkeypatch.setattr(backtest, "settings", lambda: {"oath": True, "min_lock_pct": 0.5, "cost_bps": 0})
     # the War Council's room is not what these tests are about (test_council_limits.py is): no limit here
     monkeypatch.setattr(gadget_exec, "_budget", lambda sym, dollars, px, cache: (dollars, None))
+    monkeypatch.setattr(gadget_exec, "_weight_mult", lambda sym, cache, cfg: (1.0, ""))   # and sizes as built
     rnd = random.Random(11)
     closes, x = [], 100.0
     for i in range(600):

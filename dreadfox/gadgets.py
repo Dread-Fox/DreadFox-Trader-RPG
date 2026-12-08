@@ -66,7 +66,11 @@ def cfg() -> dict:
     g = game.cfg().get("gadgets", {})
     lv = g.get("live", {})
     return {"pct_of_hp": float(lv.get("pct_of_hp", 5)), "max_open": int(lv.get("max_open", 3)),
-            "trade_hours": str(lv.get("trade_hours", "regular"))}
+            "trade_hours": str(lv.get("trade_hours", "regular")),
+            # an item's buy grows with its sector's War Council weight: x (weight / an equal share), kept in range
+            "weight_scaling": bool(lv.get("weight_scaling", True)),
+            "weight_mult_min": float(lv.get("weight_mult_min", 0.25)),
+            "weight_mult_max": float(lv.get("weight_mult_max", 3.0))}
 
 
 def key(g: str, sym: str) -> str:

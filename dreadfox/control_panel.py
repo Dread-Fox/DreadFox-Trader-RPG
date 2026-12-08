@@ -114,6 +114,10 @@ FIELDS = [
     ("Warden", "warden.study.min_history_days.1h", "History needed before using 1h bars (trading days)", "int", None),
     ("Warden", "warden.study.min_history_days.1d", "History needed before using 1d bars (trading days)", "int", None),
     ("Warden", "gadgets.live.pct_of_hp", "Deployed enchanted item buy size (% of HP)", "num", None),
+    ("Warden", "gadgets.live.weight_scaling",
+     "Enchanted item buys grow with their sector's War Council weight (x weight / an equal share)", "bool", None),
+    ("Warden", "gadgets.live.weight_mult_min", "  ...smallest multiplier (a lightly funded sector)", "num", None),
+    ("Warden", "gadgets.live.weight_mult_max", "  ...largest multiplier (a heavily funded sector)", "num", None),
     ("Warden", "gadgets.live.max_open", "Deployed enchanted-item trades open at once", "int", None),
     ("Warden", "gadgets.live.trade_hours",
      "Enchanted items trade in (24h: the overnight market too where the ticker has it, else pre-market and "

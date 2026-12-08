@@ -1,6 +1,8 @@
 """Enchanted items' buys stay inside the War Council's sector budgets and the exposure ceiling, in whole shares."""
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from dreadfox import gadget_exec, gadgets, game
 from dreadfox.test_gadgets import FakeBroker, bars_from, sandbox  # noqa: F401  (sandbox is a fixture)
 
@@ -71,3 +73,33 @@ def test_an_over_budget_sector_or_a_full_ceiling_buys_nothing(sandbox, tmp_path,
     assert b.orders == [] and any("Tech budget has $0 left" in m for m in logs)
     b, logs = _watch(sandbox, tmp_path, monkeypatch, ["OIL"], {"Oil": 1000.0}, 40.0)
     assert b.orders == [] and any("exposure ceiling" in m for m in logs)
+
+
+def test_the_buy_grows_with_the_sectors_weight_within_its_bounds(monkeypatch):
+    monkeypatch.setattr(game, "asset_info", lambda sym, c=None: {"sector": {"KO": "Consumer", "XOM": "Oil",
+                                                                             "NVDA": "Tech"}[sym]})
+    cache = {"council": {"room": {}, "cap_room": 1e9, "weight": {"Consumer": 0.31, "Oil": 0.01, "Tech": 0.125},
+                         "equal": 0.125}}
+    cfg = {"weight_scaling": True, "weight_mult_min": 0.25, "weight_mult_max": 3.0}
+    assert gadget_exec._weight_mult("KO", cache, cfg)[0] == pytest.approx(2.48)
+    assert gadget_exec._weight_mult("NVDA", cache, cfg)[0] == pytest.approx(1.0)
+    assert gadget_exec._weight_mult("XOM", cache, cfg)[0] == 0.25                    # never below the floor
+    cache["council"]["weight"]["Consumer"] = 0.9
+    assert gadget_exec._weight_mult("KO", cache, cfg)[0] == 3.0                      # nor above the top
+    assert gadget_exec._weight_mult("KO", cache, {**cfg, "weight_scaling": False})[0] == 1.0
+    assert gadget_exec._weight_mult("KO", {"council": {"error": "x"}}, cfg)[0] == 1.0
+    assert gadget_exec._weight_mult("KO", {"council": {"room": {}, "cap_room": 1, "weight": {}, "equal": None}},
+                                    cfg)[0] == 1.0                                    # the War Council is off
+
+
+def test_a_bigger_buy_is_cut_to_the_per_order_cap(monkeypatch):
+    _council(monkeypatch, {"Tech": 5000.0}, 5000.0)
+    cache = {}
+    gadget_exec._council(cache)["order_cap"] = 259.0
+    assert gadget_exec._budget("ABC", 316, 70, cache) == (259.0, "the per-order cap is $259")
+
+
+def test_a_heavily_funded_sector_buys_more_shares(sandbox, tmp_path, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(gadget_exec, "_weight_mult", lambda sym, cache, cfg: (2.0, "x2.00 for Tech"))
+    b, logs = _watch(sandbox, tmp_path, monkeypatch, ["ABC"], {"Tech": 10_000.0}, 10_000.0)
+    assert b.orders == [("buy", "ABC", 10)]                    # 5% of 10,000 = $500, x2 = $1,000 = 10 at $100

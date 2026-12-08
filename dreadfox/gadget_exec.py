@@ -297,7 +297,8 @@ def _tick(broker, positions: dict, quotes: dict, log=print, now: datetime | None
             log(f"gadget {g} {sym}: entry fired but a ward blocks buys ({ward})")
             continue
         hp = game.sync()["sheet"]["hp"]
-        want = hp * cfg["pct_of_hp"] / 100 / ex.get("max_layers", 1)
+        mult, mwhy = _weight_mult(sym, fresh, cfg)         # a heavily funded sector buys more
+        want = hp * cfg["pct_of_hp"] / 100 * mult / ex.get("max_layers", 1)
         dollars, cut = _budget(sym, want, px, fresh)        # whole shares within the War Council's room
         qty = _size(broker, dollars, px, ph)
         if qty < 1:
@@ -320,7 +321,7 @@ def _tick(broker, positions: dict, quotes: dict, log=print, now: datetime | None
                           "atr": float(ms.b.atr(ex.get("atr_period", 14))[i] or 0.0)}   # for atr_stop
             open_trades += 1
             _tell(f"{gadgets.title(g, lib)} bought {qty} {sym} at {fill:.2f} (its {tf} entry fired"
-                  + ("" if ph == "regular" else f", {ph} session") + ")")
+                  + ("" if ph == "regular" else f", {ph} session") + (f"; size {mwhy}" if mwhy else "") + ")")
             log(f"gadget {g} {sym}: bought {qty} at {fill:.2f}")
         except Exception as e:
             log(f"gadget {g} {sym}: buy refused: {e}")
@@ -359,7 +360,16 @@ def _council(cache: dict) -> dict:
             invested = sum(float(p["qty"]) * float(p["price"]) for p in acct["positions"])
             total = invested + float(acct["cash"])
             cap = total * c.get("exposure", {}).get("max_total_invested_pct", 100.0) / 100 - invested
-            cache["council"] = {"room": {s: b["room"] for s, b in rep["budgets"].items()}, "cap_room": cap}
+            on = c.get("sector_weights", {}).get("enabled", True)
+            funded = [r["weight"] for r in rep["sectors"].values() if r.get("weight", 0) > 0]
+            cache["council"] = {"room": {s: b["room"] for s, b in rep["budgets"].items()}, "cap_room": cap,
+                                "weight": {s: r.get("weight", 0.0) for s, r in rep["sectors"].items()} if on else {},
+                                "equal": 1.0 / len(funded) if on and funded else None}
+            try:                                        # the broker refuses (doesn't shrink) a bigger order
+                cache["council"]["order_cap"] = float(json.loads((game.STATE / "limits.json").read_text())
+                                                      ["max_dollars_per_order"])
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
         except Exception as e:
             cache["council"] = {"error": f"{type(e).__name__}: {e}"}
     return cache["council"]
@@ -373,12 +383,29 @@ def _budget(sym: str, dollars: float, px: float, cache: dict) -> tuple:
         return 0.0, f"the War Council can't be read ({w['error']})"
     sec = game.asset_info(sym, game.cfg())["sector"]
     room = w["room"].get(sec, 0.0)
-    ok = min(dollars, room, w["cap_room"])
+    oc = w.get("order_cap", float("inf"))
+    ok = min(dollars, room, w["cap_room"], oc)
     if ok >= dollars:
         return dollars, None
+    if oc < min(room, w["cap_room"]):
+        return ok, f"the per-order cap is ${oc:,.0f}"
     if room <= w["cap_room"]:
         return max(ok, 0.0), f"War Council: {sec} budget has ${max(room, 0):,.0f} left"
     return max(ok, 0.0), f"exposure ceiling has ${max(w['cap_room'], 0):,.0f} left"
+
+
+def _weight_mult(sym: str, cache: dict, cfg: dict) -> tuple:
+    """How much bigger (or smaller) an item's buy is for its sector's War Council weight: weight / an equal share
+    (1 / the number of funded sectors), kept within weight_mult_min..max. (multiplier, words for the log)."""
+    if not cfg.get("weight_scaling", True):
+        return 1.0, ""
+    w = _council(cache)
+    if "error" in w or not w.get("equal"):                 # unreadable (the buy waits anyway) or the Council is off
+        return 1.0, ""
+    sec = game.asset_info(sym, game.cfg())["sector"]
+    wt = w["weight"].get(sec, 0.0)
+    m = min(cfg.get("weight_mult_max", 3.0), max(cfg.get("weight_mult_min", 0.25), wt / w["equal"]))
+    return m, f"x{m:.2f} for {sec}'s {wt:.0%} War Council weight (equal share {w['equal']:.0%})"
 
 
 def _spent(sym: str, dollars: float, cache: dict):
@@ -484,7 +511,8 @@ def _add_layer(broker, log, g: str, lib: dict, sym: str, tr: dict, px: float, cf
         pass
     hp = game.sync()["sheet"]["hp"]
     cache = {} if cache is None else cache
-    dollars, cut = _budget(sym, hp * cfg["pct_of_hp"] / 100 / L, px, cache)   # whole shares within the room
+    mult, _ = _weight_mult(sym, cache, cfg)
+    dollars, cut = _budget(sym, hp * cfg["pct_of_hp"] / 100 * mult / L, px, cache)   # whole shares within the room
     qty = _size(broker, dollars, px, ph)
     if qty < 1:
         if cut:
