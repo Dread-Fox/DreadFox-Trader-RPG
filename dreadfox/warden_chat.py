@@ -211,6 +211,8 @@ def answer():
         for _ in range(3):
             if not awaiting_reply():
                 break
+            from dreadfox import workshop
+            turn = workshop._now()
             try:
                 status, reply = _once()
                 if (status != 0 or not reply) and brain.claude_failed("warden", reply, job="warden"):
@@ -224,6 +226,11 @@ def answer():
                 append("system", f"The Warden could not answer (exit {status}{why}); see dreadfox/logs/warden-chat-*.log")
                 break
             append("warden", reply)
+            try:                                       # the user's real-money rule, if the Warden didn't propose it
+                for line in workshop.auto_handoff(turn):
+                    append("system", f"🦉 {line}")
+            except Exception as e:
+                _log(f"auto handoff failed: {type(e).__name__}: {e}")
     finally:
         BUSY.unlink(missing_ok=True)
 

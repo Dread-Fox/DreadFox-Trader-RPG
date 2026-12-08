@@ -203,7 +203,7 @@ CATALOG = [
      "SYM fam1,fam2[,fam3] [--tf TF] [--filter TF[,TF]] [--style uptrend_swing|multi_tf]   (fam@tf pins a family to a timeframe, e.g. ma@1d,macd@1h,rsi@30m)",
      "breed a strategy in the lab (a lab run L-...; no quota, tonight's hunt is untouched)", (W,)),
     ("Workshop (breed and test strategies)", "dreadfox.workshop propose", "L-ID \"<Name>\" \"<explanation>\"",
-     "hand one of your lab runs to the Fox as a blueprint (only when the user agrees); his forge decides on it", (W,)),
+     "hand one of your lab runs to the Fox as a blueprint (at once when its real-money replay makes more than the champion, otherwise only when the user agrees); his forge decides on it", (W,)),
     ("Workshop (breed and test strategies)", "dreadfox.workshop submit", "SYM \"<Name>\" \"<explanation>\"",
      "name tonight's best try and hand it to the Fox as a blueprint", (O,)),
     ("Workshop (breed and test strategies)", "dreadfox.workshop blueprints", "[SYM]",

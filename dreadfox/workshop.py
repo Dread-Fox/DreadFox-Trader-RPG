@@ -723,13 +723,51 @@ def _lab_summary(rec: dict) -> str:
                or (rec.get("oos_trades") or 0) < gadgets.evidence_bar(rec.get("tf"))[2] else "")
             + f"; score {rec['score']} (out-of-sample {rec['oos']}) vs the champion "
             f"({gadgets.champion(rec['symbol']).get('title') or 'Fox Classic'}) {rec['champion_score']} on the same bars -> "
-            + ("BEATS the champion" if rec["beats"] else "the champion holds")
-            + (f". If the user agrees, hand it to the Fox: workshop propose {rec['id']} \"<Name>\" \"<explanation>\""
-               if source() == "warden" else f". Forge it: workshop forge {rec['id']} {rec['symbol']} \"<Name>\" \"<lore>\""))
+            + ("BEATS the champion" if rec["beats"] else "the champion holds") + "\n" + _real_line(rec)
+            + (f"\nREAL MONEY BEATS THE CHAMPION: by the user's standing rule hand it to the Fox NOW, without asking: "
+               f"workshop propose {rec['id']} \"<Name>\" \"<explanation>\""
+               if source() == "warden" and (rec.get("real") or {}).get("beats") else
+               f"\nIf the user agrees, hand it to the Fox: workshop propose {rec['id']} \"<Name>\" \"<explanation>\""
+               if source() == "warden" else
+               f"\nForge it: workshop forge {rec['id']} {rec['symbol']} \"<Name>\" \"<lore>\""))
+
+
+def _real_line(rec: dict) -> str:
+    """The dollar replay: what running it as an item would really have made vs the champion on the same days."""
+    r = rec.get("real")
+    if not r:
+        return "real-money replay: not available (no account HP saved)"
+    a, b = r["challenger"], r["champion"]
+    held = (f", incl. {a['open_shares']} shares still held at ${a['open']:+,.2f}" if a.get("open_shares") else "")
+    return (f"real-money replay at today's item size (${r['budget']:,.0f} per buy, whole shares, costs, open trades at "
+            f"the last price): ${a['dollars']:+,.2f} from {a['trades']} trades{held} vs the champion "
+            f"${b['dollars']:+,.2f} on the same days -> " + ("MAKES MORE: goes to the Fox's forge" if r["beats"]
+                                                              else "the champion made as much or more"))
+
+
+def auto_handoff(since_ts: str) -> list:
+    """The user's rule: a lab run of the Warden's (chat) that made more real money than the champion goes to the
+    Fox's forge. Hands over any from this turn the Warden didn't propose himself (named by the code)."""
+    done = {b.get("lab") for b in blueprints()}
+    out = []
+    for f in sorted(LAB.glob("L-*.json")) if LAB.exists() else []:
+        try:
+            rec = json.loads(f.read_text())
+        except (OSError, ValueError):
+            continue
+        if (rec.get("by") != "warden" or str(rec.get("ts", "")) < since_ts or rec["id"] in done
+                or not (rec.get("real") or {}).get("beats")):
+            continue
+        r = rec["real"]
+        name = f"{rec['symbol']} {rec.get('tf') or '1d'} Warden's Find {rec['id'][-4:]}"
+        why = (f"Handed over by the user's real-money rule: ${r['challenger']['dollars']:+,.2f} vs the champion's "
+               f"${r['champion']['dollars']:+,.2f} on the same days at ${r['budget']:,.0f} per buy.")
+        out.append(propose(rec["id"], name, why))
+    return out
 
 
 def _lab_save(sym: str, out: dict, by: str, data: dict | None = None) -> dict:
-    du = gadgets.duel(out["recipe"], sym, data)
+    du = gadgets.duel(out["recipe"], sym, data, budget=gadgets.live_budget(sym) or None)
     rec = {"id": f"L-{int(time.time() * 1000)}", "symbol": sym, "recipe": out["recipe"], "families": out.get("families"),
            "tf": out.get("tf"), "filters": out.get("filters", []), "style": out.get("style", "free"),
            "fitness": out.get("fitness_by_generation", []), "top": out.get("top", []),
@@ -740,7 +778,7 @@ def _lab_save(sym: str, out: dict, by: str, data: dict | None = None) -> dict:
            "oos_trades": du["challenger"]["out_of_sample"]["trades"] if du["challenger"] else 0,
            "champion_score": du["champion"]["full"]["score"] if du["champion"] else None,
            "margin": du.get("margin"), "beats": du.get("beats"), "rules": recipes.describe(out["recipe"]),
-           "params": out.get("params"), "by": by, "ts": _now(),
+           "params": out.get("params"), "by": by, "ts": _now(), "real": gadgets.real_money(du),
            **({"sessions": out["sessions"]} if out.get("sessions") else {}),
            **({"hours": out["hours"]} if out.get("hours") else {})}
     f = (du["challenger"] or {}).get("full") or {}

@@ -155,6 +155,8 @@ def sandbox(tmp_path, monkeypatch):
     monkeypatch.setattr(workshop, "CURRENT", tmp_path / "cur.json")
     monkeypatch.setattr(workshop, "EVENTS", tmp_path / "events.jsonl")
     monkeypatch.setattr(workshop, "LAB", tmp_path / "lab")
+    monkeypatch.setattr(workshop, "BLUEPRINTS", tmp_path / "blueprints.json")    # never the real line-up
+    monkeypatch.setattr(gadgets, "live_budget", lambda sym: 0.0)                 # no dollar replay unless a test asks
     monkeypatch.setattr(gadgets, "LIB", tmp_path / "g.json")
     monkeypatch.setattr(gadgets, "CHAMPS", tmp_path / "champs.json")
     monkeypatch.setattr(gadgets, "NOTES", tmp_path / "notes.json")

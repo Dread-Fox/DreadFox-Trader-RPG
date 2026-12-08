@@ -173,21 +173,49 @@ def shortfall(res: dict, tf: str | None = None) -> str:
     return "; ".join(why)
 
 
+def live_budget(sym: str) -> float:
+    """One item buy on this ticker as the watcher sizes it today: HP x pct_of_hp % x the War Council multiplier for
+    its sector (1x when that can't be read). Both sides of a duel are replayed in dollars at this size."""
+    try:
+        hp = float(json.loads((game.STATE / "character_sheet.json").read_text())["hp"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0.0
+    c = cfg()
+    try:
+        from dreadfox import gadget_exec
+        mult = gadget_exec._weight_mult(sym, {}, c)[0]
+    except Exception:
+        mult = 1.0
+    return hp * c.get("pct_of_hp", 5.0) / 100 * mult
+
+
+def real_money(du: dict) -> dict | None:
+    """The user's rule for the Warden's lab runs: replayed in dollars at today's item size on the same days, did the
+    challenger make money, and more than the champion? Then the Warden hands it to the Fox's forge."""
+    ch = ((du.get("challenger") or {}).get("full") or {}).get("real")
+    if not ch:
+        return None
+    cp = ((du.get("champion") or {}).get("full") or {}).get("real") or {"dollars": 0.0, "trades": 0}
+    return {"challenger": ch, "champion": cp, "budget": ch["budget"],
+            "beats": ch["dollars"] > 0 and ch["dollars"] > cp["dollars"]}
+
+
 def duel(challenger: dict, sym: str, data: dict | None = None, st: dict | None = None,
-         champ_cache: dict | None = None) -> dict:
+         champ_cache: dict | None = None, budget: float | None = None) -> dict:
     """Challenger vs the ticker's champion on the SAME stretch of history (the challenger's window).
-    champ_cache: reuse the champion's result for (ticker, window) across many challengers."""
+    champ_cache: reuse the champion's result for (ticker, window) across many challengers.
+    budget: also replay both in dollars at this buy size (full["real"]; real_money())."""
     data = data or backtest.data_for(sym)
     st = st or backtest.settings()
-    ch = backtest.evaluate(challenger, data, st)
+    ch = backtest.evaluate(challenger, data, st, budget=budget)
     if not ch:
         return {"challenger": None, "champion": None, "beats": False, "tf": challenger.get("tf", "1d")}
     since = ch["full"]["from"]
-    ck = (sym, str(since)[:10])
+    ck = (sym, str(since)[:10], budget)
     if champ_cache is not None and ck in champ_cache:
         champ = champ_cache[ck]
     else:
-        champ = backtest.evaluate(champion_recipe(sym), data, st, since=since, min_bars=3)
+        champ = backtest.evaluate(champion_recipe(sym), data, st, since=since, min_bars=3, budget=budget)
         if champ_cache is not None:
             champ_cache[ck] = champ
     if not champ:                                     # no fair comparison possible: no crown

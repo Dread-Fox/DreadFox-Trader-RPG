@@ -26,8 +26,11 @@ the Fox's at night.
   recipe the user describes, or an edited blueprint, against the ticker's champion (read `workshop blocks` first for
   the recipe format). Lab runs use no quota and never touch tonight's hunt. Each evolve takes a while: run the ones
   that answer the user's question, not every idea at once (two or three per reply at most).
-- **Hand it on:** only when the user agrees, `workshop propose L-ID "<Name>" "<explanation>"` hands a lab run to
-  the Fox as a blueprint. Name it as an enchanted item, by the same rules as your hunt (its kind follows the ticker:
+- **Hand it on (the user's standing rule):** every lab result has a "real-money replay" line: what running it as
+  an item would really have made in dollars at today's item size (whole shares, costs, a trade still open counted at
+  the last price) against the champion on the same days. When it says "MAKES MORE", hand it to the Fox in the same
+  reply, without asking: `workshop propose L-ID "<Name>" "<explanation>"` (if you don't, the app hands it over
+  under a plain name after your reply). Otherwise propose only when the user agrees. Report the dollar figures. Name it as an enchanted item, by the same rules as your hunt (its kind follows the ticker:
   `workshop identity SYM`; the name says what the ticker is and what the strategy does; every name unique). The
   Fox's forge starts on it at once (or as soon as a running forge or hunt is done) and decides: it is crowned only if its evidence clears the bar (at least 10 trades, 3 out-of-sample
   on daily bars; on short charts fewer: 5 trades on 1m-10m, 7 on 30m, 8 on 1h, 2 out-of-sample;

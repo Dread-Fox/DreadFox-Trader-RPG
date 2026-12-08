@@ -20,6 +20,7 @@ Rules of the replay
   .venv/bin/python -m dreadfox.backtest run '<recipe json>' SYM [SYM...]
 """
 import json
+import math
 import sys
 import time
 
@@ -304,7 +305,7 @@ def run(recipe: dict, data, start: int = 0, end: int | None = None, oath: bool =
     bh = (s.c[n - 1] / s.c[first] - 1) * 100 if n > first else 0.0
     open_ = None
     if pos:
-        open_ = {"in": pos["date"], "bars": n - 1 - pos["i"],
+        open_ = {"in": pos["date"], "bars": n - 1 - pos["i"], "px_in": pos["px"],
                  "unrealized_pct": round((s.c[n - 1] * (1 - k) / pos["cost"] - 1) * pos["frac"] * pos["left"] * 100, 2),
                  **({"realized_pct": round(pos["realized"] * 100, 2)} if pos["sold"] else {}),
                  "layers": pos["n"]}
@@ -347,10 +348,30 @@ def start_index(series, since: str | None) -> int:
     return next((i for i, x in enumerate(d) if x[:10] >= since[:10]), len(d))
 
 
+def dollars(m: dict, budget: float, layers: int = 1) -> dict:
+    """What the replay would really have made in dollars, traded as an item trades it: each buy (layer) is
+    budget / layers in WHOLE shares at the entry price (a buy too small for one share doesn't happen), each trade's
+    return after costs, and a trade still open at the end counted at the last price (a loss the Oath holds is real)."""
+    L = max(1, int(layers or 1))
+    closed, bought = 0.0, 0
+    for t in m.get("trade_list") or []:
+        px = float(t.get("px_in") or 0)
+        q = math.floor(budget / L / px) * int(t.get("layers") or 1) if px > 0 else 0
+        bought += q > 0
+        closed += q * px * t["ret_pct"] / 100
+    o = m.get("open") or {}
+    px = float(o.get("px_in") or 0)
+    q = math.floor(budget / L / px) * int(o.get("layers") or 1) if px > 0 else 0
+    held = q * px * (o.get("unrealized_pct", 0.0) + o.get("realized_pct", 0.0)) / 100
+    return {"dollars": round(closed + held, 2), "closed": round(closed, 2), "open": round(held, 2),
+            "budget": round(budget, 2), "trades": bought, "open_shares": q}
+
+
 def evaluate(recipe: dict, data, st: dict | None = None, series=None, since: str | None = None,
-             min_bars: int = 40) -> dict | None:
+             min_bars: int = 40, budget: float | None = None) -> dict | None:
     """Full, in-sample and out-of-sample results on one ticker (None if too little data).
-    data: {tf: bars} or a daily bar list. since: only judge bars from this date (same window as a rival)."""
+    data: {tf: bars} or a daily bar list. since: only judge bars from this date (same window as a rival).
+    budget: also replay the full window in dollars at this buy size (full["real"], see dollars())."""
     st = st or settings()
     ms = series or series_for(data, recipe, recipe.get("tf", "1d"), hours_of(recipe, st))
     n = len(ms.b.bars)
@@ -367,6 +388,8 @@ def evaluate(recipe: dict, data, st: dict | None = None, series=None, since: str
         m.pop("trade_list", None)
     for m in (full, ins, oos):
         m["score"] = score(m)
+    if budget:
+        full["real"] = dollars(full, budget, recipe.get("exit", {}).get("max_layers", 1))
     full["recent_trades"] = full.pop("trade_list")[-5:]
     return {"full": full, "in_sample": ins, "out_of_sample": oos}
 
