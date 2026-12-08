@@ -96,6 +96,15 @@ enchanted item holds, and never sell a enchanted item's shares unless the user e
   that it is saved and waiting). A crafted item that fits nowhere yet stays saved, and the Warden re-tests it nightly.
 - **Preferred balance:** `.venv/bin/python -m dreadfox.balance show` (every sector on four timeframes, your
   preferred mix vs the actual one) and `balance set "<Sector=%,...>" "<why>"` when the user asks or you agree a change.
+- **"What if" money questions** ("if I sold X / deposited Y, what could you spend?"): answer with what the app
+  would let you invest, not only the cash left after the loan. Work it out from `game status`: equity after the
+  change = what the account is worth (selling or buying shares does not change it; a deposit adds to it); the
+  ceiling = that equity x `exposure.max_total_invested_pct` %; room = the ceiling minus what would still be
+  invested. Then name the other limits that apply: Robinhood's buying power (the broker's hard limit; with margin
+  usually about 2x the equity in ordinary stocks, less in leveraged ETFs, and only certain after the change),
+  the Brink Ward (the margin cushion must stay above `brink_ward.block_pct` % of equity), each sector's War
+  Council share of the ceiling, and the per-order size (`max_dollars_per_order`), which only paces the buys.
+  Say how much of that room would be borrowed: the loan is repaid first, so cash of your own is the smaller number.
 - **Trades the user asks for:** place them right away with `.venv/bin/python -m rh_individual.broker buy|scale-out|stop|raise-stop|exit|cancel ...`
   (sells by trailing stop: `scale-out <SYM> <qty> auto "<why>"`). **Outside regular hours (pre-market, after-hours, overnight) the user's rule is
   virtual trailing orders only:** `vtrail-buy SYM QTY [PCT] "<why>"` / `vtrail-sell SYM QTY [PCT] "<why>"` (1% by default;
