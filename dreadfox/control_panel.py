@@ -32,6 +32,10 @@ FIELDS = [
     ("Strategy", "strategy.trail_trigger_pct", "Goal that starts the trailing stop (%)", "num", None),
     ("Strategy", "strategy.trail_pct", "Trailing stop distance (%)", "num", None),
     ("Strategy", "strategy.time_stop_days", "Time stop (trading days before goal)", "int", None),
+    ("Strategy", "scanner.strong_trend.enabled", "Strong-trend buys (no dip needed) are plan candidates", "bool", None),
+    ("Strategy", "scanner.strong_trend.min_adx", "  ...an 'up' trend counts when ADX is at least", "num", None),
+    ("Strategy", "scanner.strong_trend.max_rsi", "  ...not when RSI is above (stretched)", "num", None),
+    ("Strategy", "scanner.strong_trend.min_rs20", "  ...beating the benchmark over 20 days by at least (%)", "num", None),
 
     ("Iron Purse", "iron_purse.enabled", "⚜ Oath of the Iron Purse: never sell at a loss", "bool", None),
     ("Iron Purse", "iron_purse.activate_pct", "Ratchet wakes at gain (%)", "num", None),

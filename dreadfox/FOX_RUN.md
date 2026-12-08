@@ -298,7 +298,8 @@ walked toward the bid/ask, every guard and the Oath apply) when the trail fires:
    - **Scanner** (`scanner` in the plan; `.venv/bin/python -m dreadfox.scanner board` for the full board): sectors are ranked by
      uptrend strength vs SPY (leading / strong / neutral / weak / sold_off / finding_support). The War Council funds
      sectors by that ranking; sectors **finding support** get a minimum weight for **reversal** entries.
-     Each entry candidate names its `setup`: `dip_bounce`, `breakout`, `trend_pullback` or `reversal`.
+     Each entry candidate names its `setup`: `dip_bounce`, `breakout`, `trend_pullback`, `reversal` or `strong_trend`
+     (a strong uptrend with no dip: a trend buy is as valid as a dip buy).
      A `scan` trigger means the watcher's intraday scan found a strong new setup: treat it like a candidate.
    - **Enchanted items and champions.** Each ticker has a **champion**, the best strategy found so far: Fox Classic
      (your own rules) or an enchanted item you crowned because its backtest evidence beat it (no paper trial). You crown,

@@ -62,3 +62,33 @@ def test_council_funds_leaders_and_support_floor():
     assert w["Beta"]["weight"] == 0.10 and w["Delta"]["weight"] == 0
     assert abs(w["Alpha"]["weight"] - 0.6) < 1e-6 and abs(w["Gamma"]["weight"] - 0.3) < 1e-6
     assert abs(sum(r["weight"] for r in w.values()) - 1.0) < 1e-6
+
+
+def _climb(n=120):
+    closes, x = [], 100.0
+    for i in range(n):                                   # up 1.2, down 0.5: a steady uptrend that isn't stretched
+        x += 1.2 if i % 2 == 0 else -0.5
+        closes.append(x)
+    return closes
+
+
+def test_a_strong_trend_is_a_setup_without_any_dip():
+    r = scanner.ticker_scan(bars_from(_climb(), rng=1.5), FLAT, C)
+    types = [x["type"] for x in r["setups"]]
+    assert "strong_trend" in types and "dip_bounce" not in types
+    assert r["rs20"] > 0 and r["rsi"] <= 75
+
+
+def test_strong_trend_respects_its_settings():
+    b = bars_from(_climb(), rng=1.5)
+    off = {**C, "scanner": {**C["scanner"], "strong_trend": {"enabled": False}}}
+    assert "strong_trend" not in [x["type"] for x in scanner.ticker_scan(b, FLAT, off)["setups"]]
+    hot = {**C, "scanner": {**C["scanner"], "strong_trend": {"max_rsi": 40}}}      # stretched: not a buy
+    assert "strong_trend" not in [x["type"] for x in scanner.ticker_scan(b, FLAT, hot)["setups"]]
+    lag = {**C, "scanner": {**C["scanner"], "strong_trend": {"min_rs20": 1000}}}   # not beating the benchmark
+    assert "strong_trend" not in [x["type"] for x in scanner.ticker_scan(b, FLAT, lag)["setups"]]
+
+
+def test_a_downtrend_is_never_a_strong_trend():
+    r = scanner.ticker_scan(bars_from([300 - x for x in _climb()], rng=1.5), FLAT, C)
+    assert "strong_trend" not in [x["type"] for x in r["setups"]]

@@ -6,6 +6,9 @@ Per ticker (daily bars, ~1 year, + today's live bar):
   trend_pullback  uptrend pulled back to the 20-day EMA and bounced
   reversal        sold off hard, RSI was oversold and is turning up, stopped making new lows,
                   back above the 10-day EMA ("finding support")
+  strong_trend    a strong uptrend with no dip needed: strong_up (or up with ADX >= min_adx), above the 20- and
+                  50-day EMAs with the 20 over the 50, Supertrend up, beating the benchmark over 20 days, RSI not
+                  stretched (scanner.strong_trend)
   momentum        relative strength vs the benchmark (20/60 days), volume surge
 Per sector (non-leveraged members; leveraged-only sectors de-levered):
   uptrend score from relative strength + breadth of uptrends -> rank and state:
@@ -57,6 +60,14 @@ def ticker_scan(bars: list, bench: list, cfg: dict) -> dict | None:
     if th["trend"] in ("up", "strong_up") and th["low"] <= th["ema20"] * (1 + pb.get("ema20_touch_pct", 1.0) / 100) \
             and last > th["ema20"] and last > th["prev_close"]:
         setups.append({"type": "trend_pullback", "reason": f"{th['trend']} trend, bounced off the 20-day EMA {th['ema20']:.2f}"})
+    tr = sc.get("strong_trend", {})
+    if tr.get("enabled", True) and (th["trend"] == "strong_up" or (th["trend"] == "up" and (th["adx"] or 0) >= tr.get("min_adx", 25))) \
+            and last > th["ema20"] > th["ema50"] and th["supertrend"]["direction"] == 1 \
+            and (rs.get("rs20") if rs.get("rs20") is not None else -1e9) >= tr.get("min_rs20", 0.0) \
+            and (th["rsi"] or 0) <= tr.get("max_rsi", 75):
+        setups.append({"type": "strong_trend", "reason": f"{th['trend']} trend (ADX {th['adx']}, RSI {th['rsi']}), "
+                                                         f"above the 20/50-day EMAs, {rs['rs20']:+.1f}% vs the benchmark "
+                                                         f"over 20 days"})
     rv = sc.get("reversal", {})
     r60 = _ret(bars, 60)
     look = rv.get("rsi_lookback_days", 10)
@@ -218,7 +229,7 @@ def scan(rh=None, live: dict | None = None) -> dict:
         bonus = {"leading": 15, "strong": 8, "finding_support": 8}.get(st.get("state"), 0)
         r["score"] = round(r["score"] + bonus, 1)
         for x in r["setups"]:
-            x["score"] = r["score"] + (5 if x["type"] in ("breakout", "trend_pullback") and st.get("state") in
+            x["score"] = r["score"] + (5 if x["type"] in ("breakout", "trend_pullback", "strong_trend") and st.get("state") in
                                        ("leading", "strong") else 0) + \
                 (5 if x["type"] == "reversal" and st.get("state") == "finding_support" else 0)
     setups = sorted(({"symbol": s, "sector": r["sector"], "icon": r["icon"], **x}
