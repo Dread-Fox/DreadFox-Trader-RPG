@@ -17,6 +17,9 @@ A scheduled session:
 """
 import re
 from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+MT = ZoneInfo("America/Denver")   # session clock times are Mountain, whatever this computer's time zone
 
 DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 WEEKDAYS = DAYS[:5]
@@ -145,7 +148,7 @@ def plan_day(sessions: dict, day: date, hours_today: dict | None, hours_tomorrow
         except ValueError:
             continue
         if where == "clock":
-            t = datetime(day.year, day.month, day.day, v[0], v[1]).astimezone(tz)   # local (Mountain) clock
+            t = datetime(day.year, day.month, day.day, v[0], v[1], tzinfo=MT).astimezone(tz)   # Mountain clock
         else:
             t = (_utc(hours_today["opens_at" if where == "open" else "closes_at"]) + timedelta(minutes=v)).astimezone(tz)
         out[name] = t

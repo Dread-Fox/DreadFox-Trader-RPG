@@ -27,18 +27,18 @@ def test_old_config_converts_to_the_calendar_times():
 def test_a_market_day_books_the_four_day_sessions_from_the_calendar():
     p = S.plan_day(base(), date(2026, 12, 2), OPEN, OPEN)
     assert list(p) == ["premarket", "open", "preclose", "close"]
-    assert [f"{t:%H:%M}" for t in p.values()] == ["06:45", "07:40", "13:30", "14:10"]
+    assert [f"{t.astimezone(S.MT):%H:%M}" for t in p.values()] == ["06:45", "07:40", "13:30", "14:10"]
 
 
 def test_a_half_day_shifts_the_close_sessions():
     p = S.plan_day(base(), date(2026, 11, 27), HALF, CLOSED)
-    assert f"{p['preclose']:%H:%M}" == "10:30" and f"{p['close']:%H:%M}" == "11:10"
+    assert f"{p['preclose'].astimezone(S.MT):%H:%M}" == "10:30" and f"{p['close'].astimezone(S.MT):%H:%M}" == "11:10"
 
 
 def test_closed_day_books_nothing_but_sunday_overnight_runs_before_a_market_monday():
     assert S.plan_day(base(), date(2026, 12, 5), CLOSED, CLOSED) == {}          # Saturday
     p = S.plan_day(base(), date(2026, 12, 6), CLOSED, OPEN)                     # Sunday, Monday trades
-    assert list(p) == ["overnight"] and f"{p['overnight']:%H:%M}" == "18:15"
+    assert list(p) == ["overnight"] and f"{p['overnight'].astimezone(S.MT):%H:%M}" == "18:15"
     assert S.plan_day(base(), date(2026, 12, 6), CLOSED, CLOSED) == {}          # Monday is a holiday
 
 
@@ -49,7 +49,7 @@ def test_user_sessions_and_off_switch():
     s["open"]["enabled"] = False
     s = S.validate(s)
     p = S.plan_day(s, date(2026, 12, 2), OPEN, OPEN)
-    assert "open" not in p and f"{p['lunch']:%H:%M}" == "11:15"
+    assert "open" not in p and f"{p['lunch'].astimezone(S.MT):%H:%M}" == "11:15"
     assert list(p).index("lunch") == 1                                           # sorted by time
     assert list(S.plan_day(s, date(2026, 12, 5), CLOSED, CLOSED)) == ["weekend"]
     assert S.describe(s["lunch"]) == "11:15 MT, Mon-Fri, market days only"

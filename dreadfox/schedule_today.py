@@ -65,7 +65,7 @@ def main(argv):
     nxt = rh.get_market_hours("XNYS", (day + timedelta(days=1)).isoformat()) or {}
     plan = sessions.plan_day(game.cfg().get("sessions", {}), day, hours, nxt)
     if hours.get("is_open"):
-        half = datetime.fromisoformat(hours["closes_at"].replace("Z", "+00:00")).astimezone().hour < 13
+        half = datetime.fromisoformat(hours["closes_at"].replace("Z", "+00:00")).astimezone(sessions.MT).hour < 13
         print(f"{day}: market open {datetime.fromisoformat(hours['opens_at'].replace('Z', '+00:00')).astimezone():%H:%M}"
               f"-{datetime.fromisoformat(hours['closes_at'].replace('Z', '+00:00')).astimezone():%H:%M}"
               + ("  (EARLY CLOSE)" if half else ""))
