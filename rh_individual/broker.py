@@ -7,6 +7,8 @@ in limits.json (the default) orders are journaled, never sent.
 Credentials come from the environment only, never from files in this repo:
   RH_USERNAME, RH_PASSWORD, and optionally RH_TOTP_SECRET (authenticator seed).
 """
+import contextlib
+import contextvars
 import json
 import os
 import sys
@@ -343,6 +345,40 @@ def fox_holdings() -> dict:
     return {k: v for k, v in held.items() if v > 0}
 
 
+# ---------- shares of open enchanted-item trades ----------
+
+ITEM_STATE = HERE.parent / "dreadfox" / "state" / "gadget_exec.json"
+# who is selling: the item watcher ("item"), the Brink Ward's margin rescue ("ward") or a sell the user approved
+# ("user") may sell shares of open item trades; anyone else (the Fox, his stops, the ratchet) may not
+_SELLER = contextvars.ContextVar("dreadfox_seller", default=None)
+CAN_SELL_ITEM_SHARES = ("item", "ward", "user")
+
+
+@contextlib.contextmanager
+def selling_as(who: str):
+    tok = _SELLER.set(who)
+    try:
+        yield
+    finally:
+        _SELLER.reset(tok)
+
+
+def item_locked() -> dict:
+    """{SYM: shares} held by open enchanted-item trades: only the item's own sell rules close those (the user's
+    rule, 2026-12-07)."""
+    try:
+        st = json.loads(ITEM_STATE.read_text())
+    except (OSError, ValueError):
+        return {}
+    out = {}
+    for k, v in st.items():
+        tr = (v or {}).get("trade")
+        if tr:
+            sym = k.split("|")[-1].upper()
+            out[sym] = out.get(sym, 0) + float(tr.get("qty", 0))
+    return out
+
+
 # ---------- guard ----------
 
 def _guard(symbol: str, side: str, qty: float, ref_price: float) -> dict:
@@ -383,9 +419,14 @@ def _guard(symbol: str, side: str, qty: float, ref_price: float) -> dict:
             sellable = held                       # user allowed the Fox to manage all shares
         else:
             sellable = min(held, fox_holdings().get(symbol, 0))
+        locked = 0 if _SELLER.get() in CAN_SELL_ITEM_SHARES else item_locked().get(symbol, 0)
+        if locked:                                # an open enchanted-item trade's shares: its own sell rules only
+            sellable = max(0, sellable - locked)
         if qty > sellable:
-            raise GuardError(f"sell {qty} {symbol} refused: sellable {sellable} "
-                             f"(account holds {held}, sell_scope={lim.get('sell_scope', 'fox_only')})")
+            raise GuardError(f"sell {qty} {symbol} refused: sellable {sellable:g} "
+                             f"(account holds {held:g}, sell_scope={lim.get('sell_scope', 'fox_only')}"
+                             + (f"; {locked:g} belong to an open enchanted-item trade, closed only by the item's own "
+                                "sell rules" if locked else "") + ")")
     return lim
 
 

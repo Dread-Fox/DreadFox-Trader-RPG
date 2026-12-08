@@ -61,8 +61,9 @@ def test_an_item_buys_only_whole_shares_that_fit_the_sector_room(sandbox, tmp_pa
 def test_items_in_one_sector_share_its_room_within_a_pass(sandbox, tmp_path, monkeypatch):  # noqa: F811
     # $350 left in Tech: the first item takes 3 shares ($300), the second finds $50: not one whole share
     b, logs = _watch(sandbox, tmp_path, monkeypatch, ["ABC", "XYZ"], {"Tech": 350.0}, 10_000.0)
-    assert b.orders == [("buy", "ABC", 3)]
-    assert any("XYZ" in m and "no whole share fits" in m for m in logs)
+    assert len(b.orders) == 1 and b.orders[0][2] == 3
+    other = ({"ABC", "XYZ"} - {b.orders[0][1]}).pop()
+    assert any(other in m and "no whole share fits" in m for m in logs)
 
 
 def test_an_over_budget_sector_or_a_full_ceiling_buys_nothing(sandbox, tmp_path, monkeypatch):  # noqa: F811

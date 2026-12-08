@@ -10,6 +10,7 @@ gadget (gadgets.deployed()):
   at most gadgets.live.max_open gadget trades at once, each at most gadgets.live.pct_of_hp of HP.
 - every fill is journaled (rationale "gadget:<GID> <title>") and told to the Fox in chat.
 """
+import contextlib
 import json
 import time
 from datetime import datetime, timezone
@@ -147,7 +148,7 @@ def _tick(broker, positions: dict, quotes: dict, log=print, now: datetime | None
     fresh = {}
     open_trades = sum(1 for v in st.values() if v.get("trade"))
     live = {gadgets.key(a["gid"], a["symbol"]): a for a in dep}
-    for k in set(live) | {k for k, v in st.items() if v.get("trade")}:
+    for k in sorted(set(live) | {k for k, v in st.items() if v.get("trade")}):   # a fixed order: repeatable
         a = live.get(k)
         g, sym = k.split("|")
         rec = lib["recipes"].get(g, {}).get("recipe")
@@ -223,8 +224,8 @@ def _tick(broker, positions: dict, quotes: dict, log=print, now: datetime | None
             elif why and not s.get("pending_exit"):
                 s["pending_exit"] = why                        # wait for the price to clear the Oath floor
         # ---- bar-close decisions ----
-        if a is None:                                          # recalled: only manage its open trade
-            continue
+        if a is None and not tr:                               # off, nothing open: nothing to do
+            continue                                   # (off with an open trade: every sell rule still runs; no buys)
         data = _data(rec, sym, ts, fresh)
         base = data.get(tf) or []
         if len(base) < backtest.WARMUP:
@@ -400,10 +401,11 @@ def _order(broker, side: str, sym: str, qty: int, reason: str, ph: str, px: floa
     """Buy or sell for an item: a market order in regular hours; outside them a limit order walked from the
     bid/ask midpoint (broker.session_order: guards, Oath, spread limit, unfilled rest cancelled).
     Returns (shares filled, fill price, order id)."""
-    if ph == "regular":
-        res = broker.buy_market(sym, qty, reason) if side == "buy" else broker.exit_market(sym, qty, reason)
-        return qty, _fill(broker, res, px), (res or {}).get("id", "dry-run")
-    r = broker.session_order(side, sym, qty, reason)
+    with (broker.selling_as("item") if hasattr(broker, "selling_as") else contextlib.nullcontext()):
+        if ph == "regular":                            # (the item's own sell may sell its shares: broker._guard)
+            res = broker.buy_market(sym, qty, reason) if side == "buy" else broker.exit_market(sym, qty, reason)
+            return qty, _fill(broker, res, px), (res or {}).get("id", "dry-run")
+        r = broker.session_order(side, sym, qty, reason)
     return int(r.get("filled") or 0), float(r.get("avg_price") or px), r.get("order_id") or "dry-run"
 
 
@@ -510,9 +512,20 @@ def _add_layer(broker, log, g: str, lib: dict, sym: str, tr: dict, px: float, cf
 
 # ---------------- what the Fox must know about his gadgets at work ----------------
 
+def _guard_hand_over(g: str, sym: str, by: str):
+    """An item's open trade is closed by the item's own sell rules: only the user may hand it to the Fox."""
+    if by == "user":
+        return
+    tr = (_load().get(gadgets.key(g, sym)) or {}).get("trade")
+    if tr:
+        raise ValueError(gadgets.open_trade_words(g, sym, tr, "taken over"))
+
+
 def release(g: str, sym: str, why: str = "", by: str = "fox") -> dict | None:
     """Hand an item's open trade over to the Fox: the item watcher stops managing those shares (no exits by the
-    item's rules any more); the Fox manages them like his own holdings. Returns the released trade, or None."""
+    item's rules any more); the Fox manages them like his own holdings. Only the user may (an open item trade is
+    closed by the item's own sell rules). Returns the released trade, or None."""
+    _guard_hand_over(g, sym, by)
     with _locked():
         st = _load()
         k = gadgets.key(g, sym)
@@ -527,7 +540,9 @@ def release(g: str, sym: str, why: str = "", by: str = "fox") -> dict | None:
 
 
 def takeover(g: str, sym: str, why: str = "", by: str = "fox") -> str:
-    """Recall the item from the ticker (if deployed) and release its open trade to the Fox."""
+    """Recall the item from the ticker (if deployed) and release its open trade to the Fox (the user only, while
+    the item has an open trade)."""
+    _guard_hand_over(g, sym, by)
     out = []
     try:
         gadgets.recall(g, sym, why or "taken over by the Fox", by)

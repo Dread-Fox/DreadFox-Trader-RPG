@@ -632,7 +632,9 @@ def test_takeover_recalls_the_item_and_hands_its_open_trade_to_the_fox(sandbox, 
     gadgets.crown_challenger(g, "KTOS", "test")
     (tmp_path / "exec.json").write_text(json.dumps({gadgets.key(g, "KTOS"): {"trade": {"qty": 6, "entry": 31.0}}}))
     assert [t["symbol"] for t in gadget_exec.open_trades()] == ["KTOS"]
-    msg = gadget_exec.takeover(g, "KTOS", "the user: manage KTOS yourself", by="fox")
+    with pytest.raises(ValueError, match="open trade"):                     # the Fox alone may not (an open
+        gadget_exec.takeover(g, "KTOS", "manage KTOS yourself", by="fox")    # item trade ends by its own rules)
+    msg = gadget_exec.takeover(g, "KTOS", "the user: manage KTOS yourself", by="user")
     assert "recalled" in msg and "6 shares" in msg
     assert not gadgets.deployed() and gadget_exec.open_trades() == []          # the watcher no longer manages it
     assert any(e == "gadget_released" and k["qty"] == 6 for e, k in journal)

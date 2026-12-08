@@ -223,6 +223,34 @@ def _guard_pin(g: str, sym: str, by: str, what: str):
                          f"only the user may {what} it. Tell the user why you think it should change.")
 
 
+def open_trade(g: str, sym: str) -> dict | None:
+    """The item's open trade on this ticker (from the item watcher's state), or None."""
+    try:
+        from dreadfox import gadget_exec
+        return (json.loads(gadget_exec.STATE_F.read_text()).get(key(g, sym)) or {}).get("trade")
+    except (OSError, ValueError):
+        return None
+
+
+def open_trade_words(g: str, sym: str, tr: dict, what: str) -> str:
+    """what: switched off / retired / replaced / dethroned / taken over."""
+    opened = str(tr.get("opened") or "")[:10]
+    return (f"{title(g)} on {sym.upper()} has an open trade ({tr.get('qty', 0):g} shares from "
+            f"{float(tr.get('entry', 0)):.2f}" + (f", opened {opened}" if opened else "") + "): it stays ON until "
+            f"its own sell rules close it (the user's rule, 2026-12-07), so it can't be {what} now. Try again after "
+            "that exit, or tell the user why you think it should change sooner.")
+
+
+def _guard_open(g: str, sym: str, by: str, what: str):
+    """An item that opened a position keeps working until its own sell rules close it: the Fox (or a rule) may not
+    switch it off, retire, replace or dethrone it before then. The user may."""
+    if by == "user":
+        return
+    tr = open_trade(g, sym)
+    if tr:
+        raise ValueError(open_trade_words(g, sym, tr, what))
+
+
 # ---------------- library ----------------
 
 def add_recipe(recipe: dict, by: str = "warden") -> str:
@@ -256,6 +284,7 @@ def add_candidate(g: str, sym: str, duel_result: dict, study: str) -> dict:
 
 def retire(g: str, sym: str, why: str = "", by: str = "fox") -> dict:
     _guard_pin(g, sym, by, "retire")
+    _guard_open(g, sym, by, "retired")
     d = load()
     a = d["assign"].get(key(g, sym))
     if not a:
@@ -404,6 +433,7 @@ def recall(g: str, sym: str, why: str = "", by: str = "fox") -> dict:
     """Switch an item OFF for a ticker (its open trade stays managed by the item watcher until it exits).
     Switched off by the user, it stays off for the Fox until the user switches it on again."""
     _guard_pin(g, sym, by, "recall")
+    _guard_open(g, sym, by, "switched off")
     d = load()
     a = d["assign"].get(key(g, sym))
     if not a or a["stage"] != "deployed":
@@ -469,6 +499,9 @@ def crown_challenger(g: str, sym: str, why: str = "", by: str = "fox", force: bo
     res = duel(rec["recipe"], sym)
     if not res["beats"] and not force:
         raise ValueError(f"{title(g, d)} does not qualify on {sym}: {shortfall(res) or 'no result'}")
+    cur = on_ticker(sym, d)                             # the item ON there now must finish its open trade first
+    if cur and cur["gid"] != g:
+        _guard_open(cur["gid"], sym, by, "replaced")
     if old["gid"] not in ("classic", g):
         oa = d["assign"].get(key(old["gid"], sym))
         if oa and oa["stage"] in ("deployed", "live"):     # kept as a former champion, re-tested every forge
@@ -514,6 +547,9 @@ def dethrone(sym: str, why: str, by: str = "rule") -> dict | None:
     ch = champion(sym)
     if ch["gid"] == "classic":
         return None
+    a_ = on_ticker(sym)
+    if a_ and a_["gid"] == ch["gid"]:
+        _guard_open(ch["gid"], sym, by, "dethroned")
     d = load()
     a = d["assign"].get(key(ch["gid"], sym))
     if a:
@@ -545,8 +581,12 @@ def recheck_champions(log=lambda m: None) -> list:
             continue
         loss = open_loss((r or {}).get("full"))
         if r and loss < -open_loss_limit():
-            res = dethrone(sym, f"its backtest holds a trade open at {loss:+.1f}% (limit -{open_loss_limit():g}%: "
-                                "under the Oath it would not stop out)")
+            try:
+                res = dethrone(sym, f"its backtest holds a trade open at {loss:+.1f}% (limit "
+                                    f"-{open_loss_limit():g}%: under the Oath it would not stop out)")
+            except ValueError as e:                   # its live trade is still open: it steps down after the exit
+                log(f"{sym}: dethroning waits: {e}")
+                continue
             if res:
                 out.append(res)
                 log(f"{sym}: {res['title']} dethroned: {res['why']}")

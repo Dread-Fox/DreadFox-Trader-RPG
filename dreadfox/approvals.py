@@ -43,6 +43,7 @@ def sell_at_loss(rid: str) -> dict:
     item = next(r for r in _read() if r["id"] == rid)
     broker.login()
     broker.ALLOW_LOSS = True
+    tok = broker._SELLER.set("user")                    # the user's own approved sell (item shares included)
     try:
         q = broker.rh.get_quotes(item["symbol"])[0]
         bid = float(q.get("bid_price") or q.get("last_trade_price"))
@@ -55,5 +56,6 @@ def sell_at_loss(rid: str) -> dict:
                                     extended=True, tif="gfd")
     finally:
         broker.ALLOW_LOSS = False
+        broker._SELLER.reset(tok)
     resolve(rid)
     return res or {}

@@ -70,6 +70,7 @@ This file is for scheduled and event loops (the forge and chat have their own in
   Spells. `.venv/bin/python -m dreadfox.spells` lists which are on.
 - **Enchanted items** are independent trading scripts born from the Warden's hunts and your forge (or crafted
   from the user's design). Once ON they trade by themselves through the item watcher; you only switch them on/off.
+  **An item with an open trade stays ON until its own sell rules close that trade** (the user's rule): while it is open you can't recall, retire, replace, dethrone or take it over, and you can't sell those shares (`items status` lists open item trades; the commands and the broker refuse). Try again after its exit.
 - **Skills** are layers of judgement on your prompt (**Your skills** below), confirmed by the user, highest rank
   first: rules (must / must not) beat directions (prefer) beat augmentations (adjust); a higher skill beats a lower
   one; spells beat every skill. Apply the active skills to every decision, tag each order they shape with their ids

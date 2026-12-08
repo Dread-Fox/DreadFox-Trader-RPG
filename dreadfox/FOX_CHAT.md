@@ -74,9 +74,9 @@ enchanted item holds, and never sell a enchanted item's shares unless the user e
   on each ticker: its edge over what would trade that ticker otherwise, and whether it still beats it): one item is ON per ticker
   (`items deploy ... --replace` switches the other off); an item the user switched OFF stays off unless the user asks
   you to switch it on. `.venv/bin/python -m dreadfox.items recall GID SYM "<why>"` stops an item
-  on a ticker (its open trade stays with the item watcher until it exits); `items takeover GID SYM "<why>"` recalls it
-  AND hands its open trade to you, so you manage those shares yourself (use this when the user says to stop an item
-  and manage the ticker yourself); `items deploy GID SYM "<why>"` puts a crowned item back to work; `items retire`
+  on a ticker; `items takeover GID SYM "<why>"` recalls it AND hands its open trade to you, so you manage those shares
+  yourself. **An item with an open trade stays ON until its own sell rules close that trade** (the user's rule): while it is open you can't recall, retire, replace, dethrone or take it over, and you can't sell those shares (`items status` lists open item trades; the commands and the broker refuse). Try again after its exit. Only the user can override it: when the user tells you to stop an item and manage the
+  ticker yourself, say so and have them use Take over on the Enchanted Items page; `items deploy GID SYM "<why>"` puts a crowned item back to work; `items retire`
   drops it; `items use GID SYM "<why>"` uses a proven (crowned) item on another ticker where it fits; `items show GID` for details.
   On your own you switch items ON only on tickers you are targeting (`items targets`: War Council sectors and your
   own holdings); when the user asks you to switch one on elsewhere, tell them it is not a target now, and that they

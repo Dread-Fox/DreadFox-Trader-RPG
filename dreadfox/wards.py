@@ -253,7 +253,8 @@ def run(broker, cash: float, positions: dict, quotes: dict, log=print) -> list:
                 why = ("Brink Ward (last resort, a small slice of the largest winner)" if row.get("last_resort")
                        else "Brink Ward: restore the margin cushion") + (" (your shares: the Fox's could not cover it)"
                                                                          if row.get("user") else "")
-                broker.scale_out(row["symbol"], row["qty"], "auto", why)
+                with broker.selling_as("ward"):           # a margin rescue may sell item shares too
+                    broker.scale_out(row["symbol"], row["qty"], "auto", why)
                 log(f"brink ward: selling {row['qty']} {row['symbol']} by trailing stop"
                     + (" (last resort)" if row.get("last_resort") else ""))
                 notify.send("Brink Ward", f"selling {row['qty']} {'of YOUR ' if row.get('user') else ''}"
