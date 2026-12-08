@@ -62,7 +62,7 @@ FIELDS = [
     ("After hours", "orderbook.ignore_levels_below_pct_of_largest", "Ignore levels smaller than (% of largest)", "num", None),
 
     ("Levels", "exposure.max_total_invested_pct", "Exposure ceiling (% of HP; >100 = margin)", "num", None),
-    ("Levels", "sizing.position_pct_of_hp", "Max per order (% of HP)", "num", None),
+    ("Levels", "sizing.position_pct_of_hp", "Fox raid buy size (% of HP)", "num", None),
     ("Levels", "level_curve.first_threshold", "Level 2 at account value ($)", "num", None),
     ("Levels", "level_curve.step_growth", "Each next step grows by (x)", "num", None),
     ("Levels", "level_curve.demotion_buffer_pct", "Demotion buffer below threshold (%)", "num", None),

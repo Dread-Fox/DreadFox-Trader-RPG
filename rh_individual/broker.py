@@ -1,7 +1,7 @@
 """Order module for the individual Robinhood account, via robin_stocks.
 
-Every write goes through _guard(): kill switch, ticker allowlist, per-order
-dollar cap, open-position cap, and a pinned account number. With "live": false
+Every write goes through _guard(): kill switch, ticker allowlist, wards, slot
+weights (no per-order dollar cap), open-position cap, and a pinned account number. With "live": false
 in limits.json (the default) orders are journaled, never sent.
 
 Credentials come from the environment only, never from files in this repo:
@@ -397,9 +397,7 @@ def _guard(symbol: str, side: str, qty: float, ref_price: float) -> dict:
         why = wards.blocking()
         if why:
             raise GuardError(why)
-        notional = qty * ref_price
-        if notional > lim["max_dollars_per_order"]:
-            raise GuardError(f"order ${notional:.2f} exceeds cap ${lim['max_dollars_per_order']}")
+        notional = qty * ref_price       # no per-order dollar cap (the user's call): budgets, slots and wards limit
         slot = (lim.get("asset_slots") or {}).get(symbol)
         sl = (lim.get("slots") or {}).get(slot or "", {})
         if sl.get("item_cap") is not None:             # weight: one holding / the whole slot vs the ceiling

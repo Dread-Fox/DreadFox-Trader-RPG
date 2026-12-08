@@ -365,11 +365,6 @@ def _council(cache: dict) -> dict:
             cache["council"] = {"room": {s: b["room"] for s, b in rep["budgets"].items()}, "cap_room": cap,
                                 "weight": {s: r.get("weight", 0.0) for s, r in rep["sectors"].items()} if on else {},
                                 "equal": 1.0 / len(funded) if on and funded else None}
-            try:                                        # the broker refuses (doesn't shrink) a bigger order
-                cache["council"]["order_cap"] = float(json.loads((game.STATE / "limits.json").read_text())
-                                                      ["max_dollars_per_order"])
-            except (OSError, ValueError, KeyError, TypeError):
-                pass
         except Exception as e:
             cache["council"] = {"error": f"{type(e).__name__}: {e}"}
     return cache["council"]
@@ -383,12 +378,9 @@ def _budget(sym: str, dollars: float, px: float, cache: dict) -> tuple:
         return 0.0, f"the War Council can't be read ({w['error']})"
     sec = game.asset_info(sym, game.cfg())["sector"]
     room = w["room"].get(sec, 0.0)
-    oc = w.get("order_cap", float("inf"))
-    ok = min(dollars, room, w["cap_room"], oc)
+    ok = min(dollars, room, w["cap_room"])
     if ok >= dollars:
         return dollars, None
-    if oc < min(room, w["cap_room"]):
-        return ok, f"the per-order cap is ${oc:,.0f}"
     if room <= w["cap_room"]:
         return max(ok, 0.0), f"War Council: {sec} budget has ${max(room, 0):,.0f} left"
     return max(ok, 0.0), f"exposure ceiling has ${max(w['cap_room'], 0):,.0f} left"

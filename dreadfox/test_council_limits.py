@@ -92,13 +92,6 @@ def test_the_buy_grows_with_the_sectors_weight_within_its_bounds(monkeypatch):
                                     cfg)[0] == 1.0                                    # the War Council is off
 
 
-def test_a_bigger_buy_is_cut_to_the_per_order_cap(monkeypatch):
-    _council(monkeypatch, {"Tech": 5000.0}, 5000.0)
-    cache = {}
-    gadget_exec._council(cache)["order_cap"] = 259.0
-    assert gadget_exec._budget("ABC", 316, 70, cache) == (259.0, "the per-order cap is $259")
-
-
 def test_a_heavily_funded_sector_buys_more_shares(sandbox, tmp_path, monkeypatch):  # noqa: F811
     monkeypatch.setattr(gadget_exec, "_weight_mult", lambda sym, cache, cfg: (2.0, "x2.00 for Tech"))
     b, logs = _watch(sandbox, tmp_path, monkeypatch, ["ABC"], {"Tech": 10_000.0}, 10_000.0)

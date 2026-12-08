@@ -346,7 +346,7 @@ walked toward the bid/ask, every guard and the Oath apply) when the trail fires:
      his advice on this ticker, say why in one line. Strong reasons to skip: earnings within 3 trading days
      (check the earnings calendar), structural news (fraud, bankruptcy risk, guidance collapse), a doctrine rule,
      or a memory lesson with evidence that this setup fails here. No debate, no back-and-forth: decide and act.
-   - Size is already capped by the per-order limit, the sector's War Council room and the exposure ceiling.
+   - Size is already set by the raid size (`position_pct_of_hp` % of HP), capped by the sector's War Council room and the exposure ceiling.
      `blocked_by: encumbered` means that item type's slots are full: never work around it.
    - If you go ahead: `set-state raid "..."`, then
      `.venv/bin/python -m rh_individual.broker buy <SYM> <qty> "<one-line rationale>"`. Get the fill with
