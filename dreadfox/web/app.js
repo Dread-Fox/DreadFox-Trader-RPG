@@ -13,13 +13,30 @@ const PAGES = [["overview", "🦊", "Overview"], ["chat", "💬", "Chat"], ["sca
                ["inventory", "🎒", "Inventory"], ["control", "⚙", "Control"]];
 let tab = "overview", S = null;
 
+// "Failed to fetch": the request never reached the app. Behind Cloudflare Access that is almost always an expired
+// sign-in (the redirect to the login page is blocked inside a page), otherwise the connection dropped. Nothing was
+// done on the server, so reloading (and signing in again) is safe.
+let offeredReload = false;
+async function call(p, opts) {
+  try { return await fetch("/api/" + p, opts); }
+  catch (e) {
+    const msg = navigator.onLine === false ? "you're offline: the request didn't reach the Dread Fox"
+      : "couldn't reach the Dread Fox: your Cloudflare sign-in has probably expired (or the connection dropped). " +
+        "Nothing was done. Reload the page to sign in again";
+    if (!offeredReload && navigator.onLine !== false) {
+      offeredReload = true;
+      if (confirm(msg + ".\n\nReload now?")) location.reload();
+    }
+    throw new Error(msg);
+  }
+}
 async function get(p) {
-  const r = await fetch("/api/" + p, {cache:"no-store"});
+  const r = await call(p, {cache:"no-store"});
   let j; try { j = await r.json(); } catch (e) { throw new Error(`the server answered ${r.status}`); }
   if (!r.ok) throw new Error(j.error || r.status); return j;
 }
 async function post(p, body={}) {
-  const r = await fetch("/api/" + p, {method:"POST", headers:{"content-type":"application/json", "X-Fox":"1"}, body:JSON.stringify(body)});
+  const r = await call(p, {method:"POST", headers:{"content-type":"application/json", "X-Fox":"1"}, body:JSON.stringify(body)});
   let j; try { j = await r.json(); } catch (e) { throw new Error(`the server answered ${r.status}`); }
   if (!r.ok) throw new Error(j.error || r.status); return j;
 }
