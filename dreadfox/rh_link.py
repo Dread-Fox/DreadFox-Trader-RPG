@@ -193,7 +193,13 @@ def login_start(email: str = "", password: str = "", by: str = "app") -> dict:
             if email:
                 _write_creds({"RH_USERNAME": email, "RH_PASSWORD": password})
             _set_status("connected", "", by)
-            job.update(state="done", message="Linked: Robinhood accepted the login and the session is saved.")
+            extra = ""
+            try:                                          # a new computer: the trading account and the services
+                from dreadfox import first_setup
+                extra = first_setup.after_robinhood_login()
+            except Exception as e:
+                extra = f" (couldn't finish setup: {type(e).__name__}: {e})"[:200]
+            job.update(state="done", message="Linked: Robinhood accepted the login and the session is saved." + extra)
         else:
             if backup.exists() and not SESSION.exists():
                 os.replace(backup, SESSION)               # the old session stays as it was

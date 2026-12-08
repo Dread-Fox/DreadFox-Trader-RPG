@@ -1779,6 +1779,65 @@ class App:
                  "connecting": "Connecting…"}.get(st["status"], "Robinhood")
         self.rh_btn.config(text="●" if self.compact else f"●  {label}", fg=col)
 
+    def setup_checklist(self):
+        """First start: what still needs connecting (the same checklist as the browser app). Stays open beside the
+        app and ticks itself off; each button opens the Control sub menu where that login happens."""
+        import threading
+        from dreadfox import first_setup
+        if getattr(self, "_setup_win", None) and self._setup_win.winfo_exists():
+            self._setup_win.lift()
+            return
+        self.show("control")
+        self.control.open_tab("Robinhood")
+        w = self._setup_win = tk.Toplevel(self.root)
+        w.title("Get connected")
+        w.configure(bg=BG)
+        w.transient(self.root)
+        tk.Label(w, text="Get connected", bg=BG, fg=GOLD_T, font=self.F(14, "bold")).pack(anchor="w", padx=14,
+                                                                                    pady=(12, 2))
+        tk.Label(w, text="Three logins and the Fox is ready. Each opens in Control; this list ticks itself off.",
+                 bg=BG, fg=MUTED, font=self.F(9)).pack(anchor="w", padx=14, pady=(0, 8))
+        rows = {}
+        for key, title, tab in (("robinhood", "1. Robinhood: log in (your trading account is found by itself)",
+                                 "Robinhood"),
+                                ("claude", "2. Claude: sign in with your Claude subscription (the Fox's brain)",
+                                 "Brain"),
+                                ("alerts", "3. Phone alerts: in the ntfy app, subscribe to your topic", "Alerts")):
+            r = tk.Frame(w, bg=PANEL)
+            r.pack(fill="x", padx=14, pady=3)
+            mark = tk.Label(r, text="○", bg=PANEL, fg=MUTED, font=self.F(12, "bold"), width=2)
+            mark.pack(side="left", padx=(6, 2), pady=6)
+            txt = tk.Label(r, text=title, bg=PANEL, fg=TEXT, font=self.F(10), anchor="w", justify="left")
+            txt.pack(side="left", fill="x", expand=True)
+            tk.Button(r, text="Open", bg=BG, fg=TEXT, font=self.F(9), relief="flat", cursor="hand2",
+                      command=lambda t=tab: (self.show("control"), self.control.open_tab(t))).pack(side="right",
+                                                                                                padx=6)
+            rows[key] = (mark, txt, title)
+        foot = tk.Label(w, text="", bg=BG, fg="#e0a040", font=self.F(9), justify="left")
+        foot.pack(anchor="w", padx=14, pady=(8, 2))
+        tk.Button(w, text="Close", bg=PANEL, fg=TEXT, font=self.F(9), relief="flat",
+                  command=w.destroy).pack(anchor="e", padx=14, pady=(0, 12))
+
+        def paint(st):
+            if not w.winfo_exists():
+                return
+            done = {"robinhood": st["robinhood"] and st["account"], "claude": st["claude"], "alerts": True}
+            for k, (mark, txt, title) in rows.items():
+                extra = {"robinhood": f"  ({st['account_hint']})" if st["account_hint"] else "",
+                         "alerts": f"\n    topic: {st['alerts_topic']}"}.get(k, "")
+                ok = done[k] if k != "alerts" else None
+                mark.config(text="✓" if ok else ("•" if ok is None else "○"), fg="#7ed957" if ok else MUTED)
+                txt.config(text=title + extra)
+            foot.config(text="Trading is paused: when you're ready, press ▶ Resume trading in Control."
+                        if st["paused"] else "")
+            w.after(5000, refresh)
+
+        def refresh():
+            if w.winfo_exists():
+                threading.Thread(target=lambda: (lambda st: w.after(0, lambda: paint(st)))(first_setup.status()),
+                                 daemon=True).start()
+        refresh()
+
     def reconnect(self):
         """The sidebar's Robinhood light: open Control → Robinhood (status, log in, log out)."""
         self.show("control")
@@ -1925,7 +1984,12 @@ def main(argv):
     skin.install_tk()
     page = next((a.split("=", 1)[1] for a in argv if a.startswith("--page=")), "overview")
     page = {"items": "staging", "champions": "staging"}.get(page, page)
-    App(page).run()
+    from dreadfox import first_setup
+    setup = first_setup.status()
+    app = App("control" if not setup["done"] and page == "overview" else page)
+    if not setup["done"]:                  # a new computer: connect Robinhood, Claude and phone alerts
+        app.root.after(800, app.setup_checklist)
+    app.run()
     return 0
 
 

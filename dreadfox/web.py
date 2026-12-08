@@ -885,6 +885,7 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/hunt_pending": lambda: __import__("dreadfox.warden_study", fromlist=["pending"]).pending(),
                 "/api/accounts": lambda: accounts_view(),
                 "/api/robinhood": lambda: __import__("dreadfox.rh_link", fromlist=["info"]).info(),
+                "/api/setup": lambda: __import__("dreadfox.first_setup", fromlist=["status"]).status(),
                 "/api/robinhood/login": lambda: __import__("dreadfox.rh_link", fromlist=["login_poll"]).login_poll(
                     q.get("id", "")),
                 "/api/login": lambda: __import__("dreadfox.brain", fromlist=["login_poll"]).login_poll(q.get("id", "")),

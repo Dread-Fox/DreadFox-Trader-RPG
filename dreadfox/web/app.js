@@ -1484,7 +1484,7 @@ async function pollLogin() {
           const changed = r.state !== LOGIN.state || r.url !== LOGIN.url; LOGIN = {...LOGIN, ...r};
           if (changed) { drawLogin(); if ($("#lcode")) $("#lcode").value = keep; } } catch (e) { break; }
   }
-  if (LOGIN && LOGIN.state === "done") accountsCard();
+  if (LOGIN && LOGIN.state === "done") { accountsCard(); if (setupWaiting) setTimeout(setupCheck, 1500); }
 }
 
 // ---- Robinhood: the broker link (the same as Control → Robinhood in the desktop app; both use rh_link) ----
@@ -1550,6 +1550,7 @@ async function rhPoll() {
     }
   } finally { rhPolling = false; }
   if (RH && ["done", "failed"].includes(RH.state)) rhCard();
+  if (RH && RH.state === "done" && setupWaiting) setTimeout(setupCheck, 1500);
 }
 async function rhLogout() {
   if (!confirm("Log out of Robinhood?\n\nThis unlinks the broker: the session is ended at Robinhood and your saved email and password are forgotten. Nothing trades until you log in again.")) return;
@@ -1653,3 +1654,26 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) rend
 { const [want, sub0] = location.hash.slice(1).split("/"); if (sub0) sub = decodeURIComponent(sub0); show(want || "overview", false); }
 get("state").then(s => { S = s; header(s); }).catch(() => {});
 if (!SK.chosen) lookDialog(true);                         // first start: pick DreadFox or Swifty
+else setupCheck();                                        // then: connect Robinhood, Claude and phone alerts
+
+// First start on a new computer: the same checklist as the desktop app (dreadfox/first_setup.py). It stays up and
+// ticks itself off while the user logs in; each button opens the Control sub menu where that login happens.
+let setupTimer = null, setupWaiting = false;   // waiting: the user went to log in; the list returns when a login finishes
+async function setupCheck(force = false) {
+  let st;
+  try { st = await get("setup"); } catch (e) { return; }
+  const open = $("#modal").style.display === "block" && $("#setupbox");
+  if (st.done && !force) { if (open) closeModal(); clearTimeout(setupTimer); return; }
+  if (!open && $("#modal").style.display === "block") { setupTimer = setTimeout(setupCheck, 5000); return; }
+  const row = (ok, title, tab, extra = "") => `<div class="card" style="display:flex;align-items:center;gap:10px;margin:6px 0">
+      <b style="width:1.4em;color:${ok ? "#7ed957" : "var(--muted)"}">${ok === null ? "•" : ok ? "✓" : "○"}</b>
+      <div style="flex:1">${title}${extra ? `<div class="small muted">${extra}</div>` : ""}</div>
+      <button class="sm" onclick="sub=${q(tab)};closeModal();clearTimeout(setupTimer);setupWaiting=true;show('control')">Open</button></div>`;
+  modal(`<div id="setupbox"><h2>Get connected</h2><div class="small muted">Three logins and the Fox is ready. Each opens in Control; this list ticks itself off.</div>
+    ${row(st.robinhood && st.account, "1. Robinhood: log in (your trading account is found by itself)", "Robinhood", st.account_hint)}
+    ${row(st.claude, "2. Claude: sign in with your Claude subscription (the Fox's brain)", "Brain")}
+    ${row(null, "3. Phone alerts: in the ntfy app, subscribe to your topic", "Alerts", "topic: " + esc(st.alerts_topic))}
+    ${st.paused ? `<div class="small warn" style="margin-top:8px">Trading is paused: when you're ready, press ▶ Resume trading in Control.</div>` : ""}
+    <div class="btns" style="justify-content:flex-end;margin-top:8px"><button onclick="closeModal();clearTimeout(setupTimer)">Close</button></div></div>`);
+  clearTimeout(setupTimer); setupTimer = setTimeout(setupCheck, 5000);
+}

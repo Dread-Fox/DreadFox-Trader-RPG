@@ -26,7 +26,13 @@ his raids. A desktop app shows it all and lets you talk to him.
   the broker guards.
 - **Chat**: questions, orders, setting proposals with Apply/Reject, standing orders; phone alerts via ntfy.
 
-## Quick start
+## Install (new computer)
+Ubuntu 24.04+ / Debian / Kali, one command. It only installs; the app's first start asks for the look and walks you through the logins (Robinhood, Claude, phone alerts):
+```bash
+curl -fsSL https://raw.githubusercontent.com/Dread-Fox/DreadFox-Trader-RPG/main/install.sh | bash
+```
+
+## Quick start (by hand)
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 cp local.example.json local.json && chmod 600 local.json      # account numbers, ntfy topics (never committed)
