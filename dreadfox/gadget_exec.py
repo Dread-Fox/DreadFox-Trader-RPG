@@ -93,6 +93,16 @@ def _first(tr: dict) -> float:
     return float((tr.get("layers") or [{}])[0].get("entry") or tr["entry"])
 
 
+def _ref(tr: dict) -> float:
+    """The price the item's own targets and stops are measured from: the average cost of the shares the item bought
+    itself, so the user's shares taken in follow its signals exactly as they would have fired without them. A trade
+    started from the user's shares has only those: their cost (as if the item had bought them)."""
+    own = [x for x in tr.get("layers") or [] if not x.get("adopted") and x.get("qty", 0) > 0]
+    if not own:
+        return float(tr["entry"])
+    return sum(x["qty"] * x["entry"] for x in own) / sum(x["qty"] for x in own)
+
+
 def _patience_level(rec: dict, sym: str, tr: dict, floor: float, ts: float, cache: dict):
     """Hunter's Patience stop for an open gadget trade: peak - k x ATR (k by trend) once the gain passed
     act_atr x ATR%, never below the Oath floor. None while not active."""
@@ -185,7 +195,7 @@ def _tick(broker, positions: dict, quotes: dict, log=print, now: datetime | None
                 open_trades += 1
         if tr:
             tr["peak"] = max(tr.get("peak", tr["entry"]), px)
-            floor =tr["entry"] * (1 + bt["min_lock_pct"] / 100) if bt["oath"] else 0
+            floor = tr["entry"] * (1 + bt["min_lock_pct"] / 100) if bt["oath"] else 0
             if tr.get("pieces") and _sell_pieces(broker, log, g, lib, sym, tr, px, floor, ex, ph):
                 s.pop("trade")                                 # the last piece sold the last share
                 s.pop("pending_exit", None)
@@ -194,16 +204,16 @@ def _tick(broker, positions: dict, quotes: dict, log=print, now: datetime | None
                 open_trades -= 1
                 continue
             why = None
-            if ex["target_pct"] and px >= tr["entry"] * (1 + ex["target_pct"] / 100):
+            if ex["target_pct"] and px >= _ref(tr) * (1 + ex["target_pct"] / 100):
                 why = f"target +{ex['target_pct']:g}%"
             elif ex["trail_pct"] and tr["peak"] >= _first(tr) * (1 + ex["trail_after_pct"] / 100) and \
                     px <= max(tr["peak"] * (1 - ex["trail_pct"] / 100), floor or 0):
                 why = f"trailing stop {ex['trail_pct']:g}%"
             elif ex.get("patience") and (lvl := _patience_level(rec, sym, tr, floor, ts, fresh)) and px <= lvl:
                 why = "Hunter's Patience trailing stop"
-            elif not bt["oath"] and ex["stop_pct"] and px <= tr["entry"] * (1 - ex["stop_pct"] / 100):
+            elif not bt["oath"] and ex["stop_pct"] and px <= _ref(tr) * (1 - ex["stop_pct"] / 100):
                 why = f"stop -{ex['stop_pct']:g}%"
-            elif not bt["oath"] and ex["atr_stop"] and tr.get("atr") and px <= tr["entry"] - ex["atr_stop"] * tr["atr"]:
+            elif not bt["oath"] and ex["atr_stop"] and tr.get("atr") and px <= _ref(tr) - ex["atr_stop"] * tr["atr"]:
                 why = f"ATR stop {ex['atr_stop']:g}xATR"
             elif s.get("pending_exit"):
                 why = s["pending_exit"]
