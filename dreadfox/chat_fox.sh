@@ -3,6 +3,8 @@
 # Started by dreadfox.chat send (the widget). Replies go to dreadfox/state/chat/history.jsonl.
 set -uo pipefail
 cd "$HOME/Zenko_Agent"
+# claude lives in ~/.local/bin; the browser app's service starts at boot without it in PATH (exit 127).
+case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac
 PY=.venv/bin/python
 LOG="dreadfox/logs/chat-$(date +%F).log"
 echo $$ > dreadfox/state/chat/busy
