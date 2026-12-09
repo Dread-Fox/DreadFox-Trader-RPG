@@ -4,6 +4,8 @@ Description=Dread Fox scheduler: every day at 00:05 Mountain, book the day's ses
 [Timer]
 OnCalendar=*-*-* 00:05:00 America/Denver
 Persistent=true
+OnBootSec=2min
+# ^ after a reboot during the day: book the sessions still ahead today (the earlier booking was lost)
 AccuracySec=1min
 
 [Install]

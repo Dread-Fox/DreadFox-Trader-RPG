@@ -66,7 +66,7 @@ systemctl --user daemon-reload
 systemctl --user enable --now dreadfox-web.service >/dev/null 2>&1 || true
 systemctl --user restart dreadfox-web.service >/dev/null 2>&1 || true
 if systemctl --user is-enabled --quiet dreadfox-watcher.service 2>/dev/null; then   # already set up: pick up the update
-  systemctl --user restart dreadfox-watcher.service dreadfox-vtrail.service >/dev/null 2>&1 || true
+  systemctl --user restart dreadfox-watcher.service dreadfox-vtrail.service dreadfox-scheduler.timer >/dev/null 2>&1 || true
 fi
 loginctl enable-linger "$USER" >/dev/null 2>&1 || sudo loginctl enable-linger "$USER" >/dev/null 2>&1 || true
 note "installed; the trading services start once you log in to Robinhood in the app"
@@ -89,7 +89,9 @@ mkdir -p "$DESK"
 printf '%s\n' "$ENTRY" > "$DESK/DreadFox-Trader.desktop"
 chmod +x "$DESK/DreadFox-Trader.desktop"
 gio set "$DESK/DreadFox-Trader.desktop" metadata::trusted true 2>/dev/null || true   # GNOME: allow launching
-note "desktop shortcut and app menu entry: 'DreadFox Trader'"
+mkdir -p "$HOME/.config/autostart"                     # the app opens by itself when you log in
+printf '%s\nX-GNOME-Autostart-enabled=true\n' "$ENTRY" > "$HOME/.config/autostart/dreadfox-trader.desktop"
+note "desktop shortcut, app menu entry and start at login: 'DreadFox Trader'"
 
 say "Done"
 note "The app opens now. The first time, it asks you to choose a look (Dread Fox or Swifty), then shows"
