@@ -168,14 +168,22 @@ def _tick(broker, positions: dict, quotes: dict, log=print, now: datetime | None
         ex, tf = rec["exit"], rec.get("tf", "1d")
         tr = s.get("trade")
         # ---- price-level exits on the live price ----
+        held_qty = (positions.get(sym) or {}).get("qty", 0)
+        if tr and held_qty < tr["qty"] * 0.999:                # shares sold elsewhere (Fox, a ward, a stop)
+            _close(tr, px, "shares no longer held (sold outside the enchanted item)")
+            log(f"gadget {g} {sym}: trade closed outside the gadget")
+            s.pop("trade")
+            continue
+        busy = any(k2 != k and k2.split("|")[1] == sym and v2.get("trade") for k2, v2 in st.items())
+        if tr or (a is not None and not busy):                 # an item that is on, or holding: the user's shares too
+            had = tr is not None
+            tr = _absorb_adopted(st, g, lib, sym, tr, held_qty, px, now, log)
+            if tr and not had:
+                s["trade"] = tr
+                s.pop("pending_exit", None)
+                s.pop("cool", None)
+                open_trades += 1
         if tr:
-            held_qty = (positions.get(sym) or {}).get("qty", 0)
-            if held_qty < tr["qty"] * 0.999:                   # shares sold elsewhere (Fox, a ward, a stop)
-                _close(tr, px, "shares no longer held (sold outside the enchanted item)")
-                log(f"gadget {g} {sym}: trade closed outside the gadget")
-                s.pop("trade")
-                continue
-            _absorb_adopted(st, g, lib, sym, tr, log)
             tr["peak"] = max(tr.get("peak", tr["entry"]), px)
             floor =tr["entry"] * (1 + bt["min_lock_pct"] / 100) if bt["oath"] else 0
             if tr.get("pieces") and _sell_pieces(broker, log, g, lib, sym, tr, px, floor, ex, ph):
@@ -478,35 +486,51 @@ def _sell_pieces(broker, log, g: str, lib: dict, sym: str, tr: dict, px: float, 
     return False
 
 
-def _absorb_adopted(st: dict, g: str, lib: dict, sym: str, tr: dict, log=print) -> float:
-    """One pool of shares (the user's rule, 2026-12-09): shares the user bought on a ticker an item is trading join
-    the item's open trade, so its sell rules sell them too. The user's shares are adopted into the journal first
-    (raid.adopt_user_shares, at their average cost); each adopted lot not yet in an item's trade becomes a layer of
-    this one: the entry becomes the average cost (the Oath floor follows it), the trail still starts from the item's
-    first buy. Returns the shares taken in."""
+def _adopted_lots(st: dict, sym: str) -> list:
+    """The user's shares on this ticker that no item trade holds yet: open journal lots adopted from the user
+    (raid.adopt_user_shares, at their average cost), whole shares only (items sell whole shares)."""
     from dreadfox import raid
     claimed = {lay.get("trade_id") for v in st.values() if (v or {}).get("trade")
                for lay in (v["trade"].get("layers") or [{"trade_id": v["trade"].get("trade_id")}])}
-    lays = tr.setdefault("layers", [{"trade_id": tr["trade_id"], "qty": tr["qty"], "entry": tr["entry"], "bar": 0}])
-    took = 0.0
+    claimed |= {t for v in st.values() for t in (v or {}).get("released", [])}   # handed to the Fox by the user
+    out = []
     for o in raid.open_raids():
-        if o.get("symbol", "").upper() != sym.upper() or o["trade_id"] in claimed \
-                or not str(o.get("rationale", "")).startswith(raid.ADOPTED):
-            continue
-        q, e = float(o["qty"]), float(o["entry"])
-        if q < 1 or q != int(q):                               # items sell whole shares: fractions stay the Fox's
-            continue
-        q = int(q)
-        lays.append({"trade_id": o["trade_id"], "qty": q, "entry": e, "bar": tr.get("bars", 0), "adopted": True})
+        q = float(o.get("qty") or 0)
+        if o.get("symbol", "").upper() == sym.upper() and o["trade_id"] not in claimed and q >= 1 and q == int(q) \
+                and str(o.get("rationale", "")).startswith(raid.ADOPTED):
+            out.append({"trade_id": o["trade_id"], "qty": int(q), "entry": float(o["entry"])})
+    return out
+
+
+def _absorb_adopted(st: dict, g: str, lib: dict, sym: str, tr: dict | None, held_qty: float, px: float,
+                    now: datetime, log=print) -> dict | None:
+    """One pool of shares (the user's rule, 2026-12-09): shares the user buys are the items' to trade, not just the
+    Fox's. On a ticker an item trades, each adopted lot joins the item's open trade as a layer (the entry becomes
+    the average cost, so the Oath floor follows it; the trail still starts from the first buy); an item with no
+    trade open starts one from them, without buying anything. Its sell rules then sell every share.
+    Returns the trade (None when there was none and nothing to take)."""
+    lots = _adopted_lots(st, sym)
+    if not lots:
+        return tr
+    q_new = sum(x["qty"] for x in lots)
+    if held_qty < q_new + (tr["qty"] if tr else 0) - 1e-6:          # not all in the account yet: next time
+        return tr
+    if tr is None:
+        first = lots[0]
+        tr = {"trade_id": first["trade_id"], "qty": 0, "entry": first["entry"], "peak": max(first["entry"], px),
+              "bars": 0, "opened": now.isoformat(), "layers": [], "orig_qty": 0, "atr": 0.0, "from_user": True}
+    lays = tr.setdefault("layers", [{"trade_id": tr["trade_id"], "qty": tr["qty"], "entry": tr["entry"], "bar": 0}])
+    for x in lots:
+        q, e = x["qty"], x["entry"]
+        lays.append({**x, "bar": tr.get("bars", 0), "adopted": True})
         tr["entry"] = (tr["entry"] * tr["qty"] + e * q) / (tr["qty"] + q)
         tr["qty"] += q
         if "orig_qty" in tr:                                   # scale-out pieces size from the whole position
             tr["orig_qty"] += q
-        took += q
-        log(f"gadget {g} {sym}: took in {q:g} shares the user bought at {e:.2f} ({o['trade_id']})")
-        _tell(f"{gadgets.title(g, lib)} now also trades the {q:g} {sym} you bought (at {e:.2f}): its sell rules "
-              f"sell all {tr['qty']:g} shares, never below the average cost {tr['entry']:.2f} + the Oath's lock")
-    return took
+        log(f"gadget {g} {sym}: took in {q:g} shares the user bought at {e:.2f} ({x['trade_id']})")
+    _tell(f"{gadgets.title(g, lib)} now trades the {q_new:g} {sym} you bought: its sell rules sell all "
+          f"{tr['qty']:g} shares, never below the average cost {tr['entry']:.2f} + the Oath's lock")
+    return tr
 
 
 def _shrink(tr: dict, sold: int):
@@ -586,6 +610,8 @@ def release(g: str, sym: str, why: str = "", by: str = "fox") -> dict | None:
             return None
         st[k].pop("trade", None)
         st[k].pop("pending_exit", None)
+        st[k]["released"] = sorted(set(st[k].get("released", [])) |      # the Fox's now: no item takes them back
+                                   {x.get("trade_id") for x in tr.get("layers") or [tr]})
         _save(st)
     game.append("gadget_released", gadget=g, symbol=sym.upper(), qty=tr["qty"], entry=tr["entry"], why=why, by=by)
     return tr
