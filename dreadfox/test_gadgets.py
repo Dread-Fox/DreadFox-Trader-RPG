@@ -167,6 +167,8 @@ def sandbox(tmp_path, monkeypatch):
     # the War Council's room is not what these tests are about (test_council_limits.py is): no limit here
     monkeypatch.setattr(gadget_exec, "_budget", lambda sym, dollars, px, cache: (dollars, None))
     monkeypatch.setattr(gadget_exec, "_weight_mult", lambda sym, cache, cfg: (1.0, ""))   # and sizes as built
+    from dreadfox import raid
+    monkeypatch.setattr(raid, "open_raids", lambda: [])          # never the real journal's adopted lots
     rnd = random.Random(11)
     closes, x = [], 100.0
     for i in range(600):
@@ -928,3 +930,39 @@ def test_short_charts_need_fewer_trades(monkeypatch):
     monkeypatch.setattr(gadgets, "champion_recipe", lambda s: {})
     assert gadgets.duel({"tf": "5m"}, "X", data={}, st={})["beats"]
     assert not gadgets.duel({"tf": "1d"}, "X", data={}, st={})["beats"]
+
+
+def test_an_item_takes_in_the_users_shares_and_sells_them_with_its_own(sandbox, tmp_path, monkeypatch):
+    """SQQQ, 2026-12-09: the item held 3 shares at 44.855, the user bought 27 at 45.71 (adopted). Its exit at 45.94
+    must sell all 30 (above the average cost + the Oath's lock), not just its own 3."""
+    from dreadfox import raid
+    monkeypatch.setattr(gadget_exec, "STATE_F", tmp_path / "exec.json")
+    monkeypatch.setattr(gadget_exec, "KILL", tmp_path / "KILL")
+    told, closed = [], []
+    monkeypatch.setattr(gadget_exec, "_tell", told.append)
+    monkeypatch.setattr(gadget_exec, "_close", lambda tr, px, why: closed.append([x["trade_id"] for x in tr["layers"]]))
+    g = gadgets.add_recipe({"entry": [{"block": "compare", "left": {"ind": "close"}, "op": ">", "right": 1e9}],
+                            "exit": {"target_pct": 2.4}})
+    d = gadgets.load()
+    d["assign"][gadgets.key(g, "SQQQ")] = {"gid": g, "symbol": "SQQQ", "stage": "deployed"}
+    gadgets.save(d)
+    (tmp_path / "exec.json").write_text(json.dumps({gadgets.key(g, "SQQQ"): {"trade": {
+        "trade_id": "R-1", "qty": 3, "entry": 44.855, "peak": 44.855, "bars": 1, "opened": "2026-12-09T15:00:00Z",
+        "layers": [{"trade_id": "R-1", "qty": 3, "entry": 44.855, "bar": 0}]}}}))
+    raids = [{"trade_id": "R-1", "symbol": "SQQQ", "qty": 3, "entry": 44.855, "rationale": f"gadget:{g} x"},
+             {"trade_id": "R-2", "symbol": "SQQQ", "qty": 27, "entry": 45.71, "rationale": raid.ADOPTED + " (27 sh)"},
+             {"trade_id": "R-3", "symbol": "NVDA", "qty": 4, "entry": 150.0, "rationale": raid.ADOPTED},
+             {"trade_id": "R-4", "symbol": "SQQQ", "qty": 0.5, "entry": 45.0, "rationale": raid.ADOPTED}]
+    monkeypatch.setattr(raid, "open_raids", lambda: raids)
+    monkeypatch.setattr(gadget_exec, "_data", lambda rec, sym, ts, cache: {"1d": bars_from([45.0] * 100)})
+    b = FakeBroker()
+    now = datetime(2026, 12, 9, 16, 0, tzinfo=timezone.utc)
+    held = {"SQQQ": {"qty": 30.5}}
+    gadget_exec.tick(b, held, {"SQQQ": {"price": 45.5}}, log=lambda m: None, now=now)
+    tr = gadget_exec._load()[gadgets.key(g, "SQQQ")]["trade"]
+    assert b.orders == [] and tr["qty"] == 30 and [x["trade_id"] for x in tr["layers"]] == ["R-1", "R-2"]
+    assert abs(tr["entry"] - (3 * 44.855 + 27 * 45.71) / 30) < 1e-9 and "27 SQQQ you bought" in told[0]
+    gadget_exec.tick(b, held, {"SQQQ": {"price": 45.5}}, log=lambda m: None, now=now)
+    assert gadget_exec._load()[gadgets.key(g, "SQQQ")]["trade"]["qty"] == 30      # taken in once
+    gadget_exec.tick(b, held, {"SQQQ": {"price": 46.75}}, log=lambda m: None, now=now)   # +2.4% on the average
+    assert b.orders == [("sell", "SQQQ", 30)] and closed == [["R-1", "R-2"]]

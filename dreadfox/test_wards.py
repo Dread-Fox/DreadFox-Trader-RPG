@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 from dreadfox import game, twilight, wards
 
 C = game.cfg()
+C = {**C, "brink_ward": {**C.get("brink_ward", {}), "enabled": True}}   # the ward as built, whatever the live switch
 
 
 def test_cushion_matches_your_account_shape():

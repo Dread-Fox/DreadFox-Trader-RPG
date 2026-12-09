@@ -175,8 +175,9 @@ def _tick(broker, positions: dict, quotes: dict, log=print, now: datetime | None
                 log(f"gadget {g} {sym}: trade closed outside the gadget")
                 s.pop("trade")
                 continue
+            _absorb_adopted(st, g, lib, sym, tr, log)
             tr["peak"] = max(tr.get("peak", tr["entry"]), px)
-            floor = tr["entry"] * (1 + bt["min_lock_pct"] / 100) if bt["oath"] else 0
+            floor =tr["entry"] * (1 + bt["min_lock_pct"] / 100) if bt["oath"] else 0
             if tr.get("pieces") and _sell_pieces(broker, log, g, lib, sym, tr, px, floor, ex, ph):
                 s.pop("trade")                                 # the last piece sold the last share
                 s.pop("pending_exit", None)
@@ -475,6 +476,37 @@ def _sell_pieces(broker, log, g: str, lib: dict, sym: str, tr: dict, px: float, 
         _tell(f"{gadgets.title(g, lib)} sold {done} {sym} at {fill:.2f} ({why}; {tr['qty']} left)")
         log(f"gadget {g} {sym}: sold a piece of {done} at {fill:.2f}")
     return False
+
+
+def _absorb_adopted(st: dict, g: str, lib: dict, sym: str, tr: dict, log=print) -> float:
+    """One pool of shares (the user's rule, 2026-12-09): shares the user bought on a ticker an item is trading join
+    the item's open trade, so its sell rules sell them too. The user's shares are adopted into the journal first
+    (raid.adopt_user_shares, at their average cost); each adopted lot not yet in an item's trade becomes a layer of
+    this one: the entry becomes the average cost (the Oath floor follows it), the trail still starts from the item's
+    first buy. Returns the shares taken in."""
+    from dreadfox import raid
+    claimed = {lay.get("trade_id") for v in st.values() if (v or {}).get("trade")
+               for lay in (v["trade"].get("layers") or [{"trade_id": v["trade"].get("trade_id")}])}
+    lays = tr.setdefault("layers", [{"trade_id": tr["trade_id"], "qty": tr["qty"], "entry": tr["entry"], "bar": 0}])
+    took = 0.0
+    for o in raid.open_raids():
+        if o.get("symbol", "").upper() != sym.upper() or o["trade_id"] in claimed \
+                or not str(o.get("rationale", "")).startswith(raid.ADOPTED):
+            continue
+        q, e = float(o["qty"]), float(o["entry"])
+        if q < 1 or q != int(q):                               # items sell whole shares: fractions stay the Fox's
+            continue
+        q = int(q)
+        lays.append({"trade_id": o["trade_id"], "qty": q, "entry": e, "bar": tr.get("bars", 0), "adopted": True})
+        tr["entry"] = (tr["entry"] * tr["qty"] + e * q) / (tr["qty"] + q)
+        tr["qty"] += q
+        if "orig_qty" in tr:                                   # scale-out pieces size from the whole position
+            tr["orig_qty"] += q
+        took += q
+        log(f"gadget {g} {sym}: took in {q:g} shares the user bought at {e:.2f} ({o['trade_id']})")
+        _tell(f"{gadgets.title(g, lib)} now also trades the {q:g} {sym} you bought (at {e:.2f}): its sell rules "
+              f"sell all {tr['qty']:g} shares, never below the average cost {tr['entry']:.2f} + the Oath's lock")
+    return took
 
 
 def _shrink(tr: dict, sold: int):
