@@ -1293,7 +1293,7 @@ function sectorsHtml() {
 function exdivHtml(t) {
   const d = (M.exdiv || {})[t]; if (!d) return "";
   const soon = d.days_to_ex <= 3;
-  return `<div class="small ${soon ? "gold" : "muted"}" title="${d.estimated ? "estimated from how often it pays (Robinhood listed the one that just passed)" : "Robinhood's listed ex-dividend date"}${d.frequency ? " · pays " + esc(d.frequency.toLowerCase()) : ""}">💰 ${esc(d.label)}</div>`;
+  return `<div class="small ${soon ? "gold" : "muted"}" title="${d.estimated ? esc("estimated, not declared yet: " + (d.basis || "from how often it pays")) : "declared ex-dividend date (Robinhood)"}${d.frequency ? " · pays " + esc(d.frequency.toLowerCase()) : ""}">💰 ${esc(d.label)}</div>`;
 }
 function secAll(open) { for (const g of M.sector_groups) secOpen[g.sector] = open; settings(); }
 function secFilter() {

@@ -100,7 +100,7 @@ def test_every_tickers_next_ex_dividend_date_from_the_cache(tmp_path, monkeypatc
     u = dv.upcoming(c, today=date(2026, 12, 2))
     assert set(u) == {"LHX", "CF", "HL"}                                         # no dividend, no row
     assert u["LHX"]["label"] == "ex-div Dec 4 · in 2 trading days · $1.25/sh"
-    assert u["CF"]["estimated"] and u["CF"]["label"].startswith("ex-div Feb 16 (est.)")
+    assert u["CF"]["estimated"] and u["CF"]["label"].startswith("ex-div Feb 15 (est., not declared)")   # 3rd Monday
     assert u["HL"]["label"].endswith("$0.0042/sh")
     assert dv.is_stale(c)                                                        # NEW was never fetched
 

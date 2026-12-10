@@ -315,13 +315,16 @@ def plan(session: str = "preclose") -> dict:
             if harvest:
                 d = divcal.get(sym, {})
                 if not d.get("in_window"):
+                    why = ("inside the buy window, but the ex-date is only estimated: waiting for the fund "
+                           "to declare it" if d.get("awaiting_declaration") else "outside the buy window")
                     entries.append({"symbol": sym, "sector": info["sector"], "action": "avoid",
                                     "reason": f"Tide Harvest: next ex-date {d.get('ex_date')}"
-                                              f"{' (est.)' if d.get('estimated') else ''}, "
-                                              f"{d.get('days_to_ex')} trading days away; outside the buy window"})
+                                              f"{' (ESTIMATED: ' + str(d.get('basis')) + '; not declared yet)' if d.get('estimated') else ' (declared)'}, "
+                                              f"{d.get('days_to_ex')} trading days away; {why}",
+                                    "ex_date_status": d.get("date_status")})
                     continue
                 sig = {"signal": True, "entry": round(m["last"], 2), "last": round(m["last"], 2),
-                       "reason": f"Tide Harvest: ex-date {d['ex_date']} in {d['days_to_ex']} trading day(s); "
+                       "reason": f"Tide Harvest: declared ex-date {d['ex_date']} in {d['days_to_ex']} trading day(s); "
                                  f"dividend ${d['dividend_per_share']:.4f}/sh ({d.get('capture_yield_pct')}%)",
                        "harvest": d}
             elif srow is not None:
@@ -644,7 +647,7 @@ def holdings_review(c: dict, acct: dict, budgets: dict, atrs: dict | None = None
             d = divcal.get(sym, {})
             row["harvest"] = d
             if d.get("in_window"):
-                row["council"] = f"harvest_hold: ex-date {d['ex_date']} in {d['days_to_ex']} trading day(s); keep for the dividend"
+                row["council"] = f"harvest_hold: declared ex-date {d['ex_date']} in {d['days_to_ex']} trading day(s); keep for the dividend"
             elif uptrend and prot_cfg.get("harvest_exit"):
                 row["council"] = f"protected: {th['trend']} trend, kept past the ex-date (Hunter's Patience)"
             else:

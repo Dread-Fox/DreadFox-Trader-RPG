@@ -228,11 +228,58 @@ def test_ratchet_leaves_trailing_shares_alone():
 def test_next_ex_date_listed_or_estimated():
     today = date(2026, 11, 27)
     assert dividends.next_ex_date("2026-12-09", "Quarterly", today) == {"ex_date": "2026-12-09", "estimated": False}
-    nx = dividends.next_ex_date("2026-11-24", "Monthly", today)
-    assert nx["ex_date"] == "2026-12-24" and nx["estimated"]
+    nx = dividends.next_ex_date("2026-11-24", "Monthly", today)      # 4th Tuesday -> 4th Tuesday
+    assert nx["ex_date"] == "2026-12-22" and nx["estimated"]
     assert dividends.next_ex_date("2026-09-10", "Quarterly", today)["ex_date"] == "2026-12-10"
     assert dividends.next_ex_date("2026-11-27", "Monthly", today)["ex_date"] == "2026-11-27"   # today
     assert dividends.next_ex_date(None, "Monthly", today)["ex_date"] is None
+
+
+def test_estimate_copies_the_same_month_a_year_earlier():
+    hist = ["2025-12-10", "2026-03-25", "2026-06-24", "2026-09-23"]     # SCHD: 4th Wed, 2nd Wed in December
+    nx = dividends.next_ex_date("2026-12-09", "Quarterly", date(2026, 12, 10), hist)
+    assert nx["ex_date"] == "2027-03-24" and nx["estimated"] and "Mar 25, 2026" in nx["basis"]
+    nx = dividends.next_ex_date("2026-12-09", "Quarterly", date(2026, 12, 10))  # no history: weekday pattern
+    assert nx["ex_date"] == "2027-03-10" and "last ex-date" in nx["basis"]
+    assert dividends.next_ex_date("2026-09-23", "Quarterly", date(2026, 12, 1), ["2026-12-09"]) == \
+        {"ex_date": "2026-12-09", "estimated": False}                    # a declared date ahead wins
+    assert dividends.next_ex_date("2026-09-23", None, date(2026, 12, 1), ["2026-03-25", "2026-06-24"])["estimated"]
+
+
+def test_frequency_override_and_inference():
+    f = {"distribution_frequency": "Quarterly"}
+    assert dividends.frequency("SCHD", f, {"assets": {"SCHD": {"dividend_frequency": "Monthly"}}}) == "Monthly"
+    assert dividends.frequency("SCHD", f, {"assets": {"SCHD": {}}}) == "Quarterly"
+    assert dividends.frequency("X", {}, None, ["2026-01-05", "2026-02-04", "2026-03-04"]) == "Monthly"
+
+
+def test_estimated_ex_date_never_opens_the_buy_window():
+    fri = date(2026, 11, 27)
+    w = dividends.window("2026-12-01", fri, 3, estimated=True)
+    assert not w["in_window"] and w["awaiting_declaration"]
+    assert "not declared" in dividends.date_status({"ex_date": "2026-12-01", "estimated": True, "basis": "x"})
+
+
+def test_refresh_keeps_history_and_uses_the_declared_amount(tmp_path, monkeypatch):
+    import json
+    monkeypatch.setattr(dividends, "CAL", tmp_path / "dividends.json")
+    monkeypatch.setattr(dividends.game, "STATE", tmp_path)
+    (tmp_path / "dividends.json").write_text(json.dumps({"ts": "x", "funds": {}, "history": {"SCHD": ["2026-09-23"]}}))
+
+    class RH:
+        def get_fundamentals(self, syms):
+            return [{"symbol": "SCHD", "ex_dividend_date": "2026-12-09", "dividend_per_share": "0.2665",
+                     "distribution_frequency": "Quarterly"}]
+        def get_dividends(self):
+            return [{"instrument": "u1", "ex_dividend_date": "2026-12-09", "rate": "0.2798", "state": "pending"},
+                    {"instrument": "u1", "ex_dividend_date": "2026-03-25", "rate": "0.25", "state": "paid"}]
+        def get_symbol_by_url(self, url):
+            return "SCHD"
+    cal = dividends.refresh(["SCHD"], RH())
+    assert cal["history"]["SCHD"] == ["2026-03-25", "2026-09-23", "2026-12-09"]
+    assert cal["funds"]["SCHD"]["dividend_per_share"] == "0.2798"
+    nx = dividends.lookup(cal, "SCHD", date(2026, 12, 10))
+    assert nx["ex_date"] == "2027-03-24" and nx["estimated"]
 
 
 def test_buy_window_is_last_trading_days_before_ex():
