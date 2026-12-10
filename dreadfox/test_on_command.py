@@ -119,3 +119,70 @@ def test_the_broker_guard_asks_the_custom_spells():
     import inspect
     from rh_individual import broker
     assert "spells.custom_block" in inspect.getsource(broker._guard)
+
+
+@pytest.fixture
+def cards(box, monkeypatch):
+    from dreadfox import confirmations
+    monkeypatch.setattr(confirmations, "F", box / "confirm.json")
+    said = []
+    monkeypatch.setattr(chat, "append", lambda role, text, note=False: said.append(text))
+    return confirmations, said
+
+
+def test_a_prepared_change_waits_for_the_users_yes(cards):
+    cf, said = cards
+    it = cf.prepare("spell_create", {"p": {"name": "TQQQ Cap", "side": "buy", "tickers": ["TQQQ"],
+                                           "max_position_dollars": 3000}}, "never let TQQQ go over $3,000")
+    assert "Cast a new guard spell" in it["title"] and "$3,000" in it["detail"]
+    assert spells._custom() == {} and len(cf.pending()) == 1                       # nothing yet
+    cf.answer(it["id"], True)
+    assert [r["name"] for r in spells._custom().values()] == ["TQQQ Cap"] and cf.pending() == []
+    assert any("Done (your Yes)" in t for t in said)
+
+
+def test_no_drops_the_change(cards):
+    cf, said = cards
+    it = cf.prepare("skill_switch", {"sid": "SK-warcn", "on": False}, "switch off the War Council")
+    assert "its code switches too" in it["detail"].lower()
+    cf.answer(it["id"], False)
+    assert game.cfg()["sector_weights"]["enabled"] is True and cf.pending() == []
+    assert any("Not applied (your No)" in t for t in said)
+    with pytest.raises(KeyError):
+        cf.answer(it["id"], True)                                                    # already answered
+
+
+def test_every_kind_validates_before_the_card_and_applies_on_yes(cards, monkeypatch):
+    cf, _ = cards
+    for kind, args in (("skill_create", {"p": {"name": "Gaps", "rules": ["Never chase gaps over 4%."]}}),
+                       ("spell_set", {"spell": "brink_ward", "key": "block_pct", "raw": "8"}),
+                       ("spell_switch", {"spell": "brink_ward", "on": False})):
+        cf.answer(cf.prepare(kind, args, "set the Brink Ward block to 8%")["id"], True)
+    assert game.cfg()["brink_ward"] == {"enabled": False, "block_pct": 8.0, "sell_pct": 3.0}
+    assert "Gaps" in skills.md(chat=True)
+    for kind, args in (("spell_set", {"spell": "brink_ward", "key": "nope", "raw": "1"}),
+                       ("spell_switch", {"spell": "no_such", "on": True}),
+                       ("skill_edit", {"sid": "SK-none", "p": {"name": "x y z", "rules": ["a"]}}),
+                       ("spell_create", {"p": {"name": "No effect"}})):
+        with pytest.raises((ValueError, KeyError)):
+            cf.prepare(kind, args, "set the Brink Ward block to 8%")
+    with pytest.raises(ValueError):
+        cf.prepare("spell_switch", {"spell": "iron_purse", "on": False}, "turn off the oath forever")   # stale
+    assert cf.pending() == []
+
+
+def test_a_yes_works_after_the_users_words_get_old(cards, monkeypatch):
+    cf, _ = cards
+    it = cf.prepare("spell_switch", {"spell": "twilight_exit", "on": False}, "set the Brink Ward block to 8%")
+    monkeypatch.setattr(chat, "history", lambda n=None: [])                         # a day later: words gone
+    cf.answer(it["id"], True)
+    assert game.cfg()["leveraged_exit"]["enabled"] is False
+
+
+def test_the_fox_cli_only_prepares(cards, capsys):
+    cf, _ = cards
+    assert skills.main(["switch", "SK-warcn", "off", "switch off the War Council"]) == 0
+    assert "NOT applied yet" in capsys.readouterr().out
+    assert game.cfg()["sector_weights"]["enabled"] is True and len(cf.pending()) == 1
+    assert spells.main(["create", json.dumps({"name": "Late", "refuse": True}), "never let TQQQ go over $3,000"]) == 0
+    assert spells._custom() == {} and len(cf.pending()) == 2

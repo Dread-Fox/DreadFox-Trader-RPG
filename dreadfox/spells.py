@@ -24,7 +24,8 @@ it goes on the to-build list for whoever changes the code, and becomes a real sp
   python -m dreadfox.spells built SUG-ID SPELL_ID   mark an approved suggestion as built (after the code change)
 
 On the user's command (the user's rule, 2026-12-09): when the user tells him to in chat, the Fox switches spells on
-and off, tunes their numbers, and creates or edits CUSTOM GUARD SPELLS himself, at once. Each action quotes the
+and off, tunes their numbers, and creates or edits CUSTOM GUARD SPELLS; each waits as a card in the chat until the
+user presses Yes (dreadfox/confirmations.py). Each action quotes the
 user's words, and dreadfox/command.py checks they are really in the user's recent chat messages. A custom guard spell
 is a rule the broker's guard enforces on every order (the Fox's, enchanted items', virtual trailing orders): it
 refuses matching orders, or buys that would take a position past a cap. Spells that place or move orders by
@@ -442,17 +443,20 @@ def main(argv):
                 print(f"{x['status']:9} {x['id']}  {x['name']}  when: {x['when']}  does: {x['does']}")
         elif argv[0] == "suggest":
             print(json.dumps(suggest(json.loads(argv[1])), indent=1, ensure_ascii=False))
-        elif argv[0] == "switch":
-            if argv[2] not in ("on", "off"):
-                raise ValueError("switch SPELL_ID on|off \"the user's words\"")
-            print(json.dumps(fox_switch(argv[1], argv[2] == "on", " ".join(argv[3:])), ensure_ascii=False))
-        elif argv[0] == "set":
-            print(json.dumps(fox_set(argv[1], argv[2], argv[3], " ".join(argv[4:])), ensure_ascii=False))
-        elif argv[0] == "create":
-            print(json.dumps(fox_create(json.loads(argv[1]), " ".join(argv[2:])), indent=1, ensure_ascii=False))
-        elif argv[0] == "edit":
-            print(json.dumps(fox_create(json.loads(argv[2]), " ".join(argv[3:]), sid=argv[1]), indent=1,
-                             ensure_ascii=False))
+        elif argv[0] in ("switch", "set", "create", "edit"):
+            from dreadfox import confirmations as cf
+            if argv[0] == "switch":
+                if argv[2] not in ("on", "off"):
+                    raise ValueError("switch SPELL_ID on|off \"the user's words\"")
+                it = cf.prepare("spell_switch", {"spell": argv[1], "on": argv[2] == "on"}, " ".join(argv[3:]))
+            elif argv[0] == "set":
+                it = cf.prepare("spell_set", {"spell": argv[1], "key": argv[2], "raw": argv[3]}, " ".join(argv[4:]))
+            elif argv[0] == "create":
+                it = cf.prepare("spell_create", {"p": json.loads(argv[1])}, " ".join(argv[2:]))
+            elif argv[0] == "edit":
+                it = cf.prepare("spell_edit", {"sid": argv[1], "p": json.loads(argv[2])}, " ".join(argv[3:]))
+            print(f"prepared {it['id']}: {it['title']}. NOT applied yet: the user answers Yes or No on the card in "
+                  "the chat. Tell them what it will do and that it waits for their Yes.")
         elif argv[0] == "built":
             print(json.dumps(mark_built(argv[1], argv[2]), indent=1, ensure_ascii=False))
         else:

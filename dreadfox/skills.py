@@ -20,15 +20,16 @@ what the user defined to him in chat (quoting the user's words). A proposed skil
 Confirm in Control -> Skills (desktop or browser).
 
 On the user's command (the user's rule, 2026-12-09): when the user tells him to in chat, the Fox creates, edits,
-switches on and switches off skills himself, at once. Each such action quotes the user's words, and dreadfox/command.py
-checks they are really in the user's recent chat messages. Only the user reorders or deletes.
+switches on and switches off skills himself. Each such action quotes the user's words (dreadfox/command.py checks they
+are really in the user's recent chat messages) and waits as a card in the chat until the user presses Yes. Only the user reorders or deletes.
 
   python -m dreadfox.skills list                         every skill (rank, status, scope)
   python -m dreadfox.skills show ID
   python -m dreadfox.skills propose '<json>'             the Fox drafts a new skill (waits for the user's Confirm)
   python -m dreadfox.skills revise ID '<json>'           a changed version of a skill (waits for Confirm too)
   python -m dreadfox.skills md [SESSION] [--chat]        the prompt section (active skills only)
-ON THE USER'S COMMAND ("WORDS" = the user's words from chat, quoted exactly; applied at once):
+ON THE USER'S COMMAND ("WORDS" = the user's words from chat, quoted exactly; each is prepared as a card in the chat
+and applied only when the user presses Yes, dreadfox/confirmations.py):
   python -m dreadfox.skills create '<json>' "WORDS"      a new active skill (same JSON as propose, no source needed)
   python -m dreadfox.skills edit ID '<json>' "WORDS"     replace a skill's content now (keeps its rank and switch)
   python -m dreadfox.skills switch ID on|off "WORDS"     switch a skill (a built-in one switches its code too)
@@ -385,14 +386,18 @@ def main(argv):
             print(json.dumps(propose(json.loads(argv[1])), indent=1, ensure_ascii=False))
         elif cmd == "revise":
             print(json.dumps(revise(argv[1], json.loads(argv[2])), indent=1, ensure_ascii=False))
-        elif cmd == "create":
-            print(json.dumps(create(json.loads(argv[1]), " ".join(argv[2:])), indent=1, ensure_ascii=False))
-        elif cmd == "edit":
-            print(json.dumps(edit(argv[1], json.loads(argv[2]), " ".join(argv[3:])), indent=1, ensure_ascii=False))
-        elif cmd == "switch":
-            if argv[2] not in ("on", "off"):
-                raise ValueError("switch ID on|off \"the user's words\"")
-            print(json.dumps(fox_switch(argv[1], argv[2] == "on", " ".join(argv[3:])), indent=1, ensure_ascii=False))
+        elif cmd in ("create", "edit", "switch"):
+            from dreadfox import confirmations as cf
+            if cmd == "create":
+                it = cf.prepare("skill_create", {"p": json.loads(argv[1])}, " ".join(argv[2:]))
+            elif cmd == "edit":
+                it = cf.prepare("skill_edit", {"sid": argv[1], "p": json.loads(argv[2])}, " ".join(argv[3:]))
+            elif cmd == "switch":
+                if argv[2] not in ("on", "off"):
+                    raise ValueError("switch ID on|off \"the user's words\"")
+                it = cf.prepare("skill_switch", {"sid": argv[1], "on": argv[2] == "on"}, " ".join(argv[3:]))
+            print(f"prepared {it['id']}: {it['title']}. NOT applied yet: the user answers Yes or No on the card in "
+                  "the chat. Tell them what it will do and that it waits for their Yes.")
         elif cmd == "md":
             print(md(next((a for a in argv[1:] if not a.startswith("--")), ""), chat="--chat" in argv))
         else:

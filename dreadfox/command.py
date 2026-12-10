@@ -4,9 +4,12 @@ The Fox may create, edit, switch on and switch off skills and spells "on command
 Every such action quotes the user's words, and those words must really be in one of the user's recent chat messages
 (the last RECENT user messages, sent within MAX_AGE_H hours). Without that the Fox can only propose, as before.
 """
+import contextlib
+import contextvars
 import re
 from datetime import datetime, timedelta, timezone
 
+_CONFIRMED = contextvars.ContextVar("user_confirmed", default=False)
 RECENT = 10
 MAX_AGE_H = 24
 MIN_LEN = 8
@@ -18,6 +21,8 @@ def _norm(s: str) -> str:
 
 def check(words: str, now: datetime | None = None) -> str:
     """The quoted words, verified; ValueError when the user did not write them recently."""
+    if _CONFIRMED.get():                               # the user pressed Yes on this very change
+        return str(words).strip()
     w = _norm(words)
     if len(w) < MIN_LEN:
         raise ValueError(f"quote the user's command (at least {MIN_LEN} characters of what they wrote in chat)")
@@ -31,7 +36,19 @@ def check(words: str, now: datetime | None = None) -> str:
     return str(words).strip()
 
 
+@contextlib.contextmanager
+def confirmed():
+    """Inside: a change the user just confirmed with Yes in the chat (dreadfox/confirmations.py) is applied."""
+    tok = _CONFIRMED.set(True)
+    try:
+        yield
+    finally:
+        _CONFIRMED.reset(tok)
+
+
 def tell(text: str) -> None:
+    if _CONFIRMED.get():                               # the Yes already says what was done
+        return
     try:
         from dreadfox import chat
         chat.append("system", text, note=True)

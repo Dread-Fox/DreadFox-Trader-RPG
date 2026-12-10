@@ -251,7 +251,9 @@ def warden_chat_view(n: int = 80) -> dict:
 
 def chat_view(n: int = 80) -> dict:
     from dreadfox import chat
-    return {"messages": chat.visible(n), "hidden": chat.hidden_count(), "busy": chat.busy()}
+    from dreadfox import confirmations
+    return {"messages": chat.visible(n), "hidden": chat.hidden_count(), "busy": chat.busy(),
+            "confirm": confirmations.pending()}
 
 
 def champions() -> list:
@@ -385,6 +387,10 @@ def act(path: str, body: dict) -> dict:
     if path == "chat/clear":
         chat.clear_view()
         return {"ok": True}
+    if path == "chat/confirm":                        # Yes / No on a skill or spell change the Fox prepared
+        from dreadfox import confirmations
+        it = confirmations.answer(str(body.get("id", "")), bool(body.get("yes")))
+        return {"ok": True, "title": it["title"]}
     if path == "chat/showall":
         chat.show_all()
         return {"ok": True}

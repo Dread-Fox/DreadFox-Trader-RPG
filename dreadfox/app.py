@@ -298,9 +298,10 @@ class ChatView:
             if at_end or force:
                 log.see("end")
         self.status.config(text="the Fox is thinking…" if chat_mod.busy() else "")
-        from dreadfox import approvals
+        from dreadfox import approvals, confirmations as cf
         pm = (st.PENDING.stat().st_mtime if st.PENDING.exists() else 0,
-              approvals.F.stat().st_mtime if approvals.F.exists() else 0, len(approvals.pending()))
+              approvals.F.stat().st_mtime if approvals.F.exists() else 0, len(approvals.pending()),
+              cf.F.stat().st_mtime if cf.F.exists() else 0)
         if force or pm != self._seen_pend:
             self._seen_pend = pm
             for w in self.pending.winfo_children():
@@ -316,6 +317,17 @@ class ChatView:
                           command=lambda i=item["id"]: self.app.loss(i, False)).pack(side="right", padx=2)
                 tk.Button(fr, text="Sell at a loss", bg="#c0302a", fg=TEXT, relief="flat", font=self.app.F(9, "bold"),
                           command=lambda i=item["id"]: self.app.loss(i, True)).pack(side="right", padx=2)
+            for item in cf.pending():                    # skills/spells the Fox prepared on your command
+                fr = tk.Frame(self.pending, bg=PANEL)
+                fr.pack(fill="x", pady=(self.app.px(2), 0))
+                tk.Label(fr, text=f"{item['title']}?\n{item['detail']}", fg=GOLD_T, bg=PANEL, font=self.app.F(9),
+                         anchor="w", justify="left",
+                         wraplength=max(100, self.box.winfo_width() - self.app.px(170))).pack(
+                    side="left", fill="x", expand=True, padx=self.app.px(4))
+                tk.Button(fr, text="No", bg="#2a2033", fg=TEXT, relief="flat", font=self.app.F(9),
+                          command=lambda i=item["id"]: self.app.confirm(i, False)).pack(side="right", padx=2)
+                tk.Button(fr, text="Yes", bg="#3fa34d", fg=BG, relief="flat", font=self.app.F(9, "bold"),
+                          command=lambda i=item["id"]: self.app.confirm(i, True)).pack(side="right", padx=2)
             for item in st._read(st.PENDING, []):
                 fr = tk.Frame(self.pending, bg=PANEL)
                 fr.pack(fill="x", pady=(self.app.px(2), 0))
@@ -1842,6 +1854,16 @@ class App:
         """The sidebar's Robinhood light: open Control → Robinhood (status, log in, log out)."""
         self.show("control")
         self.control.open_tab("Robinhood")
+
+    def confirm(self, cid, yes):
+        """Yes / No on a skill or spell change the Fox prepared on your command."""
+        from tkinter import messagebox
+        from dreadfox import confirmations as cf
+        try:
+            cf.answer(cid, yes)
+        except Exception as e:
+            messagebox.showerror("Not applied", str(e), parent=self.root)
+        self.refresh_chats(force=True)
 
     def loss(self, rid, sell):
         from tkinter import messagebox

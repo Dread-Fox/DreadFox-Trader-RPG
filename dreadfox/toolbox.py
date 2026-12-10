@@ -145,21 +145,21 @@ CATALOG = [
     # ---------------- enchanted items ----------------
     # ---------------- spells and skills, on the user's command ----------------
     ("Spells and skills", "dreadfox.skills create",
-     "'<json>' \"the user's words\"", "ON THE USER'S COMMAND (quote their exact words): create a skill, active at once (rules / directions / augmentations, scope)", (C,)),
+     "'<json>' \"the user's words\"", "ON THE USER'S COMMAND (quote their exact words; prepared as a Yes/No card in the chat, applied on their Yes): create a skill (rules / directions / augmentations, scope)", (C,)),
     ("Spells and skills", "dreadfox.skills edit",
-     "ID '<json>' \"the user's words\"", "ON THE USER'S COMMAND: replace a skill's content now (keeps its rank and switch)", (C,)),
+     "ID '<json>' \"the user's words\"", "ON THE USER'S COMMAND (a Yes/No card): replace a skill's content (keeps its rank and switch)", (C,)),
     ("Spells and skills", "dreadfox.skills switch",
-     "ID on|off \"the user's words\"", "ON THE USER'S COMMAND: switch a skill (a built-in one switches its code too)", (C,)),
+     "ID on|off \"the user's words\"", "ON THE USER'S COMMAND (a Yes/No card): switch a skill (a built-in one switches its code too)", (C,)),
     ("Spells and skills", "dreadfox.spells switch",
-     "SPELL_ID on|off \"the user's words\"", "ON THE USER'S COMMAND: switch a spell (built-in or custom)", (C,)),
+     "SPELL_ID on|off \"the user's words\"", "ON THE USER'S COMMAND (a Yes/No card): switch a spell (built-in or custom)", (C,)),
     ("Spells and skills", "dreadfox.spells set",
-     "SPELL_ID KEY VALUE \"the user's words\"", "ON THE USER'S COMMAND: tune a built-in spell's number (e.g. brink_ward block_pct 8)", (C,)),
+     "SPELL_ID KEY VALUE \"the user's words\"", "ON THE USER'S COMMAND (a Yes/No card): tune a built-in spell's number (e.g. brink_ward block_pct 8)", (C,)),
     ("Spells and skills", "dreadfox.spells create",
-     "'<json>' \"the user's words\"", "ON THE USER'S COMMAND: cast a custom guard spell the broker enforces on every order: "
+     "'<json>' \"the user's words\"", "ON THE USER'S COMMAND (a Yes/No card): cast a custom guard spell the broker enforces on every order: "
      "{name, side buy|sell|both, tickers, sectors, window_et {from,to}, ONE of refuse / max_position_dollars / "
      "max_position_pct, why}", (C,)),
     ("Spells and skills", "dreadfox.spells edit",
-     "CS-ID '<json>' \"the user's words\"", "ON THE USER'S COMMAND: replace a custom guard spell's rule", (C,)),
+     "CS-ID '<json>' \"the user's words\"", "ON THE USER'S COMMAND (a Yes/No card): replace a custom guard spell's rule", (C,)),
 
     # ---------------- inverse pairs and sizing ----------------
     ("Inverse pairs and sizing", "dreadfox.pairs status", "",

@@ -274,7 +274,7 @@ let chatSig = "";
 async function renderChat(scroll = false) {
   const box = $("#chatbox"); if (!box) return;
   const c = await get("chat");
-  const sig = JSON.stringify([c.messages.length, c.messages.at(-1)?.ts, c.busy, c.hidden]);
+  const sig = JSON.stringify([c.messages.length, c.messages.at(-1)?.ts, c.busy, c.hidden, (c.confirm || []).map(x => x.id)]);
   if (sig === chatSig && !scroll) return;
   const first = chatSig === ""; chatSig = sig;
   $("#hidden-note").innerHTML = c.hidden ? `<div class="muted small" style="margin-bottom:6px">${c.hidden} earlier messages hidden (the Fox still remembers them) — <span class="tap" onclick="post('chat/showall').then(()=>renderChat(true))">show them</span></div>` : "";
@@ -284,11 +284,21 @@ async function renderChat(scroll = false) {
     h += `<div class="msg ${esc(m.role)}">${who ? `<span class="who">${who}: </span>` : ""}${esc(m.text)}</div>`;
   }
   if (c.busy) h += `<div class="msg system">the Fox is thinking…</div>`;
+  for (const x of c.confirm || []) {                 // skill/spell changes the Fox prepared: applied only on Yes
+    h += `<div class="card spell proposed" style="margin:6px 0"><div class="row"><div><b class="gold">${esc(x.title)}?</b>
+      <div class="small" style="white-space:pre-wrap">${esc(x.detail)}</div></div>
+      <div class="btns"><button class="sm primary" onclick="confirmChange('${esc(x.id)}', true)">Yes</button>
+      <button class="sm" onclick="confirmChange('${esc(x.id)}', false)">No</button></div></div></div>`;
+  }
   const atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 60;
   box.innerHTML = h;
   if (scroll || atEnd || first) box.scrollTop = box.scrollHeight;
 }
 async function clearChat() { await post("chat/clear"); renderChat(true); }
+async function confirmChange(id, yes) {
+  try { await post("chat/confirm", {id, yes}); } catch (e) { alert(e.message); }
+  renderChat(true);
+}
 async function chat() {
   if (!$("#chatbox") || !$(".chatpage")) { $("#main").innerHTML = `<div class="chatpage">${chatPanel()}</div>`; wireCompose(); }
   await renderChat();
@@ -461,7 +471,7 @@ let owlSig = "";
 async function renderOwl(scroll = false) {
   const box = $("#owlbox"); if (!box) return;
   const c = await get("warden_chat");
-  const sig = JSON.stringify([c.messages.length, c.messages.at(-1)?.ts, c.busy, c.hidden]);
+  const sig = JSON.stringify([c.messages.length, c.messages.at(-1)?.ts, c.busy, c.hidden, (c.confirm || []).map(x => x.id)]);
   if (sig === owlSig && !scroll) return;
   const first = owlSig === ""; owlSig = sig;
   $("#owl-brain").textContent = `He breeds and backtests strategies in the lab (no quota; tonight's hunt is untouched) and hands one to the Fox as a blueprint only when you agree. He never trades or switches items. Brain: ${c.brain}`;
