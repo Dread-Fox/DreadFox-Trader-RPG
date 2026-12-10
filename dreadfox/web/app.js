@@ -274,7 +274,7 @@ let chatSig = "";
 async function renderChat(scroll = false) {
   const box = $("#chatbox"); if (!box) return;
   const c = await get("chat");
-  const sig = JSON.stringify([c.messages.length, c.messages.at(-1)?.ts, c.busy, c.hidden, (c.confirm || []).map(x => x.id)]);
+  const sig = JSON.stringify([c.messages.length, c.messages.at(-1)?.ts, c.busy, c.hidden, (c.confirm || []).map(x => x.id), (c.proposals || []).map(x => x.id), (c.loss || []).map(x => x.id)]);
   if (sig === chatSig && !scroll) return;
   const first = chatSig === ""; chatSig = sig;
   $("#hidden-note").innerHTML = c.hidden ? `<div class="muted small" style="margin-bottom:6px">${c.hidden} earlier messages hidden (the Fox still remembers them) — <span class="tap" onclick="post('chat/showall').then(()=>renderChat(true))">show them</span></div>` : "";
@@ -284,6 +284,16 @@ async function renderChat(scroll = false) {
     h += `<div class="msg ${esc(m.role)}">${who ? `<span class="who">${who}: </span>` : ""}${esc(m.text)}</div>`;
   }
   if (c.busy) h += `<div class="msg system">the Fox is thinking…</div>`;
+  for (const x of c.loss || []) {                    // the Oath forbids a loss: only the user can say sell
+    h += `<div class="card" style="margin:6px 0;background:#3a1418"><div class="row"><div class="small" style="color:#f0b0a0">⚠ ${esc(x.reason)}. Sell ${esc(x.qty)} ${esc(x.symbol)} at a loss? (no answer = hold)</div>
+      <div class="btns"><button class="sm" style="background:#c0302a" onclick="lossAnswer('${esc(x.id)}', true, '${esc(x.qty)} ${esc(x.symbol)}')">Sell at a loss</button>
+      <button class="sm" onclick="lossAnswer('${esc(x.id)}', false)">Hold</button></div></div></div>`;
+  }
+  for (const x of c.proposals || []) {               // setting changes the Fox proposed: applied on Apply
+    h += `<div class="card" style="margin:6px 0"><div class="row"><div class="small gold">⚙ ${esc(x.path)}: ${esc(JSON.stringify(x.old))} → ${esc(JSON.stringify(x.new))}${x.locked ? "  🔒" : ""}${x.why ? `<div class="muted">${esc(x.why)}</div>` : ""}</div>
+      <div class="btns"><button class="sm primary" onclick="proposalAnswer('${esc(x.id)}', true)">Apply</button>
+      <button class="sm" onclick="proposalAnswer('${esc(x.id)}', false)">Reject</button></div></div></div>`;
+  }
   for (const x of c.confirm || []) {                 // skill/spell changes the Fox prepared: applied only on Yes
     h += `<div class="card spell proposed" style="margin:6px 0"><div class="row"><div><b class="gold">${esc(x.title)}?</b>
       <div class="small" style="white-space:pre-wrap">${esc(x.detail)}</div></div>
@@ -295,6 +305,15 @@ async function renderChat(scroll = false) {
   if (scroll || atEnd || first) box.scrollTop = box.scrollHeight;
 }
 async function clearChat() { await post("chat/clear"); renderChat(true); }
+async function proposalAnswer(id, apply) {
+  try { await post("chat/proposal", {id, apply}); } catch (e) { alert(e.message); }
+  renderChat(true);
+}
+async function lossAnswer(id, sell, what) {
+  if (sell && !confirm(`Sell ${what} below cost?`)) return;
+  try { await post("chat/loss", {id, sell}); } catch (e) { alert(e.message); }
+  renderChat(true);
+}
 async function confirmChange(id, yes) {
   try { await post("chat/confirm", {id, yes}); } catch (e) { alert(e.message); }
   renderChat(true);
@@ -471,7 +490,7 @@ let owlSig = "";
 async function renderOwl(scroll = false) {
   const box = $("#owlbox"); if (!box) return;
   const c = await get("warden_chat");
-  const sig = JSON.stringify([c.messages.length, c.messages.at(-1)?.ts, c.busy, c.hidden, (c.confirm || []).map(x => x.id)]);
+  const sig = JSON.stringify([c.messages.length, c.messages.at(-1)?.ts, c.busy, c.hidden, (c.confirm || []).map(x => x.id), (c.proposals || []).map(x => x.id), (c.loss || []).map(x => x.id)]);
   if (sig === owlSig && !scroll) return;
   const first = owlSig === ""; owlSig = sig;
   $("#owl-brain").textContent = `He breeds and backtests strategies in the lab (no quota; tonight's hunt is untouched) and hands one to the Fox as a blueprint only when you agree. He never trades or switches items. Brain: ${c.brain}`;

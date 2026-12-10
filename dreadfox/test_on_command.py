@@ -186,3 +186,23 @@ def test_the_fox_cli_only_prepares(cards, capsys):
     assert game.cfg()["sector_weights"]["enabled"] is True and len(cf.pending()) == 1
     assert spells.main(["create", json.dumps({"name": "Late", "refuse": True}), "never let TQQQ go over $3,000"]) == 0
     assert spells._custom() == {} and len(cf.pending()) == 2
+
+
+def test_the_browser_shows_and_answers_every_kind_of_card(cards, monkeypatch, tmp_path):
+    from dreadfox import approvals, settings as st, web
+    monkeypatch.setattr(st, "PENDING", tmp_path / "pending.json")
+    monkeypatch.setattr(approvals, "F", tmp_path / "loss.json")
+    monkeypatch.setattr(chat, "visible", lambda n=60: [])
+    monkeypatch.setattr(chat, "hidden_count", lambda: 0)
+    monkeypatch.setattr(chat, "busy", lambda: False)
+    (tmp_path / "pending.json").write_text(json.dumps([{"id": "S-1", "path": "x.y", "old": 1, "new": 2, "why": "w"}]))
+    approvals.request("SQQQ", 3, "Twilight Exit")
+    cards[0].prepare("spell_switch", {"spell": "brink_ward", "on": False}, "set the Brink Ward block to 8%")
+    v = web.chat_view()
+    assert [len(v["proposals"]), len(v["loss"]), len(v["confirm"])] == [1, 1, 1]
+    web.act("chat/proposal", {"id": "S-1", "apply": False})
+    web.act("chat/loss", {"id": v["loss"][0]["id"], "sell": False})
+    web.act("chat/confirm", {"id": v["confirm"][0]["id"], "yes": False})
+    v = web.chat_view()
+    assert v["proposals"] == v["loss"] == v["confirm"] == []
+    assert any("hold" in t for t in cards[1]) and any("Rejected" in t for t in cards[1])

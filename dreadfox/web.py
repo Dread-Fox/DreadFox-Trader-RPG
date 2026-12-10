@@ -251,9 +251,9 @@ def warden_chat_view(n: int = 80) -> dict:
 
 def chat_view(n: int = 80) -> dict:
     from dreadfox import chat
-    from dreadfox import confirmations
+    from dreadfox import approvals, confirmations, settings as st
     return {"messages": chat.visible(n), "hidden": chat.hidden_count(), "busy": chat.busy(),
-            "confirm": confirmations.pending()}
+            "confirm": confirmations.pending(), "proposals": st._read(st.PENDING, []), "loss": approvals.pending()}
 
 
 def champions() -> list:
@@ -386,6 +386,33 @@ def act(path: str, body: dict) -> dict:
         return {"ok": True}
     if path == "chat/clear":
         chat.clear_view()
+        return {"ok": True}
+    if path == "chat/proposal":                       # Apply / Reject a setting change the Fox proposed
+        from dreadfox import settings as st
+        pid = str(body.get("id", ""))
+        if body.get("apply"):
+            it = st.apply(pid)
+            chat.append("system", f"Applied: {it['path']} {it['old']} → {it['new']}")
+        else:
+            st.reject(pid)
+            chat.append("system", f"Rejected change {pid}")
+        return {"ok": True}
+    if path == "chat/loss":                           # the user's answer to "sell at a loss?" (no answer = hold)
+        from dreadfox import approvals
+        rid = str(body.get("id", ""))
+        item = next((r for r in approvals.pending() if r["id"] == rid), None)
+        if not item:
+            raise ValueError("that request is gone (answered or expired)")
+        if not body.get("sell"):
+            approvals.resolve(rid)
+            chat.append("system", "You chose to hold (the Oath stands).")
+            return {"ok": True}
+        try:
+            approvals.sell_at_loss(rid)
+            chat.append("system", f"Sold {item['qty']} {item['symbol']} at a loss (your approval).")
+        except Exception as e:
+            chat.append("system", f"Could not sell {item['symbol']}: {e}")
+            raise
         return {"ok": True}
     if path == "chat/confirm":                        # Yes / No on a skill or spell change the Fox prepared
         from dreadfox import confirmations
