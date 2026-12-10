@@ -314,7 +314,7 @@ def sync_flags(cal: dict | None = None) -> list:
                 a["dividend"] = p
                 changed.append((sym, p))
         if changed:
-            game.CONFIG.write_text(json.dumps(c, indent=2) + "\n")
+            game.CONFIG.write_text(json.dumps(c, indent=2, ensure_ascii=False) + "\n")
             with (game.STATE / "config_changes.jsonl").open("a") as fh:
                 fh.write(json.dumps({"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                                      "by": "dividend data", "via": "dividends.sync_flags",

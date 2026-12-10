@@ -134,7 +134,8 @@ def history(sym: str | None = None, limit: int = 200) -> list:
 
 def min_days() -> dict:
     d = game.cfg().get("warden", {}).get("study", {}).get("min_history_days", {})
-    return {"1m": 20, "5m": 20, "10m": 20, "30m": 20, "1h": 40, "1d": 250, **d}
+    return {"1m": 3, "5m": 5, "10m": 5, "30m": 20, "1h": 40, "1d": 250, **d}   # short bars need few days: the
+    # trade-count bar (gadgets.evidence_bar) still demands enough trades, in and out of sample
 
 
 def usable_tfs(data: dict) -> list:
