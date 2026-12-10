@@ -425,7 +425,21 @@ def _guard(symbol: str, side: str, qty: float, ref_price: float) -> dict:
                              f"(account holds {held:g}, sell_scope={lim.get('sell_scope', 'fox_only')}"
                              + (f"; {locked:g} belong to an open enchanted-item trade, closed only by the item's own "
                                 "sell rules" if locked else "") + ")")
+    try:                                          # custom guard spells the Fox made on the user's command
+        from dreadfox import spells
+        why = spells.custom_block(symbol, side, qty, ref_price, held_qty=lambda: positions().get(symbol, 0),
+                                  equity=_equity)
+    except Exception as e:                        # a rule that can't be checked holds the order
+        why = f"custom spells could not be checked ({type(e).__name__}: {e})"
+    if why:
+        raise GuardError(why)
     return lim
+
+
+def _equity() -> float:
+    """Account value from the app's latest account snapshot (for custom spells' % caps)."""
+    a = json.loads((HERE.parent / "dreadfox" / "state" / "account.json").read_text())
+    return float(a["cash"]) + sum(float(p["qty"]) * float(p["price"]) for p in a["positions"])
 
 
 def _send(fn, desc: dict, *args, **kwargs):

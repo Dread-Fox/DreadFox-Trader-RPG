@@ -17,13 +17,21 @@ dip signals), and their instructions are a skill like any other. Their switch al
 
 Where they come from: the Fox proposes them, either from patterns/lessons in his memory (citing their ids) or from
 what the user defined to him in chat (quoting the user's words). A proposed skill does nothing until the user presses
-Confirm in Control -> Skills (desktop or browser). Only the user confirms, switches, reorders or deletes.
+Confirm in Control -> Skills (desktop or browser).
+
+On the user's command (the user's rule, 2026-12-09): when the user tells him to in chat, the Fox creates, edits,
+switches on and switches off skills himself, at once. Each such action quotes the user's words, and dreadfox/command.py
+checks they are really in the user's recent chat messages. Only the user reorders or deletes.
 
   python -m dreadfox.skills list                         every skill (rank, status, scope)
   python -m dreadfox.skills show ID
   python -m dreadfox.skills propose '<json>'             the Fox drafts a new skill (waits for the user's Confirm)
   python -m dreadfox.skills revise ID '<json>'           a changed version of a skill (waits for Confirm too)
   python -m dreadfox.skills md [SESSION] [--chat]        the prompt section (active skills only)
+ON THE USER'S COMMAND ("WORDS" = the user's words from chat, quoted exactly; applied at once):
+  python -m dreadfox.skills create '<json>' "WORDS"      a new active skill (same JSON as propose, no source needed)
+  python -m dreadfox.skills edit ID '<json>' "WORDS"     replace a skill's content now (keeps its rank and switch)
+  python -m dreadfox.skills switch ID on|off "WORDS"     switch a skill (a built-in one switches its code too)
 
 Proposal JSON: {"name": "...", "rules": [...], "directions": [...], "augmentations": [...],
   "scope": {"tickers": [...], "sectors": [...], "sessions": [...]},   (empty = everywhere)
@@ -214,7 +222,7 @@ def reject(sid: str) -> dict:
     return s
 
 
-def _set_backing(path: str, on: bool) -> None:
+def _set_backing(path: str, on: bool, by: str = "user", via: str = "Control -> Skills") -> None:
     """A built-in skill's switch also switches the code that computes it (config.json, logged)."""
     c = game.cfg()
     node = c
@@ -226,18 +234,71 @@ def _set_backing(path: str, on: bool) -> None:
     node[ks[-1]] = on
     game.CONFIG.write_text(json.dumps(c, indent=2, ensure_ascii=False) + "\n")
     with (game.STATE / "config_changes.jsonl").open("a") as fh:
-        fh.write(json.dumps({"ts": _now(), "by": "user", "via": "Control -> Skills", "path": path, "new": on}) + "\n")
+        fh.write(json.dumps({"ts": _now(), "by": by, "via": via, "path": path, "new": on}) + "\n")
 
 
-def switch(sid: str, on: bool) -> dict:
+def switch(sid: str, on: bool, by: str = "user", via: str = "Control -> Skills") -> dict:
     d = load()
     s = _find(d, sid)
     if s["status"] not in ("active", "off"):
         raise ValueError(f"{sid} is {s['status']}")
     s["status"] = "active" if on else "off"
     if s.get("backed_by"):
-        _set_backing(s["backed_by"], on)
+        _set_backing(s["backed_by"], on, by, via)
     save(d)
+    return s
+
+
+# ---------------- the Fox, on the user's command (applied at once) ----------------
+
+def _commanded(p: dict, words: str) -> dict:
+    from dreadfox import command
+    words = command.check(words)
+    return {**validate({**p, "source": "user", "user_words": words}), "user_words": words}
+
+
+def create(p: dict, words: str, by: str = "fox") -> dict:
+    """A new skill, active at once, because the user told the Fox to (their words verified)."""
+    from dreadfox import command
+    d = load()
+    sk = {"id": "SK-" + uuid.uuid4().hex[:5], **_commanded(p, words), "status": "active", "by": by,
+          "on_command": True, "proposed_at": _now(), "confirmed_at": _now(),
+          "rank": 1 + max([x.get("rank", 0) for x in d["skills"] if x["status"] in ("active", "off")] or [0])}
+    d["skills"].append(sk)
+    save(d)
+    game.append("skill_created", skill=sk["id"], name=sk["name"], by=by, user_words=sk["user_words"])
+    command.tell(f"🧠 The Fox created the skill “{sk['name']}” ({sk['id']}) on your command. It is active now; switch "
+                 "it off or delete it in Control → Skills.")
+    return sk
+
+
+def edit(sid: str, p: dict, words: str, by: str = "fox") -> dict:
+    """Replace a skill's content now, on the user's command: the new version takes the old one's rank and switch."""
+    from dreadfox import command
+    d = load()
+    old = _find(d, sid)
+    if old["status"] not in ("active", "off"):
+        raise ValueError(f"{sid} is {old['status']}: only an active or switched-off skill can be edited")
+    sk = {"id": "SK-" + uuid.uuid4().hex[:5], **_commanded(p, words), "status": old["status"], "by": by,
+          "on_command": True, "proposed_at": _now(), "confirmed_at": _now(), "rank": old["rank"], "revises": sid}
+    for k in ("builtin", "backed_by"):                     # an edited built-in stays built-in
+        if old.get(k):
+            sk[k] = old[k]
+    old.update(status="replaced", replaced_by=sk["id"], replaced_at=_now())
+    d["skills"].append(sk)
+    save(d)
+    game.append("skill_edited", skill=sk["id"], revises=sid, name=sk["name"], by=by, user_words=sk["user_words"])
+    command.tell(f"🧠 The Fox edited the skill “{old['name']}” on your command ({sid} → {sk['id']}).")
+    return sk
+
+
+def fox_switch(sid: str, on: bool, words: str, by: str = "fox") -> dict:
+    """Switch a skill on or off on the user's command (a built-in skill's code switch follows)."""
+    from dreadfox import command
+    words = command.check(words)
+    s = switch(sid, on, by=f"{by} (on the user's command)", via="skills switch")
+    game.append("skill_switched", skill=sid, name=s["name"], on=on, by=by, user_words=words)
+    command.tell(f"🧠 The Fox switched the skill “{s['name']}” {'on' if on else 'off'} on your command.")
     return s
 
 
@@ -324,6 +385,14 @@ def main(argv):
             print(json.dumps(propose(json.loads(argv[1])), indent=1, ensure_ascii=False))
         elif cmd == "revise":
             print(json.dumps(revise(argv[1], json.loads(argv[2])), indent=1, ensure_ascii=False))
+        elif cmd == "create":
+            print(json.dumps(create(json.loads(argv[1]), " ".join(argv[2:])), indent=1, ensure_ascii=False))
+        elif cmd == "edit":
+            print(json.dumps(edit(argv[1], json.loads(argv[2]), " ".join(argv[3:])), indent=1, ensure_ascii=False))
+        elif cmd == "switch":
+            if argv[2] not in ("on", "off"):
+                raise ValueError("switch ID on|off \"the user's words\"")
+            print(json.dumps(fox_switch(argv[1], argv[2] == "on", " ".join(argv[3:])), indent=1, ensure_ascii=False))
         elif cmd == "md":
             print(md(next((a for a in argv[1:] if not a.startswith("--")), ""), chat="--chat" in argv))
         else:

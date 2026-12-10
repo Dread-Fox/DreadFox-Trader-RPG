@@ -648,7 +648,9 @@ class ControlPanel:
         wrap = tkfont.Font(font=self.F(9)).measure("0") * 100
         tk.Label(fr, text="Spells are code that acts by itself: the broker's guards and the watcher refuse, place or move "
                           "orders whatever the Fox decides, on every order path (his own orders, virtual trailing "
-                          "orders, enchanted items). Only you switch them; the Fox can only suggest new ones (below). "
+                          "orders, enchanted items). When you tell him to in chat, the Fox switches them, tunes their numbers "
+                          "and casts custom guard spells (your words are checked against your messages); otherwise "
+                          "he can only suggest new ones (below). "
                           "Code that only gives the Fox numbers to weigh is a skill (Skills tab). Saved with Save.",
                  bg=BG, fg=MUTED, font=self.F(9), justify="left", wraplength=wrap).pack(anchor="w", padx=10, pady=(10, 4))
         kind = None
@@ -749,8 +751,9 @@ class ControlPanel:
         tk.Label(fr, text="Skills are layers of instructions on the Fox's prompt before every trading loop and chat "
                           "reply, highest rank first (a higher skill wins; inside a skill rules beat directions beat "
                           "augmentations). They never block an order by themselves: spells do that. The Fox proposes "
-                          "them from patterns in his memory or from what you define to him in chat; a proposal does "
-                          "nothing until you Confirm it. Buttons here act at once (no Save needed).",
+                          "them from patterns in his memory; a proposal does nothing until you Confirm it. When you "
+                          "tell him to in chat, he creates, edits and switches skills himself, at once (your words are "
+                          "checked against your messages). Buttons here act at once (no Save needed).",
                  bg=BG, fg=MUTED, font=self.F(9), justify="left", wraplength=wrap).pack(anchor="w", padx=10, pady=(10, 4))
         rows = skills.ranked()
         if not rows:

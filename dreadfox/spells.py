@@ -22,6 +22,18 @@ it goes on the to-build list for whoever changes the code, and becomes a real sp
   python -m dreadfox.spells suggestions             the suggestions: waiting, approved (to build), built, rejected
   python -m dreadfox.spells suggest '<json>'        the Fox suggests a spell (waits for the user's review)
   python -m dreadfox.spells built SUG-ID SPELL_ID   mark an approved suggestion as built (after the code change)
+
+On the user's command (the user's rule, 2026-12-09): when the user tells him to in chat, the Fox switches spells on
+and off, tunes their numbers, and creates or edits CUSTOM GUARD SPELLS himself, at once. Each action quotes the
+user's words, and dreadfox/command.py checks they are really in the user's recent chat messages. A custom guard spell
+is a rule the broker's guard enforces on every order (the Fox's, enchanted items', virtual trailing orders): it
+refuses matching orders, or buys that would take a position past a cap. Spells that place or move orders by
+themselves are code: those still go through suggest -> the user's review -> built.
+("WORDS" = the user's words from chat, quoted exactly):
+  python -m dreadfox.spells switch SPELL_ID on|off "WORDS"
+  python -m dreadfox.spells set SPELL_ID KEY VALUE "WORDS"      a number of the spell's (e.g. brink_ward block_pct 8)
+  python -m dreadfox.spells create '<json>' "WORDS"             a custom guard spell (format: CUSTOM_FORMAT below)
+  python -m dreadfox.spells edit CS-ID '<json>' "WORDS"         replace a custom guard spell's rule
 """
 import json
 import sys
@@ -59,7 +71,8 @@ SPELLS = {
                                "instead of waking the Fox. Needs the Quick Strikes skill on.",
                                "the watcher places the orders (every guard and the Oath still apply)"),
 }
-KINDS = {"guard": "Guards (block, force or move orders)", "automation": "Automations (code trades by itself)"}
+KINDS = {"guard": "Guards (block, force or move orders)", "automation": "Automations (code trades by itself)",
+         "custom": "Custom guards (made on your command; the broker refuses matching orders)"}
 
 
 def _get(c: dict, path: str):
@@ -72,14 +85,218 @@ def _get(c: dict, path: str):
 
 
 def is_on(spell: str, c: dict | None = None) -> bool:
-    return _get(c or game.cfg(), SPELLS[spell][3])
+    c = c or game.cfg()
+    if spell in SPELLS:
+        return _get(c, SPELLS[spell][3])
+    return bool(_custom(c)[spell].get("enabled", True))
 
 
 def listing(c: dict | None = None) -> list:
-    """Every spell with its switch's current value (for both apps and the Fox)."""
+    """Every spell with its switch's current value (for both apps and the Fox): built-in ones, then custom guards."""
     c = c or game.cfg()
-    return [{"id": k, "icon": v[0], "name": v[1], "kind": v[2], "path": v[3], "desc": v[4], "enforced_by": v[5],
+    rows = [{"id": k, "icon": v[0], "name": v[1], "kind": v[2], "path": v[3], "desc": v[4], "enforced_by": v[5],
              "on": _get(c, v[3])} for k, v in SPELLS.items()]
+    for k, r in _custom(c).items():
+        rows.append({"id": k, "icon": r.get("icon") or "🔮", "name": r["name"], "kind": "custom",
+                     "path": f"custom_spells.{k}.enabled", "desc": describe(r),
+                     "enforced_by": "broker guard refuses matching orders (every order path)"
+                     + (f" · made by the Fox on your command: “{r['user_words'][:120]}”" if r.get("user_words") else ""),
+                     "on": bool(r.get("enabled", True))})
+    return rows
+
+
+# ---------------- custom guard spells (the Fox makes them on the user's command) ----------------
+CUSTOM_FORMAT = ('{"name": "...", "side": "buy"|"sell"|"both", "tickers": [...], "sectors": [...] (empty = all), '
+                 '"window_et": {"from": "HH:MM", "to": "HH:MM"} (optional: only then), then ONE effect: '
+                 '"refuse": true (refuse matching orders) | "max_position_dollars": N | "max_position_pct": N '
+                 '(% of account value; buys past it are refused), "why": "..."}')
+
+
+def _custom(c: dict | None = None) -> dict:
+    return (c or game.cfg()).get("custom_spells") or {}
+
+
+def describe(r: dict) -> str:
+    who = ", ".join(r.get("tickers") or []) or ""
+    if r.get("sectors"):
+        who = (who + "; " if who else "") + "sectors " + ", ".join(r["sectors"])
+    who = who or "every ticker"
+    side = {"buy": "buys", "sell": "sells", "both": "orders"}[r.get("side", "buy")]
+    win = r.get("window_et")
+    when = f" between {win['from']} and {win['to']} ET" if win else ""
+    if r.get("max_position_dollars") is not None:
+        eff = f"Buys that would take a position past ${float(r['max_position_dollars']):,.0f} are refused"
+    elif r.get("max_position_pct") is not None:
+        eff = f"Buys that would take a position past {float(r['max_position_pct']):g}% of account value are refused"
+    else:
+        eff = f"{side.capitalize()} are refused"
+    return f"{eff} ({who}{when})." + (f" Why: {r['why']}" if r.get("why") else "")
+
+
+def _hhmm(x) -> str:
+    x = str(x or "").strip()
+    h, _, m = x.partition(":")
+    if not (h.isdigit() and m.isdigit() and 0 <= int(h) < 24 and 0 <= int(m) < 60):
+        raise ValueError(f"times are HH:MM (ET), not {x!r}")
+    return f"{int(h):02d}:{int(m):02d}"
+
+
+def validate_custom(p: dict) -> dict:
+    if not isinstance(p, dict):
+        raise ValueError("a custom spell is a JSON object: " + CUSTOM_FORMAT)
+    name = str(p.get("name", "")).strip()
+    if not 3 <= len(name) <= 80:
+        raise ValueError("name: 3-80 characters")
+    side = p.get("side", "buy")
+    if side not in ("buy", "sell", "both"):
+        raise ValueError("side: buy, sell or both")
+    out = {"name": name, "side": side, "enabled": bool(p.get("enabled", True)),
+           "tickers": sorted({str(t).upper().strip() for t in p.get("tickers") or [] if str(t).strip()}),
+           "sectors": sorted({str(t).strip() for t in p.get("sectors") or [] if str(t).strip()}),
+           "why": str(p.get("why", "")).strip()[:600], "icon": str(p.get("icon") or "🔮")[:4]}
+    if p.get("window_et"):
+        w = p["window_et"]
+        out["window_et"] = {"from": _hhmm(w.get("from")), "to": _hhmm(w.get("to"))}
+    effects = [k for k in ("refuse", "max_position_dollars", "max_position_pct") if p.get(k) not in (None, False)]
+    if len(effects) != 1:
+        raise ValueError("give exactly one effect: refuse, max_position_dollars or max_position_pct")
+    e = effects[0]
+    if e == "refuse":
+        out["refuse"] = True
+    else:
+        if side == "sell":
+            raise ValueError("a position cap limits buys: use side buy")
+        v = float(p[e])
+        if v <= 0 or (e == "max_position_pct" and v > 1000):
+            raise ValueError(f"{e} must be a positive number")
+        out[e] = v
+    return out
+
+
+def _in_window(w: dict | None, now=None) -> bool:
+    if not w:
+        return True
+    from zoneinfo import ZoneInfo
+    t = (now or datetime.now(timezone.utc)).astimezone(ZoneInfo("America/New_York")).strftime("%H:%M")
+    return w["from"] <= t < w["to"] if w["from"] <= w["to"] else (t >= w["from"] or t < w["to"])
+
+
+def custom_block(symbol: str, side: str, qty: float, price: float, held_qty=None, equity=None, c=None, now=None):
+    """The broker's guard asks: the reason a custom guard spell refuses this order, or None.
+    held_qty / equity: callables (only called when a cap needs them)."""
+    c = c or game.cfg()
+    sym = symbol.upper()
+    for k, r in _custom(c).items():
+        if not r.get("enabled", True) or r.get("side", "buy") not in (side, "both"):
+            continue
+        if r.get("tickers") and sym not in r["tickers"]:
+            continue
+        if r.get("sectors") and game.asset_info(sym, c)["sector"] not in r["sectors"]:
+            continue
+        if not _in_window(r.get("window_et"), now):
+            continue
+        tag = f"{r.get('icon') or '🔮'} spell {r['name']} ({k})"
+        if r.get("refuse"):
+            return f"{tag}: {describe(r)}"
+        if side != "buy":
+            continue
+        after = (float(held_qty() if callable(held_qty) else held_qty or 0) + qty) * price
+        cap = r.get("max_position_dollars")
+        if cap is None and r.get("max_position_pct") is not None:
+            eq = float(equity() if callable(equity) else equity or 0)
+            cap = eq * float(r["max_position_pct"]) / 100
+        if cap is not None and after > cap:
+            return f"{tag}: {sym} would be ${after:,.0f}, over its cap ${cap:,.0f}"
+    return None
+
+
+# ---------------- the Fox, on the user's command (applied at once) ----------------
+
+def _write_cfg(c: dict, path: str, old, new, by: str, words: str, via: str) -> None:
+    game.CONFIG.write_text(json.dumps(c, indent=2, ensure_ascii=False) + "\n")
+    with (game.STATE / "config_changes.jsonl").open("a") as fh:
+        fh.write(json.dumps({"ts": _now(), "by": f"{by} (on the user's command)", "via": via, "path": path,
+                             "old": old, "new": new, "user_words": words}, ensure_ascii=False) + "\n")
+    try:
+        game.sync()
+    except Exception:
+        pass
+
+
+def _node(c: dict, path: str):
+    ks = path.split(".")
+    node = c
+    for k in ks[:-1]:
+        node = node.setdefault(k, {})
+    return node, ks[-1]
+
+
+def fox_switch(spell: str, on: bool, words: str, by: str = "fox") -> dict:
+    from dreadfox import command
+    words = command.check(words)
+    c = game.cfg()
+    if spell in SPELLS:
+        path, name = SPELLS[spell][3], SPELLS[spell][1]
+    elif spell in _custom(c):
+        path, name = f"custom_spells.{spell}.enabled", _custom(c)[spell]["name"]
+    else:
+        raise ValueError(f"no spell {spell} (spells: {', '.join(list(SPELLS) + list(_custom(c)))})")
+    node, k = _node(c, path)
+    old = node.get(k)
+    node[k] = bool(on)
+    _write_cfg(c, path, old, bool(on), by, words, "spells switch")
+    game.append("spell_switched", spell=spell, on=bool(on), by=by, user_words=words)
+    command.tell(f"✨ The Fox switched the spell {name} {'on' if on else 'off'} on your command.")
+    return {"spell": spell, "name": name, "on": bool(on)}
+
+
+def fox_set(spell: str, key: str, raw: str, words: str, by: str = "fox") -> dict:
+    """Tune one number (or flag) of a built-in spell's settings section, on the user's command."""
+    from dreadfox import command, settings
+    if spell not in SPELLS:
+        raise ValueError(f"set works on built-in spells ({', '.join(SPELLS)}); edit a custom one with `spells edit`")
+    words = command.check(words)
+    section = SPELLS[spell][3].rsplit(".", 1)[0]
+    path = f"{section}.{key}"
+    if key.startswith("_") or "." in key or path == SPELLS[spell][3]:
+        raise ValueError("pick one of the spell's settings (its on/off switch is `spells switch`)")
+    c = game.cfg()
+    node, k = _node(c, path)
+    if k not in node:
+        raise ValueError(f"{section} has no setting {key} ({', '.join(x for x in node if not x.startswith('_'))})")
+    old = node[k]
+    if isinstance(old, (dict, list)):
+        raise ValueError("change one value at a time")
+    new = settings._coerce(old, raw)
+    node[k] = new
+    _write_cfg(c, path, old, new, by, words, "spells set")
+    game.append("spell_tuned", spell=spell, path=path, old=old, new=new, by=by, user_words=words)
+    command.tell(f"✨ The Fox set {SPELLS[spell][1]}'s {key} from {old} to {new} on your command.")
+    return {"spell": spell, "path": path, "old": old, "new": new}
+
+
+def fox_create(p: dict, words: str, by: str = "fox", sid: str | None = None) -> dict:
+    from dreadfox import command
+    words = command.check(words)
+    r = validate_custom(p)
+    c = game.cfg()
+    cs = c.setdefault("custom_spells", {})
+    if sid is None:
+        if r["name"].lower() in {v[1].lower() for v in SPELLS.values()} | {x["name"].lower() for x in cs.values()}:
+            raise ValueError(f"there is already a spell called {r['name']}")
+        sid = "CS-" + uuid.uuid4().hex[:5]
+        old = None
+    else:
+        if sid not in cs:
+            raise ValueError(f"no custom spell {sid}")
+        old = cs[sid]
+        r["enabled"] = bool(p.get("enabled", old.get("enabled", True)))
+    cs[sid] = {**r, "by": by, "user_words": words, "at": _now()}
+    _write_cfg(c, f"custom_spells.{sid}", old, cs[sid], by, words, "spells edit" if old else "spells create")
+    game.append("spell_edited" if old else "spell_created", spell=sid, name=r["name"], by=by, user_words=words)
+    command.tell(f"✨ The Fox {'changed' if old else 'cast'} the spell {r['icon']} {r['name']} ({sid}) on your "
+                 f"command: {describe(r)} It's in Control → Spells.")
+    return {"id": sid, **cs[sid]}
 
 
 def md(c: dict | None = None) -> str:
@@ -225,6 +442,17 @@ def main(argv):
                 print(f"{x['status']:9} {x['id']}  {x['name']}  when: {x['when']}  does: {x['does']}")
         elif argv[0] == "suggest":
             print(json.dumps(suggest(json.loads(argv[1])), indent=1, ensure_ascii=False))
+        elif argv[0] == "switch":
+            if argv[2] not in ("on", "off"):
+                raise ValueError("switch SPELL_ID on|off \"the user's words\"")
+            print(json.dumps(fox_switch(argv[1], argv[2] == "on", " ".join(argv[3:])), ensure_ascii=False))
+        elif argv[0] == "set":
+            print(json.dumps(fox_set(argv[1], argv[2], argv[3], " ".join(argv[4:])), ensure_ascii=False))
+        elif argv[0] == "create":
+            print(json.dumps(fox_create(json.loads(argv[1]), " ".join(argv[2:])), indent=1, ensure_ascii=False))
+        elif argv[0] == "edit":
+            print(json.dumps(fox_create(json.loads(argv[2]), " ".join(argv[3:]), sid=argv[1]), indent=1,
+                             ensure_ascii=False))
         elif argv[0] == "built":
             print(json.dumps(mark_built(argv[1], argv[2]), indent=1, ensure_ascii=False))
         else:

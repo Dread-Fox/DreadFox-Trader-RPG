@@ -1308,7 +1308,7 @@ function setCap(slot, j, v) {
 }
 // ---- Spells: the hard-coded powers; each switch is the setting the code reads (saved with Save) ----
 function spellsHtml() {
-  let h = `<div class="small muted" style="margin-bottom:8px">Spells are code that acts by itself: the broker's guards and the watcher refuse, place or move orders whatever the Fox decides, on every order path (his own orders, virtual trailing orders, enchanted items). Only you switch them; the Fox can only suggest new ones (below). Code that only gives the Fox numbers to weigh is a skill (Skills tab). Saved with Save.</div>`, kind = null;
+  let h = `<div class="small muted" style="margin-bottom:8px">Spells are code that acts by itself: the broker's guards and the watcher refuse, place or move orders whatever the Fox decides, on every order path (his own orders, virtual trailing orders, enchanted items). When you tell him to in chat, the Fox switches them, tunes their numbers and casts custom guard spells (your words are checked against your messages); otherwise he can only suggest new ones (below). Code that only gives the Fox numbers to weigh is a skill (Skills tab). Saved with Save.</div>`, kind = null;
   for (const sp of M.spells) {
     if (sp.kind !== kind) { kind = sp.kind; h += `<h2 class="sec">${esc(M.spell_kinds[kind])}</h2>`; }
     const v = sp.path in changes.values ? changes.values[sp.path][0] : sp.on, p = q(sp.path);
@@ -1343,7 +1343,7 @@ async function sugAct(what, id) {
 }
 // ---- Skills: layers on the Fox's prompt; only the user confirms, switches, orders or deletes (acts at once) ----
 function skillsHtml() {
-  let h = `<div class="small muted" style="margin-bottom:8px">Skills are layers of instructions on the Fox's prompt before every trading loop and chat reply, highest rank first (a higher skill wins; inside a skill rules beat directions beat augmentations). They never block an order by themselves: spells do that. The Fox proposes them from patterns in his memory or from what you define to him in chat; a proposal does nothing until you Confirm it. These buttons act at once.</div>`;
+  let h = `<div class="small muted" style="margin-bottom:8px">Skills are layers of instructions on the Fox's prompt before every trading loop and chat reply, highest rank first (a higher skill wins; inside a skill rules beat directions beat augmentations). They never block an order by themselves: spells do that. The Fox proposes them from patterns in his memory; a proposal does nothing until you Confirm it. When you tell him to in chat, he creates, edits and switches skills himself, at once (your words are checked against your messages). These buttons act at once.</div>`;
   if (!M.skills.length) h += `<div class="card muted">No skills yet. Describe one to the Fox in chat, or ask him to look for patterns in his memory.</div>`;
   for (const sk of M.skills) {
     const st = sk.status, id = q(sk.id), sc = sk.scope || {};
