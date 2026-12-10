@@ -434,8 +434,9 @@ baseline_recipe = fox_classic          # the benchmark every new strategy must b
 # ---------------- data: the local bar archive (dreadfox/bars.py) ----------------
 
 def data_for(sym: str, tfs: list | None = None) -> dict:
-    """{tf: bars} from the archive for one ticker."""
+    """{tf: bars} from the archive for one ticker (fetched from Robinhood first if it was never collected)."""
     from dreadfox import bars as archive
+    archive.ensure(sym)
     out = {tf: b for tf in (tfs or archive.ORDER) if (b := archive.load(sym, tf))}
     for tf in tfs or archive.ORDER:                     # the around-the-clock bars, for strategies that read them
         if tf != "1d" and (e := archive.load(sym, tf, ext=True)) and e[-1].get("rth") is not None:
@@ -450,7 +451,7 @@ def bars(symbols: list, max_age_h: float = 18, rh=None) -> dict:
     missing = [x for x in symbols if not archive.load(x, "1d")]
     if missing:
         try:
-            archive.collect(missing)
+            archive.collect(missing, mark=False)
         except Exception as e:
             print(f"backtest: could not collect bars ({type(e).__name__}: {e})", file=sys.stderr)
     return {x: b for x in symbols if (b := archive.load(x, "1d"))}

@@ -32,7 +32,7 @@ def cfg(tmp_path, monkeypatch):
     notes = []
     monkeypatch.setattr(chat, "append", lambda role, text, note=False: notes.append(text))
     monkeypatch.setattr(kinds, "refresh_names", lambda syms: {})
-    monkeypatch.setattr(bars, "collect", lambda syms=None, tfs=None: {})
+    monkeypatch.setattr(bars, "collect", lambda syms=None, tfs=None, mark=True: {})
     return notes
 
 

@@ -416,7 +416,7 @@ def test_manual_rehunt_gives_fresh_blueprints_and_keeps_used_ones(sandbox, tmp_p
     monkeypatch.setattr(ws, "LOGS", tmp_path / "logs")
     monkeypatch.setattr(ws, "market_clock", lambda now=None: {"open_now": True, "next_day": "2030-01-02",
                                                               "next_open": datetime.now(timezone.utc) - timedelta(hours=1)})
-    monkeypatch.setattr(archive, "collect", lambda syms=None, tfs=None: {})
+    monkeypatch.setattr(archive, "collect", lambda syms=None, tfs=None, mark=True: {})
     monkeypatch.setattr(archive, "DIR", tmp_path / "bars")
     import dreadfox.chat as chat
     monkeypatch.setattr(chat, "append", lambda *a, **k: None)
@@ -440,7 +440,7 @@ def test_a_new_ticker_without_history_is_deferred_not_hunted_every_hour(sandbox,
     monkeypatch.setattr(ws, "LOGS", tmp_path / "logs")
     monkeypatch.setattr(ws, "market_clock", lambda now=None: {"open_now": False, "next_day": "2030-01-02",
                                                               "next_open": None})
-    monkeypatch.setattr(archive, "collect", lambda syms=None, tfs=None: {})
+    monkeypatch.setattr(archive, "collect", lambda syms=None, tfs=None, mark=True: {})
     monkeypatch.setattr(archive, "DIR", tmp_path / "bars")
     import dreadfox.chat as chat
     monkeypatch.setattr(chat, "append", lambda *a, **k: None)
@@ -1055,3 +1055,27 @@ def test_shares_released_to_the_fox_are_not_taken_back(sandbox, tmp_path, monkey
     assert gadget_exec.release(g, "SQQQ", "keep them", by="user")["qty"] == 27
     tick()
     assert not gadget_exec._load()[gadgets.key(g, "SQQQ")].get("trade")         # stays the Fox's
+
+
+def test_any_ticker_is_fetched_on_demand_once(tmp_path, monkeypatch):
+    from dreadfox import backtest, bars as B
+    monkeypatch.setattr(B, "AUTO_FETCH", True)
+    monkeypatch.setattr(B, "DIR", tmp_path)
+    monkeypatch.setattr(B, "EXT_DIR", tmp_path / "ext")
+    monkeypatch.setattr(B, "_tried", {})
+    monkeypatch.setattr(B, "_headers", lambda: {})
+    calls = []
+
+    def fake_fetch(symbols, tf, headers=None, bounds="regular"):
+        calls.append((tuple(symbols), tf, bounds))
+        ts = "2026-12-09" if tf == "1d" else "2026-12-09T15:00:00Z"
+        return {"UVIX": [[ts, 1, 2, 0.5, 1.5, 100]]}
+    monkeypatch.setattr(B, "fetch", fake_fetch)
+    data = backtest.data_for("UVIX")                               # never collected: fetched now
+    assert data["1d"][0]["close"] == 1.5 and {c[1] for c in calls} == set(B.ORDER)
+    assert not (tmp_path / "last_collect.json").exists()          # a partial fetch doesn't mark the nightly collect
+    n = len(calls)
+    backtest.data_for("UVIX")
+    assert len(calls) == n                                         # already archived: no refetch
+    monkeypatch.setattr(B, "fetch", lambda *a, **k: {})
+    assert B.ensure("NOPE") is False and B.ensure("NOPE") is False   # unknown symbol: one try an hour

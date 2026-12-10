@@ -99,7 +99,7 @@ def add(symbols: list, why: str, by: str = "user") -> dict:
                 kinds.refresh_names(syms_added)
             else:
                 from dreadfox import bars
-                bars.collect(syms_added)
+                bars.collect(syms_added, mark=False)
         except Exception as e:
             out["problems"].append(f"{step} not saved yet ({type(e).__name__}); the evening hunt will retry")
     if syms_added:

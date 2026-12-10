@@ -449,7 +449,7 @@ def hunt(force: bool = False, tickers: list | None = None, use_model: bool = Tru
         else:                                           # a ticker added since the last collect has no bars yet
             missing = [s for s in todo if not bars.load(s, "1d")]
             if missing:
-                log(f"archive (new tickers): {bars.collect(missing)}")
+                log(f"archive (new tickers): {bars.collect(missing, mark=False)}")
         # A ticker without enough history on any timeframe (e.g. a new listing the scanner just added) can't be
         # evolved: the owl and the automatic evolution both give up. Defer it for tonight instead of spending an
         # owl session on it every hour; the next trading day's hunt checks it again.

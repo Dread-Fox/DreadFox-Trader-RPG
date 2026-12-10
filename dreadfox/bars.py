@@ -20,6 +20,8 @@ Files: state/bars/<tf>/<SYM>.json = [[ts, open, high, low, close, volume], ...] 
 
   .venv/bin/python -m dreadfox.bars collect [SYM ...]     save today's bars (default: universe + holdings)
   .venv/bin/python -m dreadfox.bars coverage [SYM]        how much history each timeframe has
+
+Any other ticker is fetched on demand the first time something studies it (ensure(), via backtest.data_for).
 """
 import json
 import pickle
@@ -184,8 +186,9 @@ def default_symbols() -> list:
     return sorted(held | uni)
 
 
-def collect(symbols: list | None = None, tfs: list | None = None) -> dict:
-    """Save every timeframe's current window into the archive. {tf: bars added}."""
+def collect(symbols: list | None = None, tfs: list | None = None, mark: bool = True) -> dict:
+    """Save every timeframe's current window into the archive. {tf: bars added}. mark=False for a partial fetch
+    (a few new tickers): it must not stamp last_collect.json, which tells the hunt the whole universe is fresh."""
     symbols = [s.upper() for s in (symbols or default_symbols())]
     h = _headers()
     added = {}
@@ -203,9 +206,32 @@ def collect(symbols: list | None = None, tfs: list | None = None) -> dict:
             except requests.RequestException as e:
                 added[f"{tf} 24h"] = f"error: {e}"
     DIR.mkdir(parents=True, exist_ok=True)
+    if not mark:
+        return added
     (DIR / "last_collect.json").write_text(json.dumps({"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                                                        "added": added, "symbols": len(symbols)}))
     return added
+
+
+_tried: dict = {}                                    # {SYM: time of the last on-demand fetch} (this process)
+RETRY_S = 3600
+AUTO_FETCH = True                                    # tests turn it off (conftest)
+
+
+def ensure(sym: str) -> bool:
+    """Any ticker can be studied: one with no daily bars in the archive (never collected: not in the universe, or
+    switched off) has its whole Robinhood window fetched now (5 years of daily bars, 3 months hourly, ...).
+    At most one try per ticker an hour, so an unknown symbol doesn't refetch on every call. True if it fetched."""
+    sym = sym.upper()
+    if not AUTO_FETCH or not sym or _rows(path("1d", sym)) or time.time() - _tried.get(sym, 0) < RETRY_S:
+        return False
+    _tried[sym] = time.time()
+    try:
+        added = collect([sym], mark=False)
+    except Exception as e:
+        print(f"bars: could not fetch {sym} ({type(e).__name__}: {e})", file=sys.stderr)
+        return False
+    return bool(_rows(path("1d", sym))) or any(isinstance(v, int) and v for v in added.values())
 
 
 def sessions(bars: list) -> int:
