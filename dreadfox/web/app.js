@@ -574,7 +574,7 @@ async function items() {
     <div class="ei-stats">
       <div><b class="good">${nOnItems}</b><span>items ON</span></div>
       <div><b>${nTkOn}<span class="muted" style="font-size:14px">/${nTk}</span></b><span>ticker switches ON</span></div>
-      <div><b>${s.open_trades}/${s.max_open}</b><span>trades open</span></div>
+      <div><b>${s.open_trades}</b><span>trades open</span></div>
       <div><b>${s.classic}</b><span>tickers on Fox Classic</span></div>
     </div>
     ${s.paused ? '<div class="warn small">⏸ Kill switch is on: items make no new buys.</div>' : ""}

@@ -6,8 +6,9 @@ gadget (gadgets.deployed()):
   open, as in the backtest). Daily gadgets are judged at the open on the previous day's completed bar.
 - exits: target / trailing stop / (Blood Price) stop on the live price; time stop and exit signals at a
   bar close; flat-by-the-close at 15:58 ET. Under the Oath nothing sells below cost + min lock.
-- every order goes through the broker's guards; no buys under the kill switch or a blocking ward;
-  at most gadgets.live.max_open gadget trades at once, each at most gadgets.live.pct_of_hp of HP.
+- every order goes through the broker's guards; no buys under the kill switch or a blocking ward; no limit on
+  how many item trades are open. Sizes are dynamic (dreadfox/pairs.py): a ticker of an active inverse pair buys
+  from its share of the pair budget, any other from gadgets.live.pct_of_hp of HP, both x the item's conviction.
 - every fill is journaled (rationale "gadget:<GID> <title>") and told to the Fox in chat.
 """
 import contextlib
@@ -300,7 +301,7 @@ def _tick(broker, positions: dict, quotes: dict, log=print, now: datetime | None
             continue
         sig = ms.entry(rec, i)
         s["sig"] = sig
-        if open_trades >= cfg["max_open"] or not sig:
+        if not sig:
             continue
         busy = next((k2.split("|")[0] for k2, v2 in st.items()
                      if k2 != k and k2.split("|")[1] == sym and v2.get("trade")), None)
@@ -315,9 +316,7 @@ def _tick(broker, positions: dict, quotes: dict, log=print, now: datetime | None
         if ward:
             log(f"gadget {g} {sym}: entry fired but a ward blocks buys ({ward})")
             continue
-        hp = game.sync()["sheet"]["hp"]
-        mult, mwhy = _weight_mult(sym, fresh, cfg)         # a heavily funded sector buys more
-        want = hp * cfg["pct_of_hp"] / 100 * mult / ex.get("max_layers", 1)
+        want, mwhy = _want(g, sym, ex.get("max_layers", 1), cfg, fresh)   # pair share or base size, x conviction
         dollars, cut = _budget(sym, want, px, fresh)        # whole shares within the War Council's room
         qty = _size(broker, dollars, px, ph)
         if qty < 1:
@@ -397,6 +396,8 @@ def _budget(sym: str, dollars: float, px: float, cache: dict) -> tuple:
         return 0.0, f"the War Council can't be read ({w['error']})"
     sec = game.asset_info(sym, game.cfg())["sector"]
     room = w["room"].get(sec, 0.0)
+    if _pair_alloc(sym, cache):                        # an active inverse pair: its own budget, not the sector's
+        room = float("inf")
     ok = min(dollars, room, w["cap_room"])
     if ok >= dollars:
         return dollars, None
@@ -417,6 +418,27 @@ def _weight_mult(sym: str, cache: dict, cfg: dict) -> tuple:
     wt = w["weight"].get(sec, 0.0)
     m = min(cfg.get("weight_mult_max", 3.0), max(cfg.get("weight_mult_min", 0.25), wt / w["equal"]))
     return m, f"x{m:.2f} for {sec}'s {wt:.0%} War Council weight (equal share {w['equal']:.0%})"
+
+
+def _pair_alloc(sym: str, cache: dict):
+    if "pairs" not in cache:
+        cache["pairs"] = {}
+    if sym not in cache["pairs"]:
+        try:
+            from dreadfox import pairs
+            cache["pairs"][sym] = pairs.allocation(sym)
+        except Exception:
+            cache["pairs"][sym] = None
+    return cache["pairs"][sym]
+
+
+def _want(g: str, sym: str, layers: int, cfg: dict, cache: dict) -> tuple:
+    """(dollars, words) an item's buy (one layer) should spend: dreadfox/pairs.py decides (pair share or base size,
+    x the War Council weight off pairs, x the item's backtest conviction)."""
+    from dreadfox import pairs
+    mult, mwhy = (1.0, "") if _pair_alloc(sym, cache) else _weight_mult(sym, cache, cfg)
+    want, why = pairs.item_dollars(g, sym, layers, weight_mult=mult)
+    return want, "; ".join(x for x in (why, mwhy) if x)
 
 
 def _spent(sym: str, dollars: float, cache: dict):
@@ -567,10 +589,9 @@ def _add_layer(broker, log, g: str, lib: dict, sym: str, tr: dict, px: float, cf
             return
     except Exception:
         pass
-    hp = game.sync()["sheet"]["hp"]
     cache = {} if cache is None else cache
-    mult, _ = _weight_mult(sym, cache, cfg)
-    dollars, cut = _budget(sym, hp * cfg["pct_of_hp"] / 100 * mult / L, px, cache)   # whole shares within the room
+    want, _ = _want(g, sym, L, cfg, cache)
+    dollars, cut = _budget(sym, want, px, cache)       # whole shares within the room
     qty = _size(broker, dollars, px, ph)
     if qty < 1:
         if cut:

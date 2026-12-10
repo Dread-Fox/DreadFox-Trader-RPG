@@ -143,6 +143,15 @@ CATALOG = [
      "judges past vetoes (the Warden's nightly hunt runs it)", NONE),
 
     # ---------------- enchanted items ----------------
+    # ---------------- inverse pairs and sizing ----------------
+    ("Inverse pairs and sizing", "dreadfox.pairs status", "",
+     "active inverse pairs (both items on), your bull/bear split, each ticker's budget and room", (R, C)),
+    ("Inverse pairs and sizing", "dreadfox.pairs split", "BULL_SYM PCT \"why\"",
+     "set the bull side's % of its pair's budget (favour the bull side on tech and precious metals)", (R, C)),
+    ("Inverse pairs and sizing", "dreadfox.pairs size", "SYM PROB",
+     "dollars for a buy you give PROB % to work (50 or less = smallest, 90+ = largest; pair tickers within their room)",
+     (R, C)),
+
     ("Enchanted items (strategies that trade on their own)", "dreadfox.items status", "",
      "items at work: open trades, today's orders", (R, C, F)),
     ("Enchanted items (strategies that trade on their own)", "dreadfox.items list", "[candidate|live|deployed]",

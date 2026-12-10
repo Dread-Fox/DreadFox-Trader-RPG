@@ -646,7 +646,7 @@ def items_view() -> dict:
     return {"items": items, "challengers": chal,
             "summary": {"items": len(items), "on": sum(it["on"] for it in items), "tickers_on": len(on_syms),
                         "classic": len(universe - on_syms), "open_trades": len(gadget_exec.open_trades()),
-                        "max_open": gl["max_open"], "pct_of_hp": gl["pct_of_hp"],
+                        "pct_of_hp": gl["pct_of_hp"],
                         "paused": (HERE / "KILL").exists()},
             "retest_ts": rt.get("ts"), "bar": {"beat_by": beat_by, "min_trades": mt, "min_oos": mo, "by_tf": gadgets.bar_by_tf(), "max_open_loss": gadgets.open_loss_limit()},
             "forge": _read(__import__("dreadfox.warden_study", fromlist=["FORGE_STATUS"]).FORGE_STATUS, {})}

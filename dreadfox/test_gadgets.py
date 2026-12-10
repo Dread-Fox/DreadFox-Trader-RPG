@@ -169,6 +169,9 @@ def sandbox(tmp_path, monkeypatch):
     monkeypatch.setattr(gadget_exec, "_weight_mult", lambda sym, cache, cfg: (1.0, ""))   # and sizes as built
     from dreadfox import raid
     monkeypatch.setattr(raid, "open_raids", lambda: [])          # never the real journal's adopted lots
+    from dreadfox import pairs
+    monkeypatch.setattr(pairs, "allocation", lambda *a, **k: None)          # no real account / pairs
+    monkeypatch.setattr(pairs, "conviction", lambda g, s: (1 / 3, ""))      # x1.0: sizes as built
     rnd = random.Random(11)
     closes, x = [], 100.0
     for i in range(600):
@@ -305,7 +308,10 @@ def test_fox_sets_unlocked_settings_and_can_revert(tmp_path, monkeypatch):
     with pytest.raises(ValueError):
         settings.set_direct("exposure.max_total_invested_pct", "500", "more!")      # locked: the user's
     with pytest.raises(ValueError):
-        settings.set_direct("gadgets.live.pct_of_hp", "50", "bigger")              # locked too
+        settings.set_direct("gadgets.live.trade_hours", "regular", "calmer")       # locked too
+    with pytest.raises(ValueError):
+        settings.set_direct("pair_trading.conviction_mult", "[0.1, 9]", "bolder")   # the user's 4x range
+    assert not settings.is_locked("gadgets.live.pct_of_hp")                    # item sizing is the Fox's (2026-12-09)
     old = settings.get("strategy.dip_pct_below_20d_high")
     rec = settings.set_direct("strategy.dip_pct_below_20d_high", "6", "deeper dips worked better")
     assert rec["status"] == "changed" and settings.get("strategy.dip_pct_below_20d_high") == 6.0

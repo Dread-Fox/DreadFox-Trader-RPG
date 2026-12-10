@@ -258,7 +258,7 @@ class StagingPage:                                           # kept name: the ap
         on_syms = {t["symbol"] for t in rows if t["on"]}
         self.stat["on"].config(text=str(on_items))
         self.stat["off"].config(text=f"{len(on_syms)}/{len(rows)}")
-        self.stat["open"].config(text=f"{len(gadget_exec.open_trades())}/{cfg['max_open']}")
+        self.stat["open"].config(text=str(len(gadget_exec.open_trades())))
         self.stat["classic"].config(text=str(len(universe - on_syms)))
         self.counts = {"all": len(self.items), "on": on_items, "off": len(self.items) - on_items}
         for k, label in (("all", "All"), ("on", "ON"), ("off", "OFF")):
