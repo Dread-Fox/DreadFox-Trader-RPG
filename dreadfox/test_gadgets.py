@@ -367,6 +367,62 @@ def test_gadget_watcher_buys_and_takes_target(sandbox, tmp_path, monkeypatch):
     assert len(b.orders) == 2                                      # kill switch: nothing
 
 
+def _one_item(sandbox, tmp_path, monkeypatch, recorded):
+    monkeypatch.setattr(gadget_exec, "STATE_F", tmp_path / "exec.json")
+    monkeypatch.setattr(gadget_exec, "KILL", tmp_path / "KILL")
+    monkeypatch.setattr(gadget_exec, "_tell", lambda m: None)
+    monkeypatch.setattr(gadget_exec, "_close", lambda tr, px, why: None)
+    g = gadgets.add_recipe({"entry": [{"block": "compare", "left": {"ind": "close"}, "op": ">", "right": 0}],
+                            "exit": {"target_pct": 2}})
+    d = gadgets.load()
+    d["assign"][gadgets.key(g, "ABC")] = {"gid": g, "symbol": "ABC", "stage": "deployed"}
+    gadgets.save(d)
+    monkeypatch.setattr(gadget_exec, "_data", lambda rec, sym, ts, cache: {"1d": bars_from([100.0] * 100, start="2024-01-01")})
+    monkeypatch.setattr(gadget_exec.game, "sync", lambda: {"sheet": {"hp": 10000}})
+    import dreadfox.raid as raid
+    monkeypatch.setattr(raid, "record_open", lambda sym, qty, *a, **k: recorded.append(qty) or "R-1")
+    import dreadfox.wards as wards
+    monkeypatch.setattr(wards, "blocking", lambda: None)
+    return datetime(2024, 6, 3, 14, 35, tzinfo=timezone.utc)
+
+
+def test_item_buy_is_cut_to_what_this_tickers_margin_requirement_allows(sandbox, tmp_path, monkeypatch):
+    recorded = []
+    now = _one_item(sandbox, tmp_path, monkeypatch, recorded)
+    b = FakeBroker()
+    seen = {}
+    b.margin_buy_qty = lambda sym, px, reserve_pct=0.0: (seen.update(r=reserve_pct) or 3,
+                                                         "maintenance excess carries 3 share(s) at ABC's 90%")
+    logs = []
+    gadget_exec.tick(b, {}, {"ABC": {"price": 100.0}}, log=logs.append, now=now)
+    assert b.orders == [("buy", "ABC", 3)] and recorded == [3]                 # 5 wanted, 3 fit
+    assert any("buy cut to 3" in m and "90%" in m for m in logs)
+
+
+def test_a_refused_buy_retries_at_robinhoods_limit_and_never_records_a_phantom(sandbox, tmp_path, monkeypatch):
+    import rh_individual.broker as rb
+    recorded = []
+    now = _one_item(sandbox, tmp_path, monkeypatch, recorded)
+    b = FakeBroker()
+
+    def buy(sym, qty, reason=""):
+        b.orders.append(("buy", sym, qty))
+        if qty > 2:
+            raise rb.OrderRejected("refused", rb.max_qty_from_refusal(
+                "You can only purchase 2 shares of ABC with your available maintenance excess."))
+        return {"id": "o1"}
+    b.buy_market = buy
+    gadget_exec.tick(b, {}, {"ABC": {"price": 100.0}}, log=lambda m: None, now=now)
+    assert b.orders == [("buy", "ABC", 5), ("buy", "ABC", 2)] and recorded == [2]
+
+    recorded.clear()
+    b2 = FakeBroker()
+    b2.order_status = lambda oid: {"state": "rejected", "cumulative_quantity": "0"}
+    (tmp_path / "exec.json").unlink()
+    gadget_exec.tick(b2, {}, {"ABC": {"price": 100.0}}, log=lambda m: None, now=now)
+    assert b2.orders == [("buy", "ABC", 5)] and recorded == []                 # rejected after sending: no trade
+
+
 # ---------------- the uptrend-swing style and the lab ----------------
 
 def _is_trend(c):

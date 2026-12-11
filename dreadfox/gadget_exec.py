@@ -67,16 +67,21 @@ def _data(rec: dict, sym: str, now: float, fresh_cache: dict) -> dict:
     return out
 
 
-def _fill(broker, res: dict, fallback: float) -> float:
+def _fill(broker, res: dict, fallback: float, qty: int = 0) -> tuple:
+    """(shares filled, average price) of a market order. A refused / cancelled order with nothing filled is 0
+    shares (it used to be recorded as bought). Still working after 20 s: assumed filled at the quote."""
     oid = (res or {}).get("id")
     if not oid:
-        return fallback
+        return qty, fallback                           # dry run
     for _ in range(10):
         o = broker.order_status(oid)
         if o.get("state") == "filled" and o.get("average_price"):
-            return float(o["average_price"])
+            return int(float(o.get("cumulative_quantity") or qty)), float(o["average_price"])
+        if o.get("state") in ("rejected", "cancelled", "failed"):
+            done = int(float(o.get("cumulative_quantity") or 0))
+            return done, float(o.get("average_price") or fallback)
         time.sleep(2)
-    return fallback
+    return qty, fallback
 
 
 def _close(trade: dict, px: float, reason: str):
@@ -319,6 +324,9 @@ def _tick(broker, positions: dict, quotes: dict, log=print, now: datetime | None
         want, mwhy = _want(g, sym, ex.get("max_layers", 1), cfg, fresh)   # pair share or base size, x conviction
         dollars, cut = _budget(sym, want, px, fresh)        # whole shares within the War Council's room
         qty = _size(broker, dollars, px, ph)
+        if qty >= 1:
+            qty, mcut = _afford(broker, sym, qty, px)
+            cut = mcut or cut
         if qty < 1:
             if cut:
                 log(f"gadget {g} {sym}: entry fired but {cut}: no whole share fits (${px:,.2f} each)")
@@ -457,14 +465,37 @@ def _size(broker, dollars: float, px: float, ph: str) -> int:
     return int(dollars // px)
 
 
+def _afford(broker, sym: str, qty: int, px: float) -> tuple:
+    """Cut a buy to the shares the account's margin can carry for THIS ticker (its own maintenance requirement:
+    90% for SQQQ vs 25% for most), keeping the Brink Ward's cushion when the ward is on. (shares, why cut | None)."""
+    if not hasattr(broker, "margin_buy_qty"):
+        return qty, None
+    bw = game.cfg().get("brink_ward", {})
+    n, why = broker.margin_buy_qty(sym, px, reserve_pct=bw.get("block_pct", 10.0) if bw.get("enabled", True) else 0.0)
+    if n is None or n >= qty:
+        return qty, None
+    return n, why
+
+
 def _order(broker, side: str, sym: str, qty: int, reason: str, ph: str, px: float) -> tuple:
     """Buy or sell for an item: a market order in regular hours; outside them a limit order walked from the
     bid/ask midpoint (broker.session_order: guards, Oath, spread limit, unfilled rest cancelled).
     Returns (shares filled, fill price, order id)."""
     with (broker.selling_as("item") if hasattr(broker, "selling_as") else contextlib.nullcontext()):
         if ph == "regular":                            # (the item's own sell may sell its shares: broker._guard)
-            res = broker.buy_market(sym, qty, reason) if side == "buy" else broker.exit_market(sym, qty, reason)
-            return qty, _fill(broker, res, px), (res or {}).get("id", "dry-run")
+            if side == "buy":
+                try:
+                    res = broker.buy_market(sym, qty, reason)
+                except Exception as e:                 # refused for margin: buy what Robinhood says fits, once
+                    n = getattr(e, "max_qty", None)
+                    if not n or n >= qty:
+                        raise
+                    qty = n
+                    res = broker.buy_market(sym, qty, reason + f" (cut to {n}: Robinhood's margin limit)")
+            else:
+                res = broker.exit_market(sym, qty, reason)
+            got, fill = _fill(broker, res, px, qty)
+            return got, fill, (res or {}).get("id", "dry-run")
         r = broker.session_order(side, sym, qty, reason)
     return int(r.get("filled") or 0), float(r.get("avg_price") or px), r.get("order_id") or "dry-run"
 
@@ -593,6 +624,9 @@ def _add_layer(broker, log, g: str, lib: dict, sym: str, tr: dict, px: float, cf
     want, _ = _want(g, sym, L, cfg, cache)
     dollars, cut = _budget(sym, want, px, cache)       # whole shares within the room
     qty = _size(broker, dollars, px, ph)
+    if qty >= 1:
+        qty, mcut = _afford(broker, sym, qty, px)
+        cut = mcut or cut
     if qty < 1:
         if cut:
             log(f"gadget {g} {sym}: add skipped, {cut}: no whole share fits")

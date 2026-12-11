@@ -12,6 +12,7 @@ import contextvars
 import json
 import os
 import sys
+import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -29,6 +30,42 @@ FOX_JOURNAL = HERE.parent / "dreadfox" / "journal.jsonl"
 
 class GuardError(Exception):
     pass
+
+
+class OrderRejected(GuardError):
+    """Robinhood answered an order with no order id: nothing was placed. `max_qty`: the whole shares it said it
+    would take ("You can only purchase N shares ... maintenance excess"), else None."""
+    def __init__(self, msg: str, max_qty: int | None = None):
+        super().__init__(msg)
+        self.max_qty = max_qty
+
+
+def max_qty_from_refusal(detail: str | None) -> int | None:
+    """'You can only purchase 18 shares of SQQQ with your available maintenance excess.' -> 18."""
+    m = re.search(r"only purchase (\d+) shares?", str(detail or ""))
+    return int(m.group(1)) if m else None
+
+
+def margin_buy_qty(symbol: str, px: float, reserve_pct: float = 0.0, slack_pct: float = 2.0) -> tuple:
+    """Whole shares of `symbol` the account's live maintenance excess can carry: Robinhood refuses a margin buy of
+    V unless excess >= ratio x V, and the ratio is per stock (25% for most, 90% for SQQQ, 100% for some), so the
+    same dollars buy far fewer shares of a high-requirement ticker. reserve_pct % of equity is kept as cushion
+    (the Brink Ward's block_pct when it is on); slack_pct covers the price moving before the fill.
+    (shares, words) or (None, why) when Robinhood can't be read (the order then goes as sized)."""
+    try:
+        login()
+        port = rh.load_portfolio_profile(account_number=limits()["account_number"]) or {}
+        excess = float(port["excess_maintenance_with_uncleared_deposits"])
+        equity = float(port.get("equity") or 0)
+        from dreadfox import wards
+        ratio = float(wards.maintenance_ratios(rh, [symbol.upper()]).get(symbol.upper(), 1.0))
+    except Exception as e:
+        return None, f"margin room unreadable ({type(e).__name__})"
+    room = excess - reserve_pct / 100 * equity
+    per = max(ratio, 0.05) * px * (1 + slack_pct / 100)
+    n = max(0, int(room // per)) if per > 0 else 0
+    return n, (f"maintenance excess ${excess:,.0f}" + (f" less a {reserve_pct:g}% cushion" if reserve_pct else "")
+               + f" carries {n} share(s) at {symbol.upper()}'s {ratio:.0%} maintenance requirement")
 
 
 GAME_LIMITS = HERE.parent / "dreadfox" / "state" / "limits.json"
@@ -463,7 +500,12 @@ def buy_market(symbol: str, qty: int, reason: str = ""):
     px = price(symbol)
     _guard(symbol, "buy", qty, px)
     desc = {"action": "buy_market", "symbol": symbol.upper(), "qty": qty, "ref_price": px, "reason": reason}
-    return _send(rh.order_buy_market, desc, symbol.upper(), qty, timeInForce="gfd")
+    res = _send(rh.order_buy_market, desc, symbol.upper(), qty, timeInForce="gfd")
+    if limits().get("live", False) and not (res or {}).get("id"):      # refused: nothing was placed
+        detail = (res or {}).get("detail") or (json.dumps(res)[:200] if res else "no response")
+        raise OrderRejected(f"Robinhood refused the buy of {qty} {symbol.upper()}: {detail}",
+                            max_qty_from_refusal(detail))
+    return res
 
 
 def place_stop(symbol: str, qty: int, stop_price: float, reason: str = ""):
