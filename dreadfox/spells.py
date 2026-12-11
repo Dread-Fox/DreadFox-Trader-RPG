@@ -37,6 +37,8 @@ express still goes through suggest -> the user's review -> built in code.
   python -m dreadfox.spells switch SPELL_ID on|off "WORDS"
   python -m dreadfox.spells set SPELL_ID KEY VALUE "WORDS"      a number of the spell's (e.g. brink_ward block_pct 8)
   python -m dreadfox.spells preview '<json>'                    what a spell would do (plain words, tickers, now)
+  python -m dreadfox.spells script-test '<json>'                run a drafted script spell once, sandboxed (nothing kept)
+  python -m dreadfox.spells secrets                             the names of the secrets script spells can get
   python -m dreadfox.spells create '<json>' "WORDS"             a custom spell, guard or action (dreadfox/spell_rules.py)
   python -m dreadfox.spells edit CS-ID '<json>' "WORDS"         replace a custom spell's rule
 """
@@ -78,7 +80,8 @@ SPELLS = {
 }
 KINDS = {"guard": "Guards (block, force or move orders)", "automation": "Automations (code trades by itself)",
          "custom": "Custom guards (made on your command; the broker refuses matching orders)",
-         "custom_action": "Custom actions (made on your command; the watcher acts by itself)"}
+         "custom_action": "Custom actions (made on your command; the watcher acts by itself)",
+         "custom_script": "Script spells (the Fox's Python tools on your command; sandboxed, your Yes on the exact code)"}
 
 
 def _get(c: dict, path: str):
@@ -102,13 +105,18 @@ def listing(c: dict | None = None) -> list:
     c = c or game.cfg()
     rows = [{"id": k, "icon": v[0], "name": v[1], "kind": v[2], "path": v[3], "desc": v[4], "enforced_by": v[5],
              "on": _get(c, v[3])} for k, v in SPELLS.items()]
-    for k, r in sorted(_custom(c).items(), key=lambda kv: kv[1].get("kind") == "action"):
-        act = r.get("kind") == "action"
-        rows.append({"id": k, "icon": r.get("icon") or "🔮", "name": r["name"], "kind": "custom_action" if act else "custom",
-                     "path": f"custom_spells.{k}.enabled", "desc": describe(r),
-                     "enforced_by": ("the watcher checks it every poll and places the orders itself (every guard and "
-                                     "the Oath still apply)" if act else
-                                     "broker guard refuses matching orders (every order path)")
+    order = {"guard": 0, "action": 1, "script": 2}
+    for k, r in sorted(_custom(c).items(), key=lambda kv: order.get(kv[1].get("kind", "guard"), 0)):
+        kind = r.get("kind", "guard")
+        rows.append({"id": k, "icon": r.get("icon") or "🔮", "name": r["name"],
+                     "kind": {"action": "custom_action", "script": "custom_script"}.get(kind, "custom"),
+                     "path": f"custom_spells.{k}.enabled", "desc": describe({**r, "id": k}),
+                     "enforced_by": {"action": "the watcher checks it every poll and places the orders itself (every "
+                                               "guard and the Oath still apply)",
+                                     "script": f"the watcher runs {r.get('file', 'its file')} sandboxed (SHA-256 "
+                                               f"{str(r.get('sha256', ''))[:12]}…); the app places any orders it asks "
+                                               "for through every guard and the Oath"}.get(
+                         kind, "broker guard refuses matching orders (every order path)")
                      + (f" · made by the Fox on your command: “{r['user_words'][:120]}”" if r.get("user_words") else ""),
                      "on": bool(r.get("enabled", True))})
     return rows
@@ -255,6 +263,9 @@ def fox_create(p: dict, words: str, by: str = "fox", sid: str | None = None) -> 
             raise ValueError(f"no custom spell {sid}")
         old = cs[sid]
         r["enabled"] = bool(p.get("enabled", old.get("enabled", True)))
+    if r["kind"] == "script":                       # the code goes to its own file, pinned by its hash
+        from dreadfox import spell_scripts
+        r = {k: v for k, v in r.items() if k != "code"} | spell_scripts.save_code(sid, p["code"])
     cs[sid] = {**r, "by": by, "user_words": words, "at": _now()}
     _write_cfg(c, f"custom_spells.{sid}", old, cs[sid], by, words, "spells edit" if old else "spells create")
     game.append("spell_edited" if old else "spell_created", spell=sid, name=r["name"], by=by, user_words=words)
@@ -413,6 +424,18 @@ def main(argv):
             except Exception:
                 broker = None
             print(spell_rules.preview(json.loads(argv[1]), broker))
+        elif argv[0] == "script-test":
+            from dreadfox import spell_scripts
+            try:
+                import rh_individual.broker as broker
+            except Exception:
+                broker = None
+            print(spell_scripts.test(json.loads(argv[1]), broker))
+        elif argv[0] == "secrets":
+            from dreadfox import spell_scripts
+            names = spell_scripts.secret_names()
+            print(("secrets you can give a script spell: " + ", ".join(names)) if names else
+                  f"no secrets yet: the user adds them to {spell_scripts.SECRETS_F} as {{\"NAME\": \"value\"}}")
         elif argv[0] in ("switch", "set", "create", "edit"):
             from dreadfox import confirmations as cf
             if argv[0] == "switch":

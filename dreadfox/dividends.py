@@ -17,6 +17,10 @@ To receive a dividend you must own the shares before the ex-date, so the buy win
 last N trading days *before* it (weekdays; market holidays are not subtracted, so the window
 can be a day early around holidays). A buy window never opens on an estimated date: it waits for the declaration.
 
+Online: a script spell (dreadfox/spell_scripts.py) can look ex-dates up from any outside source and publish them as
+the shared fact dividend:<SYM> (dreadfox/facts.py). A date it reports as declared counts as declared (and opens the
+buy window) when it is sooner than anything Robinhood lists; its past ex-dates feed the estimates.
+
 Every ticker in the universe is fetched (not only income ETFs), so the Sectors page can show each one's next
 ex-dividend date (upcoming(): cache only; refreshed by the daily scheduler, the Fox's plan, and in the background
 when the pages find the cache stale).
@@ -129,15 +133,54 @@ def date_status(nx: dict) -> str:
     if nx.get("estimated"):
         return (f"ESTIMATED ({nx.get('basis')}); the fund has not declared it yet, so it is a guess, not a fact; "
                 f"no buy window opens until Robinhood lists the declared date")
-    return "declared by the fund (Robinhood)"
+    return f"declared by the fund ({nx.get('source') or 'Robinhood'})"
+
+
+def web_fact(sym: str) -> dict | None:
+    """What a script spell found online for sym (shared fact dividend:<SYM>, dreadfox/facts.py):
+    {"ex_date": "YYYY-MM-DD", "declared": bool, "amount"?: float, "history"?: [past ex-dates], "source"?: "..."}.
+    None when no spell publishes it or it expired."""
+    try:
+        from dreadfox import facts
+        row = facts.get_row(f"dividend:{sym}")
+    except Exception:
+        return None
+    if not row or not isinstance(row.get("value"), dict):
+        return None
+    return {**row["value"], "_spell": row.get("source")}
 
 
 def lookup(cal: dict, sym: str, today: date, c: dict | None = None) -> dict:
-    """Next ex-date for sym from a cache dict: {ex_date, estimated, basis?, last_ex_date?, frequency, date_status}."""
+    """Next ex-date for sym: {ex_date, estimated, basis?, last_ex_date?, frequency, date_status, source?, amount?}.
+    Robinhood's declared date first; a date a script spell looked up online (dividend:<SYM>) and found DECLARED
+    counts as declared too (Robinhood often lists a new ex-date days after the fund announces it); its past
+    ex-dates sharpen the estimate when nothing is declared."""
     f = cal.get("funds", {}).get(sym) or {}
-    hist = cal.get("history", {}).get(sym, [])
+    hist = list(cal.get("history", {}).get(sym, []))
+    web = web_fact(sym)
+    for d in (web or {}).get("history") or []:
+        if isinstance(d, str) and d[:10] not in hist:
+            hist.append(d[:10])
     fq = frequency(sym, f, c, hist)
-    nx = next_ex_date(f.get("ex_dividend_date"), fq, today, hist)
+    nx = next_ex_date(f.get("ex_dividend_date"), fq, today, sorted(hist))
+    if nx.get("ex_date") and not nx.get("estimated"):
+        nx["source"] = "Robinhood"
+    wx = (web or {}).get("ex_date")
+    try:
+        wd = date.fromisoformat(str(wx)[:10]) if wx else None
+    except ValueError:
+        wd = None
+    if web and wd and wd >= today and web.get("declared"):
+        rh_d = date.fromisoformat(nx["ex_date"]) if nx.get("ex_date") and not nx.get("estimated") else None
+        if rh_d is None or wd < rh_d:                   # declared online and sooner than anything Robinhood declared
+            src = f"{web.get('source') or 'online'} (spell {web.get('_spell')})"
+            nx = {"ex_date": wd.isoformat(), "estimated": False, "source": src,
+                  **({"last_ex_date": nx["last_ex_date"]} if nx.get("last_ex_date") else {})}
+            if web.get("amount") is not None:
+                try:
+                    nx["amount"] = float(web["amount"])
+                except (TypeError, ValueError):
+                    pass
     return {**nx, "frequency": fq, "date_status": date_status(nx)}
 
 
@@ -253,12 +296,13 @@ def calendar(c: dict, prices: dict, today: date | None = None, rh=None) -> dict:
     out = {}
     for s in syms:
         f = cal.get("funds", {}).get(s)
-        if not f:
+        if not f and not web_fact(s):
             out[s] = {"ex_date": None, "reason": "no dividend data"}
             continue
+        f = f or {}
         nx = lookup(cal, s, today, c)
         w = window(nx["ex_date"], today, dc.get("buy_window_trading_days", 3), nx.get("estimated", False))
-        dps = float(f.get("dividend_per_share") or 0)
+        dps = float(nx.get("amount") or f.get("dividend_per_share") or 0)
         px = prices.get(s)
         out[s] = {**nx, **w, "dividend_per_share": dps,
                   "capture_yield_pct": round(dps / px * 100, 3) if px else None}
@@ -350,14 +394,14 @@ def upcoming(c: dict, today: date | None = None) -> dict:
     out = {}
     for s in universe(c):
         f = cal.get("funds", {}).get(s)
-        if not pays(f, today):                        # none, or a dividend stopped years ago
+        if not pays(f, today) and not web_fact(s):     # none, or a dividend stopped years ago
             continue
         nx = lookup(cal, s, today, c)
         if not nx.get("ex_date"):
             continue
         ex = date.fromisoformat(nx["ex_date"])
         days = trading_days_between(today, ex)
-        dps = float(f.get("dividend_per_share") or 0)
+        dps = float(nx.get("amount") or (f or {}).get("dividend_per_share") or 0)
         amt = (f"${dps:.2f}" if dps >= 0.1 else f"${dps:.4f}".rstrip("0")) if dps else ""
         label = (f"ex-div {ex:%b} {ex.day}" + (" (est., not declared)" if nx["estimated"] else "")
                  + (" · today" if ex == today else f" · in {days} trading day{'s' if days != 1 else ''}")

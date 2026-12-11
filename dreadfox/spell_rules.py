@@ -39,6 +39,11 @@ Conditions (in "when"):
     day_change_pct (since yesterday's close), value (USD), weight_pct (% of account value), shares, price
   {"block": "account", "field": F, "op": ..., "value": N}   F: day_change_pct, cash_pct, invested_pct, equity
   {"block": "time", "from": "HH:MM", "to": "HH:MM", "days": ["mon", ...]}   Eastern time (either part optional)
+  {"block": "fact", "key": "sentiment:{SYM}", "field": "score", "op": ">", "value": 0.5}   a shared fact a script
+    spell published (dreadfox/facts.py); {SYM} = the ticker; no op = the fact just has to exist; op == / != too
+
+A third kind, "script", is a Python tool the Fox writes (dreadfox/spell_scripts.py): it may use any outside API,
+publish shared facts and ask the app for orders.
 """
 import json
 import math
@@ -49,7 +54,7 @@ from dreadfox import game
 
 ET = ZoneInfo("America/New_York")
 STATE_F = game.STATE / "spell_rules.json"
-KINDS = ("guard", "action")
+KINDS = ("guard", "action", "script")
 ACTIONS = ("sell", "trail", "stop", "buy", "alert")
 OPS = {"<": lambda a, b: a < b, ">": lambda a, b: a > b, "<=": lambda a, b: a <= b, ">=": lambda a, b: a >= b}
 POSITION_FIELDS = {"gain_pct": "gain since the average cost (%)", "day_change_pct": "change since yesterday's close (%)",
@@ -111,6 +116,19 @@ def _cond(c, tf: str) -> dict:
         if c.get("field") not in fields:
             raise ValueError(f"{b}: field must be one of {', '.join(fields)}")
         return {"block": b, "field": c["field"], "op": _op(c), "value": _number(c.get("value"), f"{b} value")}
+    if b == "fact":
+        from dreadfox import facts
+        key = str(c.get("key", ""))
+        facts.check_key(key.replace("{SYM}", "SYM"))
+        out = {"block": "fact", "key": key}
+        if c.get("field"):
+            out["field"] = str(c["field"])[:60]
+        if c.get("op") is None:
+            return out                                   # the fact exists (and has not expired)
+        out["op"] = c["op"] if c["op"] in ("==", "!=") else _op(c)
+        v = c.get("value")
+        out["value"] = v if isinstance(v, (str, bool)) and out["op"] in ("==", "!=") else _number(v, "fact value")
+        return out
     if b == "live_price":
         if c.get("op") not in ("<", ">"):
             raise ValueError("live_price: op must be < or >")
@@ -130,6 +148,9 @@ def validate(p: dict) -> dict:
     kind = p.get("kind", "guard")
     if kind not in KINDS:
         raise ValueError(f"kind: {' or '.join(KINDS)}")
+    if kind == "script":                             # a Python tool (dreadfox/spell_scripts.py)
+        from dreadfox import spell_scripts
+        return spell_scripts.validate_script(p)
     name = str(p.get("name", "")).strip()
     if not 3 <= len(name) <= 80:
         raise ValueError("name: 3-80 characters")
@@ -225,6 +246,9 @@ def cond_words(c: dict) -> str:
         return f"the holding's {POSITION_FIELDS[c['field']]} {c['op']} {c['value']:g}"
     if b == "account":
         return f"the {ACCOUNT_FIELDS[c['field']]} {c['op']} {c['value']:g}"
+    if b == "fact":
+        k = c["key"] + (f".{c['field']}" if c.get("field") else "")
+        return f"the shared fact {k} " + (f"{c['op']} {c['value']}" if c.get("op") else "exists")
     if b == "live_price":
         sc = f"{c['scale']:g} × " if c.get("scale") else ""
         return f"the live price {'is above' if c['op'] == '>' else 'is below'} {sc}{recipes._ref_words(c['ind'])} [{c['tf']}]"
@@ -239,10 +263,13 @@ def _who(r: dict) -> str:
 
 
 def describe(r: dict) -> str:
+    if r.get("kind") == "script":
+        from dreadfox import spell_scripts
+        return spell_scripts.describe(r)
     when = r.get("when") or []
     tf = r.get("tf", "1d")
     cond = (" when " + " and ".join(cond_words(c) for c in when)
-            + (f" (strategy conditions on {tf} bars)" if any(c["block"] not in ("time", "position", "account")
+            + (f" (strategy conditions on {tf} bars)" if any(c["block"] not in ("time", "position", "account", "fact")
                                                             for c in when) else "")) if when else ""
     why = f" Why: {r['why']}" if r.get("why") else ""
     if r.get("kind", "guard") == "guard":
@@ -370,6 +397,27 @@ def _fact(c: dict, sym: str, ctx: Ctx):
     return qty * px / eq * 100 if eq > 0 else None
 
 
+def _shared(c: dict, sym: str, now) -> bool:
+    """A "fact" condition: what a script spell published (key with {SYM} = this ticker)."""
+    from dreadfox import facts
+    v = facts.get(c["key"].replace("{SYM}", sym), now)
+    if v is None:
+        return False
+    if c.get("field"):
+        for part in c["field"].split("."):
+            v = v.get(part) if isinstance(v, dict) else None
+        if v is None:
+            return False
+    if not c.get("op"):
+        return True
+    if c["op"] in ("==", "!="):
+        return (v == c["value"]) == (c["op"] == "==")
+    try:
+        return OPS[c["op"]](float(v), c["value"])
+    except (TypeError, ValueError):
+        return False
+
+
 def _time_ok(c: dict, now) -> bool:
     t = now.astimezone(ET)
     if c.get("days") and DAYS[t.weekday()] not in c["days"]:
@@ -395,6 +443,9 @@ def holds(r: dict, sym: str, ctx: Ctx) -> bool:
         elif b in ("position", "account"):
             v = _fact(c, sym, ctx)
             if v is None or not OPS[c["op"]](v, c["value"]):
+                return False
+        elif b == "fact":
+            if not _shared(c, sym, ctx.now):
                 return False
         else:
             strat.append(c)
@@ -654,7 +705,7 @@ def preview(p: dict, broker=None, now=None) -> str:
     ctx = Ctx(now=now, quotes=quotes, positions=positions,
               price_fn=(lambda s: broker.price(s)) if broker is not None else None)
     tf = r.get("tf", "1d")
-    strat = [x for x in r.get("when") or [] if x["block"] not in ("time", "position", "account", "live_price")]
+    strat = [x for x in r.get("when") or [] if x["block"] not in ("time", "position", "account", "live_price", "fact")]
     for s in syms[:12]:
         try:
             now_ok = holds(r, s, ctx) if r.get("when") else True
