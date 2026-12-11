@@ -1131,8 +1131,128 @@ async function inventory() {
   for (const it of (v.slots.backpack?.items || [])) bp.push(line(`${it.symbol} ×${it.qty}  (unclassified: set its item type in Control → Sectors)`, "#e0904a"));
   bp.push(line(v.oath ? `⚜ ${v.purse_label}: sworn (never sells at a loss)` : "🩸 Blood Price: classic stop below cost", v.oath ? GOLD : RED));
   $("#main").innerHTML = `<div class="equip"><div class="eqhead">DREAD FOX · Lv${v.level} · HP ${usd(v.hp)}</div>
-     <div class="eqgrid">${cols.map(c => `<div class="eqcol">${c.join("")}</div>`).join("")}</div>${box("Backpack", bp, false, "")}</div>`;
+     <div class="eqgrid">${cols.map(c => `<div class="eqcol">${c.join("")}</div>`).join("")}</div>${box("Backpack", bp, false, "")}
+     <div class="eqbox" style="margin-top:12px"><div class="eqtitle">🗡 Active enchanted items</div>
+       <div class="small muted" style="margin:2px 0 6px">Every item that is ON a ticker now. Open one for its live chart: the bars the item watcher reads, its backtest's buys ▲ and sells ▼, every indicator and rule it runs on (green = the rule holds at that bar) and the state of each rule at the last closed bar. Refreshes every minute while open.</div>
+       <div id="actitems" class="muted small">loading…</div></div></div>`;
   wireTips();
+  activeItems();
+}
+// ---- the active enchanted items, each with its live chart (the desktop's Inventory has the same list) ----
+const IC = {open: new Map(), n: 240, timer: null};
+async function activeItems() {
+  const el = $("#actitems"); if (!el) return;
+  let r; try { r = await get("active_items"); } catch (e) { el.innerHTML = `<span class="err">${esc(e.message)}</span>`; return; }
+  if (!r.items.length) { el.innerHTML = "No enchanted item is ON a ticker right now."; return; }
+  el.classList.remove("muted", "small");
+  el.innerHTML = r.items.map(a => { const k = `${a.gid}|${a.symbol}`, tr = a.open_trade;
+    return `<details class="icitem" data-k="${esc(k)}" ${IC.open.has(k) ? "open" : ""}><summary class="eqline" style="cursor:pointer;color:${tr ? "#d9a441" : "#e8d9b0"}">${esc(a.icon)} ${esc(a.symbol)} · ${esc(a.title)} <span class="muted small">[${esc(a.tf)}]${a.champion ? " 👑 champion" : ""}${tr ? ` · holding ${+(+tr.qty).toFixed(4)} @ ${num(tr.entry)}` : " · waiting for its buy signal"}</span></summary>
+      <div class="icbody" style="margin:6px 0 10px"></div></details>`; }).join("");
+  for (const d of el.querySelectorAll("details.icitem")) {
+    d.ontoggle = () => { const k = d.dataset.k; if (d.open) { IC.open.set(k, true); icLoad(d); } else IC.open.delete(k); };
+    if (d.open) icLoad(d);
+  }
+  clearInterval(IC.timer);
+  IC.timer = setInterval(() => { if (tab !== "inventory" || !$("#actitems")) return clearInterval(IC.timer);
+    for (const d of document.querySelectorAll("details.icitem[open]")) icLoad(d, true); }, 60000);
+}
+async function icLoad(d, quiet) {
+  const [gid, sym] = d.dataset.k.split("|"), body = d.querySelector(".icbody");
+  if (!quiet) body.innerHTML = `<div class="muted small">Replaying ${esc(sym)} with its latest bars…</div>`;
+  let v; try { v = await get(`item_chart?gid=${encodeURIComponent(gid)}&sym=${encodeURIComponent(sym)}&n=${IC.n}`); }
+  catch (e) { body.innerHTML = `<span class="err">Could not chart it: ${esc(e.message)}</span>`; return; }
+  const W = Math.max(360, body.clientWidth || d.clientWidth - 10);
+  body.innerHTML = icHtml(v, W);
+  icHover(body, v, W);
+  for (const b of body.querySelectorAll("button[data-n]")) b.onclick = () => { IC.n = +b.dataset.n; icLoad(d); };
+}
+function icLayout(v, W) {
+  const L = 118, R = 62, n = v.labels.length, PH = 300, SH = 13, QH = 92, G = 10;
+  const strips = 1 + v.conditions.length, top2 = PH + G, top3 = top2 + strips * SH + G;
+  const H = top3 + v.panes.length * (QH + G) + 18;
+  return {L, R, n, PH, SH, QH, G, top2, top3, H, X: i => L + (W - L - R) * (i + 0.5) / n, bw: Math.max(1, (W - L - R) / n * 0.7)};
+}
+function icHtml(v, W) {
+  const g = icLayout(v, W), {L, R, n, PH, SH, QH, G, top2, top3, H, X, bw} = g;
+  const lv = v.live, st = v.stats || {}, tr = v.open_trade;
+  const prices = v.high.concat(v.low).concat(v.overlays.flatMap(o => o.data)).concat(v.lines.map(l => l.px)).filter(x => x != null && isFinite(x));
+  let lo = Math.min(...prices), hi = Math.max(...prices); const pad = (hi - lo) * 0.05 || 1; lo -= pad; hi += pad;
+  const Y = p => 8 + (PH - 16) * (1 - (p - lo) / (hi - lo));
+  let s = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:${H}px;display:block;background:#120e19;border-radius:8px">`;
+  for (let k = 0; k <= 4; k++) { const p = lo + (hi - lo) * k / 4;
+    s += `<line x1="${L}" x2="${W - R}" y1="${Y(p)}" y2="${Y(p)}" stroke="#2e2540"/><text x="${W - R + 4}" y="${Y(p) + 4}" fill="#a08f9f" font-size="10">${esc(num(p))}</text>`; }
+  s += `<text x="6" y="16" fill="#e8d9b0" font-size="11" font-weight="bold">${esc(v.symbol)} ${esc(v.tf)}</text>`;
+  v.overlays.forEach((o, k) => s += `<text x="6" y="${32 + k * 13}" fill="${o.color}" font-size="10">${esc(o.name.slice(0, 20))}</text>`);
+  for (let i = 0; i < n; i++) {                                   // candles
+    const up = v.close[i] >= v.open[i], c = up ? "#5fbf6a" : "#d0584f", x = X(i);
+    s += `<line x1="${x}" x2="${x}" y1="${Y(v.high[i])}" y2="${Y(v.low[i])}" stroke="${c}"/>`;
+    const y1 = Y(Math.max(v.open[i], v.close[i])), y2 = Y(Math.min(v.open[i], v.close[i]));
+    s += `<rect x="${x - bw / 2}" y="${y1}" width="${bw}" height="${Math.max(1, y2 - y1)}" fill="${c}"/>`;
+  }
+  const poly = (data, Yf, color, w = 1.6) => { let d = "", on = false;
+    data.forEach((y, i) => { if (y == null || !isFinite(y)) { on = false; return; } d += `${on ? "L" : "M"}${X(i).toFixed(1)},${Yf(y).toFixed(1)}`; on = true; });
+    return d ? `<path d="${d}" fill="none" stroke="${color}" stroke-width="${w}"/>` : ""; };
+  for (const o of v.overlays) s += poly(o.data, Y, o.color);
+  let ly = -99, lx = 0;                                           // labels of close lines step sideways
+  for (const l of [...v.lines].sort((a, b) => b.px - a.px)) { const y = Y(l.px);
+    lx = Math.abs(y - ly) < 12 ? lx + 230 : 0; ly = y;
+    s += `<line x1="${L}" x2="${W - R}" y1="${y}" y2="${y}" stroke="${l.color}" stroke-dasharray="5 4"/><text x="${L + 4 + lx}" y="${y - 3}" fill="${l.color}" font-size="10">${esc(l.name)}</text>`; }
+  for (const m of v.marks) { const x = X(m.i), y = Y(m.px), up = m.kind === "buy";
+    s += `<path d="M${x - 6},${up ? y + 13 : y - 13} L${x + 6},${up ? y + 13 : y - 13} L${x},${up ? y + 3 : y - 3} Z" fill="${up ? "#7ed957" : "#e0524a"}" stroke="#0d0a12"/>`; }
+  const strip = (label, states, y, strong) => {
+    let t = `<text x="${L - 6}" y="${y + SH - 3}" text-anchor="end" fill="${strong ? "#d9a441" : "#cbbfd6"}" font-size="10">${esc(label.slice(0, 20))}</text>`;
+    const cw = (W - L - R) / n;
+    states.forEach((b, i) => t += `<rect x="${L + cw * i}" y="${y + 1}" width="${Math.max(1, cw - 0.4)}" height="${SH - 2}" fill="${b == null ? "#2a2433" : b ? (strong ? "#d9a441" : "#3fa34d") : "#3a1d24"}"/>`);
+    return t; };
+  s += strip(v.agree ? `BUY (${v.agree} votes)` : "BUY (all rules)", v.entry, top2, true);
+  v.conditions.forEach((c, k) => s += strip(`${c.side === "sell" ? "↘ " : ""}${c.role}`, c.states, top2 + (k + 1) * SH));
+  v.panes.forEach((p, k) => {
+    const y0 = top3 + k * (QH + G), vals = p.series.flatMap(x => x.data).concat(p.levels).filter(x => x != null && isFinite(x));
+    if (!vals.length) return;
+    let a = Math.min(...vals), b = Math.max(...vals); const pd = (b - a) * 0.08 || 1; a -= pd; b += pd;
+    const Yq = q => y0 + QH * (1 - (q - a) / (b - a));
+    s += `<rect x="${L}" y="${y0}" width="${W - L - R}" height="${QH}" fill="#16111f"/>`;
+    s += `<text x="${W - R + 4}" y="${y0 + 10}" fill="#a08f9f" font-size="10">${esc(num(b))}</text><text x="${W - R + 4}" y="${y0 + QH}" fill="#a08f9f" font-size="10">${esc(num(a))}</text>`;
+    let lastY = -99;
+    for (const l of p.levels) { const yl = Yq(l);
+      s += `<line x1="${L}" x2="${W - R}" y1="${yl}" y2="${yl}" stroke="#d9a441" stroke-dasharray="4 3"/>`;
+      if (Math.abs(yl - lastY) >= 11) { s += `<text x="${W - R + 4}" y="${yl + 4}" fill="#d9a441" font-size="10">${esc(num(l))}</text>`; lastY = yl; } }
+    for (const x of p.series) s += poly(x.data, Yq, x.color, 1.3);
+    const nm = p.name.split(": "); s += `<text x="${L - 6}" y="${y0 + 12}" text-anchor="end" fill="#cbbfd6" font-size="10">${esc((nm[0] || "").slice(0, 20))}</text>`;
+    p.series.forEach((x, j) => s += `<text x="${L - 6}" y="${y0 + 26 + j * 12}" text-anchor="end" fill="${x.color}" font-size="9">${esc(x.name.slice(0, 22))}</text>`);
+  });
+  for (let k = 0; k <= 4; k++) { const i = Math.round((n - 1) * k / 4);
+    s += `<text x="${X(i)}" y="${H - 5}" text-anchor="${k === 0 ? "start" : k === 4 ? "end" : "middle"}" fill="#a08f9f" font-size="10">${esc(String(v.labels[i]).replace("T", " ").slice(0, 16))}</text>`; }
+  s += `<line class="xh" x1="0" x2="0" y1="0" y2="${H - 16}" stroke="#a08f9f" stroke-dasharray="2 3" visibility="hidden"/></svg>`;
+  const yes = b => b == null ? `<span class="muted">?</span>` : b ? `<b class="good">✓ holds</b>` : `<span class="bad">✗ not yet</span>`;
+  let h = `<div class="small" style="margin-bottom:6px"><b>Last closed bar ${esc(String(lv.bar).replace("T", " ").slice(0, 16))}</b> · close ${num(lv.close)} ·
+     buy signal now: ${lv.entry_now ? `<b class="good">YES</b>` : "no"} · sell signal now: ${lv.exits_now ? `<b class="bad">YES</b>` : "no"}
+     ${tr ? ` · <b style="color:#d9a441">holding ${+(+tr.qty).toFixed(4)} @ ${num(tr.entry)}</b> for ${tr.bars} bars${tr.pending_exit ? ` · <span class="bad">selling: ${esc(tr.pending_exit)}</span>` : ""}` : ""}
+     <span class="btns" style="float:right">${[120, 240, 600].map(k => `<button data-n="${k}" class="${IC.n === k ? "primary" : ""}" style="padding:2px 8px">${k} bars</button>`).join("")}</span></div>`;
+  h += `<div class="chart" style="position:relative">${s}<div class="tip"></div></div>`;
+  h += `<div class="small muted" style="margin:6px 0">Backtest ${esc(when(st.from))} → ${esc(when(st.to))}: ${st.trades ?? 0} trades · win rate ${st.win_rate ?? "–"}% · return ${st.total_return_pct == null ? "–" : pct(st.total_return_pct, 1)} vs buy &amp; hold ${st.buy_hold_pct == null ? "–" : pct(st.buy_hold_pct, 1)} · max drawdown ${st.max_drawdown_pct ?? "–"}%. Rules: ${esc(v.rules_text)}</div>`;
+  h += table(["Rule", "Now", "Live values", "What it checks"], v.conditions.map(c =>
+    `<tr><td class="small">${c.side === "sell" ? "↘ " : ""}${esc(c.role)}${c.tf !== v.tf ? ` [${esc(c.tf)}]` : ""}</td><td class="small">${yes(c.now)}</td><td class="small">${esc(c.live)}</td><td class="small muted">${esc(c.words)}</td></tr>`));
+  return h;
+}
+function icHover(body, v, W) {
+  const box = body.querySelector(".chart"), svg = box?.querySelector("svg"); if (!svg) return;
+  const tip = box.querySelector(".tip"), xh = svg.querySelector(".xh"), {L, R, n, H} = icLayout(v, W);
+  svg.onmousemove = e => {
+    const r = svg.getBoundingClientRect(), vx = (e.clientX - r.left) / r.width * W;
+    const i = Math.max(0, Math.min(n - 1, Math.floor((vx - L) / (W - L - R) * n))), x = L + (W - L - R) * (i + 0.5) / n;
+    xh.setAttribute("x1", x); xh.setAttribute("x2", x); xh.setAttribute("visibility", "visible");
+    const mk = v.marks.filter(m => m.i === i).map(m => `${m.kind === "buy" ? "▲ backtest buy" : "▼ backtest sell"} ${num(m.px)}`);
+    tip.innerHTML = `<b>${esc(String(v.labels[i]).replace("T", " ").slice(0, 16))}</b><br>O ${num(v.open[i])} H ${num(v.high[i])} L ${num(v.low[i])} C ${num(v.close[i])}` +
+      (mk.length ? `<br>${mk.join("<br>")}` : "") +
+      v.overlays.map(o => `<br><span style="color:${o.color}">■</span> ${esc(o.name)} ${o.data[i] == null ? "–" : num(o.data[i])}`).join("") +
+      v.panes.flatMap(p => p.series).filter((x, j, a) => a.indexOf(x) === j).map(o => `<br><span style="color:${o.color}">■</span> ${esc(o.name)} ${o.data[i] == null ? "–" : num(o.data[i])}`).join("") +
+      `<br><b>buy signal ${v.entry[i] ? "✓" : "✗"}</b>` + v.conditions.map(c => `<br>${c.states[i] ? "✓" : "✗"} ${esc(c.role)}`).join("");
+    tip.style.display = "block";
+    const px = e.clientX - box.getBoundingClientRect().left;
+    tip.style.left = (px + 14 + tip.offsetWidth < box.clientWidth ? px + 14 : Math.max(0, px - 14 - tip.offsetWidth)) + "px"; tip.style.top = "8px";
+  };
+  svg.onmouseleave = () => { tip.style.display = "none"; xh.setAttribute("visibility", "hidden"); };
 }
 let tipEl = null;
 function wireTips() {                                              // hover = the desktop's popup; tap = the full text

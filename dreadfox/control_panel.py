@@ -1755,6 +1755,14 @@ class Inventory:
                            tags=("tip", tag) if tag else ())
         return h
 
+    def _items_sized(self):
+        """The scroll area follows the active-items list as rows open and close."""
+        if not self.cv.winfo_exists() or getattr(self, "items", None) is None:
+            return
+        self.cv.update_idletasks()
+        bottom = self._items_y + self.items.frame.winfo_reqheight() + round(12 * self.k)
+        self.cv.configure(scrollregion=(0, 0, self.W, max(self.H, bottom)))
+
     def draw(self, schedule=True):
         if not self.cv.winfo_exists():
             return
@@ -1855,6 +1863,13 @@ class Inventory:
                    else "🩸 Blood Price: classic stop below cost", GOLD if ip.get("enabled") else BAR["red"]))
         bp_y = max(self.H - (self.lh * (len(bp) + 1) + round(8 * k)) - M, max(bottom.values()) + gap)
         bp_h = self._box(M, bp_y, W - 2 * M, "Backpack", bp, False, "")
-        self.cv.configure(scrollregion=(0, 0, W, max(self.H, bp_y + bp_h + M)))
+        # the active enchanted items, each opening to its live chart (the browser app has the same list)
+        if getattr(self, "items", None) is None:
+            from dreadfox.item_chart_tk import ActiveItems
+            self.items = ActiveItems(self.cv, self.base_F, on_size=self._items_sized)
+        self.items.set_width(W - 2 * M)
+        self._items_y = bp_y + bp_h + round(12 * k)
+        cv.create_window(M, self._items_y, window=self.items.frame, anchor="nw", width=W - 2 * M)
+        self._items_sized()
         if schedule:                                     # one refresh loop (resizes redraw without scheduling)
             self.top.after(5000, self.draw)

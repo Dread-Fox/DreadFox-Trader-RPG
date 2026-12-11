@@ -907,6 +907,9 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/settings": lambda: settings_model(), "/api/scanner": lambda: scanner_view(),
                 "/api/battle": lambda: battle_view(q.get("sym")), "/api/warden": lambda: warden_view(),
                 "/api/workshop": lambda: workshop_view(),
+                "/api/active_items": lambda: {"items": __import__("dreadfox.item_chart", fromlist=["active"]).active()},
+                "/api/item_chart": lambda: __import__("dreadfox.item_chart", fromlist=["chart"]).chart(
+                    q.get("gid", ""), q.get("sym", ""), int(q.get("n", "240") or 240)),
                 "/api/results": lambda: results_view(q.get("src", "champion"), q.get("sym", "")),
                 "/api/news": lambda: __import__("dreadfox.news", fromlist=["view"]).view(
                     limit=200, symbol=(q.get("sym") or "").upper() or None),
