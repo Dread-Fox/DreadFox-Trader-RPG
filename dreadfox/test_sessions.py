@@ -56,6 +56,24 @@ def test_user_sessions_and_off_switch():
     assert S.describe(s["premarket"]) == "45 min before the open, Mon-Fri, market days only"
 
 
+def test_intraday_repeats_every_30_min_and_steps_around_the_other_sessions():
+    s = base()
+    s["intraday"] = {"at": "open+30", "every": 30, "until": "close-60", "entries": False, "focus": "quick check"}
+    s["midday"] = {"at": "10:05", "focus": "x"}                                  # 10:00 intraday is within 10 min
+    s = S.validate(s)
+    runs = S.plan_runs(s, date(2026, 12, 2), OPEN, OPEN)
+    intra = [f"{t.astimezone(S.MT):%H:%M}" for n, t in runs if n == "intraday"]
+    assert intra == ["08:00", "08:30", "09:00", "09:30", "10:30", "11:00", "11:30", "12:00", "12:30", "13:00"]
+    assert [t for _, t in runs] == sorted(t for _, t in runs)
+    assert f"{S.plan_day(s, date(2026, 12, 2), OPEN, OPEN)['intraday'].astimezone(S.MT):%H:%M}" == "08:00"
+    half = [t for n, t in S.plan_runs(s, date(2026, 11, 27), HALF, CLOSED) if n == "intraday"]
+    assert f"{half[-1].astimezone(S.MT):%H:%M}" == "09:30"     # early close: close-60 = 10:00, which midday covers
+    assert not [n for n, _ in S.plan_runs(s, date(2026, 12, 5), CLOSED, CLOSED) if n == "intraday"]
+    assert S.describe(s["intraday"]) == ("every 30 min from 30 min after the open until 60 min before the close, "
+                                         "Mon-Fri, market days only")
+    assert "until" not in S.validate({**base(), "lunch": {"at": "11:00", "until": "12:00"}})["lunch"]
+
+
 @pytest.mark.parametrize("change, msg", [
     (lambda s: s.pop("preclose"), "cannot be deleted"),
     (lambda s: s.update({"Lunch!": {"at": "11:00"}}), "session name"),
@@ -64,6 +82,11 @@ def test_user_sessions_and_off_switch():
     (lambda s: s.update({"lunch": {"at": "open+30", "when": "any day"}}), "needs 'market open today'"),
     (lambda s: s.update({"lunch": {"at": "11:00", "days": []}}), "at least one day"),
     (lambda s: s.update({"lunch": {"at": "11:00", "when": "sometimes"}}), "runs on"),
+    (lambda s: s.update({"lunch": {"at": "open+30", "every": 5}}), "15-240 minutes"),
+    (lambda s: s.update({"lunch": {"at": "open+30", "every": 30, "until": "soon"}}), "use HH:MM"),
+    (lambda s: s.update({"lunch": {"at": "close-30", "every": 30, "until": "close-90"}}), "is before its time"),
+    (lambda s: s.update({"lunch": {"at": "09:00", "every": 30, "until": "close-60", "when": "any day"}}),
+     "until time from the open/close"),
 ])
 def test_validation_refuses_bad_pages(change, msg):
     s = base()

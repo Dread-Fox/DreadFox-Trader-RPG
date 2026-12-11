@@ -535,7 +535,9 @@ class ControlPanel:
                      wraplength=wrap).pack(anchor="w", padx=10, pady=(0, 4))
         note(fr, "When the Fox runs his loops. Scheduled sessions are booked every day at 00:05 MT (and again when you "
                  "Save here). Time: HH:MM Mountain, or minutes from the market's open/close (open-45, close+10: half days "
-                 "shift with it). Runs on: market days only, the evening before a market day (like Sunday's overnight "
+                 "shift with it). Repeat: run again every N minutes (15-240) until the until time, like the intraday "
+                 "check; a repeat within 10 minutes of another session is left out, and one is skipped while another run "
+                 "is still going. Runs on: market days only, the evening before a market day (like Sunday's overnight "
                  "session), or any day. May buy: whether the run may open new trades (managing exits is always allowed). "
                  "Focus: what the run is for; the Fox reads it at the start of the run.")
         for name, m in self.sess_model.items():
@@ -568,6 +570,18 @@ class ControlPanel:
                              font=self.F(10)).pack(side="left")
                 row = tk.Frame(box, bg=PANEL)
                 row.pack(fill="x", padx=8, pady=2)
+                tk.Label(row, text="Repeat", bg=PANEL, fg=TEXT, font=self.F(10), width=8, anchor="w").pack(side="left")
+                tk.Label(row, text="every", bg=PANEL, fg=MUTED, font=self.F(9)).pack(side="left")
+                vs["every"] = tk.StringVar(value=str(m.get("every") or 0))
+                tk.Entry(row, textvariable=vs["every"], width=5, bg=BG, fg=TEXT, insertbackground=TEXT,
+                         font=self.F(10)).pack(side="left", padx=4)
+                tk.Label(row, text="min until", bg=PANEL, fg=MUTED, font=self.F(9)).pack(side="left")
+                vs["until"] = tk.StringVar(value=m.get("until") or "close-60")
+                tk.Entry(row, textvariable=vs["until"], width=10, bg=BG, fg=TEXT, insertbackground=TEXT,
+                         font=self.F(10)).pack(side="left", padx=4)
+                tk.Label(row, text="(0 = run once)", bg=PANEL, fg=MUTED, font=self.F(9)).pack(side="left")
+                row = tk.Frame(box, bg=PANEL)
+                row.pack(fill="x", padx=8, pady=2)
                 tk.Label(row, text="Days", bg=PANEL, fg=TEXT, font=self.F(10), width=8, anchor="w").pack(side="left")
                 vs["days"] = {}
                 for d in sess.DAYS:
@@ -585,15 +599,16 @@ class ControlPanel:
                 desc = tk.Label(box, text="", bg=PANEL, fg=MUTED, font=self.F(9), anchor="w")
                 desc.pack(anchor="w", padx=8)
 
-                def show(*_, desc=desc, vs=vs):
+                def show(*_, desc=desc, vs=vs, nm=name):
                     try:
                         cur = {"at": vs["at"].get(), "when": vs["when"].get(),
-                               "days": [d for d, dv in vs["days"].items() if dv.get()]}
-                        sess.parse_at(cur["at"])
+                               "days": [d for d, dv in vs["days"].items() if dv.get()],
+                               "every": vs["every"].get().strip() or "0", "until": vs["until"].get()}
+                        cur = sess.validate_one(nm, cur)
                         desc.config(text="→ " + sess.describe(cur) + ("" if vs["enabled"].get() else "  (OFF)"), fg=MUTED)
                     except ValueError as e:
                         desc.config(text="⚠ " + str(e), fg=WARN)
-                for v in (vs["at"], vs["when"], vs["enabled"], *vs["days"].values()):
+                for v in (vs["at"], vs["when"], vs["enabled"], vs["every"], vs["until"], *vs["days"].values()):
                     v.trace_add("write", show)
                 show()
             row = tk.Frame(box, bg=PANEL)

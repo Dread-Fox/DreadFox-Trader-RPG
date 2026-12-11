@@ -1533,11 +1533,18 @@ function sessDescribe(r) {
   if (!/:/.test(r.at) && r.when !== "market open today") return `<span class="warn">⚠ a time from the open/close needs 'market open today'</span>`;
   const D = M.sessions.days, d = r.days.join() === D.slice(0, 5).join() ? "Mon-Fri" : r.days.length === 7 ? "every day" : r.days.join(", ");
   const w = {"market open today": "market days only", "market open tomorrow": "only before a market day", "any day": "even when the market is closed"}[r.when];
-  return `→ ${esc(t)}, ${esc(d)}, ${esc(w)}${r.enabled ? "" : " (OFF)"}`;
+  let tt = t; const ev = +(r.every || 0);
+  if (ev) {
+    if (!Number.isInteger(ev) || ev < 15 || ev > 240) return `<span class="warn">⚠ repeat every must be 0 (once) or 15-240 minutes</span>`;
+    const u = sessAt(r.until || "close-60"); if (!u) return `<span class="warn">⚠ until '${esc(r.until)}': use HH:MM (Mountain), or open±minutes / close±minutes</span>`;
+    if (!/:/.test(r.until || "close-60") && r.when !== "market open today") return `<span class="warn">⚠ an until time from the open/close needs 'market open today'</span>`;
+    tt = `every ${ev} min from ${t} until ${u}`;
+  }
+  return `→ ${esc(tt)}, ${esc(d)}, ${esc(w)}${r.enabled ? "" : " (OFF)"}`;
 }
 function sessionsHtml() {
   const S_ = M.sessions; let h = `<div class="small muted" style="margin-bottom:8px">When the Fox runs his loops. Scheduled sessions are booked every day at 00:05 MT (and again when you Save here).
-    <b>Time</b>: HH:MM Mountain, or minutes from the market's open/close (open-45, close+10: half days shift with it). <b>Runs on</b>: market days only, the evening before a market day (like Sunday's overnight session), or any day.
+    <b>Time</b>: HH:MM Mountain, or minutes from the market's open/close (open-45, close+10: half days shift with it). <b>Repeat</b>: run again every N minutes (15-240) until the until time, like the intraday check; a repeat within 10 minutes of another session is left out, and one is skipped while another run is still going. <b>Runs on</b>: market days only, the evening before a market day (like Sunday's overnight session), or any day.
     <b>May buy</b>: whether the run may open new trades (managing exits is always allowed). <b>Focus</b>: what the run is for; the Fox reads it at the start of the run.</div>`;
   for (const r of sessRows()) {
     const n = q(r.name), sch = r.kind === "scheduled";
@@ -1547,6 +1554,7 @@ function sessionsHtml() {
     if (sch) {
       h += `<div class="field"><label>Time</label><div><input type="text" value="${esc(r.at)}" style="max-width:120px" onchange="sessEdit(${n},'at',this.value.trim().toLowerCase());settings()"></div></div>
         <div class="field"><label>Runs on</label><div><select onchange="sessEdit(${n},'when',this.value);settings()">${S_.when.map(w => `<option ${w === r.when ? "selected" : ""}>${esc(w)}</option>`).join("")}</select></div></div>
+        <div class="field"><label>Repeat</label><div class="btns"><span class="small muted">every</span><input type="number" min="0" max="240" step="5" value="${+(r.every || 0)}" style="max-width:80px" onchange="sessEdit(${n},'every',Math.max(0, parseInt(this.value, 10) || 0));settings()"><span class="small muted">min until</span><input type="text" value="${esc(r.until || "close-60")}" style="max-width:120px" onchange="sessEdit(${n},'until',this.value.trim().toLowerCase());settings()"><span class="small muted">(0 = run once)</span></div></div>
         <div class="field"><label>Days</label><div class="btns">${S_.days.map(d => `<button class="sm tog ${r.days.includes(d) ? "on" : ""}" onclick="sessDay(${n},'${d}')">${d}</button>`).join("")}</div></div>
         <div class="small muted" style="margin:2px 0 6px">${sessDescribe(r)}</div>`;
     }

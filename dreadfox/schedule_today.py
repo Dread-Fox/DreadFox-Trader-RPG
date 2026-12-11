@@ -2,7 +2,9 @@
 
 Runs every day at 00:05 (dreadfox-scheduler.timer), and again whenever the user saves the Sessions page (--replan).
 Each scheduled session that runs today (its days, its "runs on" rule, enabled) becomes a one-shot transient systemd
-timer (systemd-run --user) named dreadfox-<session>-<YYYYMMDD>. Times are either a Mountain clock time or minutes
+timer (systemd-run --user) named dreadfox-<session>-<YYYYMMDD>; a repeating session (every N minutes, like the
+intraday check) gets one per run, dreadfox-<session>-<YYYYMMDD>-<HHMM>, and a repeat skips itself when another run is
+still going (DREADFOX_SKIP_IF_BUSY) instead of queueing behind it. Times are either a Mountain clock time or minutes
 from Robinhood's NYSE open/close (holidays: none of those; half days: they shift with the early close).
 The built-ins: premarket open-45, open open+10, preclose close-30, close close+10, overnight Sun 18:15 before a
 trading Monday. (The Warden's hunt has its own hourly timer, dreadfox-warden.timer.)
@@ -25,7 +27,7 @@ RUNNER = HERE / "run_fox.sh"
 def booked_today(day: date) -> list:
     """Today's booked session timers (dreadfox-<session>-<YYYYMMDD>.timer) that are still waiting."""
     out = subprocess.run(["systemctl", "--user", "list-units", "--all", "--plain", "--no-legend",
-                          f"dreadfox-*-{day:%Y%m%d}.timer"], capture_output=True, text=True).stdout
+                          f"dreadfox-*-{day:%Y%m%d}.timer", f"dreadfox-*-{day:%Y%m%d}-*.timer"], capture_output=True, text=True).stdout
     return [ln.split()[0] for ln in out.splitlines() if ln.strip()]
 
 
@@ -63,7 +65,9 @@ def main(argv):
             print(f"  dividend dates not refreshed: {type(e).__name__}: {e}")
     hours = rh.get_market_hours("XNYS", day.isoformat()) or {}
     nxt = rh.get_market_hours("XNYS", (day + timedelta(days=1)).isoformat()) or {}
-    plan = sessions.plan_day(game.cfg().get("sessions", {}), day, hours, nxt)
+    plan = sessions.plan_runs(game.cfg().get("sessions", {}), day, hours, nxt)
+    repeating = {n for n, m in sessions.normalize(game.cfg().get("sessions", {})).items()
+                 if isinstance(m, dict) and m.get("every")}
     if hours.get("is_open"):
         half = datetime.fromisoformat(hours["closes_at"].replace("Z", "+00:00")).astimezone(sessions.MT).hour < 13
         print(f"{day}: market open {datetime.fromisoformat(hours['opens_at'].replace('Z', '+00:00')).astimezone():%H:%M}"
@@ -82,15 +86,17 @@ def main(argv):
                             "Market closed today; resting in the den."], cwd=HERE.parent)
         return 0
     now = datetime.now().astimezone()
-    for s, t in plan.items():
+    for s, t in plan:
         line = f"  {s:10} {t:%Y-%m-%d %H:%M %Z}"
         if t <= now:
             print(line + "  (already past, skipped)")
             continue
         print(line)
         if not a.dry_run:
+            rep = s in repeating
             subprocess.run(["systemd-run", "--user", "--collect", f"--working-directory={HERE.parent}",
-                            f"--unit=dreadfox-{s}-{t:%Y%m%d}",
+                            f"--unit=dreadfox-{s}-{t:%Y%m%d}" + (f"-{t:%H%M}" if rep else ""),
+                            *(["--setenv=DREADFOX_SKIP_IF_BUSY=1"] if rep else []),
                             f"--on-calendar={t:%Y-%m-%d %H:%M:%S}",
                             "--timer-property=AccuracySec=1min",
                             f"--property=TimeoutStartSec=45min",

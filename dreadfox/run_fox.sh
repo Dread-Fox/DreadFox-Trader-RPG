@@ -12,7 +12,11 @@ TRIGGER="${2:-}"
 LOG="dreadfox/logs/raid-$(date +%F).log"
 PY=.venv/bin/python
 exec 9>dreadfox/state/run.lock
-flock -w 1800 9 || { echo "lock timeout ($SESSION)" >> "$LOG"; exit 1; }   # one run at a time
+if [ "${DREADFOX_SKIP_IF_BUSY:-0}" = 1 ]; then   # a repeat (every N min): another run is going, so skip this one
+  flock -w 120 9 || { echo "=== $(date '+%F %T') session=$SESSION skipped: another run is still going ===" >> "$LOG"; exit 0; }
+else
+  flock -w 1800 9 || { echo "lock timeout ($SESSION)" >> "$LOG"; exit 1; }   # one run at a time
+fi
 printf '{"session": "%s", "since": "%s", "pid": %s}' "$SESSION" "$(date -u +%FT%TZ)" "$$" > dreadfox/state/run_current.json
 trap 'rm -f dreadfox/state/run_current.json' EXIT                   # the app's Overview shows the running session
 DOC=dreadfox/FOX_RUN.md

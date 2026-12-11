@@ -14,6 +14,9 @@ A scheduled session:
         "HH:MM" = a Mountain clock time.
   days: the weekdays it may run on.
   when: "market open today" | "market open tomorrow" (e.g. Sunday evening before a trading Monday) | "any day".
+  every/until (optional): repeat the run every N minutes (15-240) from `at` until `until` (same forms as `at`),
+        e.g. the intraday check {"at": "open+30", "every": 30, "until": "close-60"}. every 0 = run once.
+        A repeat that falls within 10 minutes of another scheduled session is left out (that session covers it).
 """
 import re
 from datetime import date, datetime, timedelta
@@ -28,6 +31,8 @@ BUILTIN = ("premarket", "open", "preclose", "close", "overnight")    # retimed /
 TRIGGERED = ("event", "forge", "manual")                            # no time of their own
 RESERVED = set(BUILTIN) | set(TRIGGERED) | {"chat", "warden", "hunt", "web", "scheduler", "replan", "vtrail",
                                             "watcher", "tunnel", "fox"}
+MIN_EVERY, MAX_EVERY = 15, 240   # minutes between the runs of a repeating session
+CLASH_MIN = 10                   # a repeat this close to another scheduled session is left out
 NAME_RE = re.compile(r"^[a-z][a-z0-9]{1,19}$")
 AT_RE = re.compile(r"^(?:(open|close)\s*([+-])\s*(\d{1,3})|(\d{1,2}):(\d{2}))$")
 
@@ -58,6 +63,9 @@ def normalize(sessions: dict) -> dict:
             s.setdefault("at", DEFAULT_AT.get(name, "12:00"))
             s.setdefault("days", list(DEFAULT_DAYS.get(name, WEEKDAYS)))
             s.setdefault("when", DEFAULT_WHEN.get(name, "market open today"))
+            s.setdefault("every", 0)
+            if s["every"]:
+                s.setdefault("until", "close-60")
         out[name] = s
     return out
 
@@ -93,31 +101,57 @@ def validate(sessions: dict) -> dict:
             raise ValueError(f"session '{name}': buys must be on/off and focus must be text")
         if kind(name) == "triggered":
             continue
-        where, _ = parse_at(s["at"])
-        s["at"] = str(s["at"]).strip().lower().replace(" ", "")
         if not isinstance(s.get("enabled"), bool):
             raise ValueError(f"session '{name}': enabled must be on/off")
-        days = s.get("days")
-        if not isinstance(days, list) or not days or any(d not in DAYS for d in days):
-            raise ValueError(f"session '{name}': pick at least one day")
-        s["days"] = [d for d in DAYS if d in days]
-        if s.get("when") not in WHEN:
-            raise ValueError(f"session '{name}': runs on must be one of {', '.join(WHEN)}")
-        if where != "clock" and s["when"] != "market open today":
-            raise ValueError(f"session '{name}': a time from the open/close needs 'market open today'")
+        validate_one(name, s)
     return out
+
+
+def _say_at(at: str) -> str:
+    where, v = parse_at(at)
+    if where == "clock":
+        return f"{v[0]:02d}:{v[1]:02d} MT"
+    return f"{abs(v)} min {'before' if v < 0 else 'after'} the {where}" if v else f"at the {where}"
+
+
+def validate_one(name: str, s: dict) -> dict:
+    """A scheduled session's timing (at, days, when, every/until), checked and tidied in place. Raises ValueError."""
+    where, at_v = parse_at(s["at"])
+    s["at"] = str(s["at"]).strip().lower().replace(" ", "")
+    days = s.get("days")
+    if not isinstance(days, list) or not days or any(d not in DAYS for d in days):
+        raise ValueError(f"session '{name}': pick at least one day")
+    s["days"] = [d for d in DAYS if d in days]
+    if s.get("when") not in WHEN:
+        raise ValueError(f"session '{name}': runs on must be one of {', '.join(WHEN)}")
+    if where != "clock" and s["when"] != "market open today":
+        raise ValueError(f"session '{name}': a time from the open/close needs 'market open today'")
+    ev = s.get("every") or 0
+    if isinstance(ev, str) and ev.strip().isdigit():
+        ev = int(ev.strip())
+    if isinstance(ev, bool) or not isinstance(ev, int) or (ev and not MIN_EVERY <= ev <= MAX_EVERY):
+        raise ValueError(f"session '{name}': repeat every must be 0 (once) or {MIN_EVERY}-{MAX_EVERY} minutes")
+    s["every"] = ev
+    if ev:
+        s["until"] = str(s.get("until") or "close-60").strip().lower().replace(" ", "")
+        u_where, u_v = parse_at(s["until"])
+        if u_where != "clock" and s["when"] != "market open today":
+            raise ValueError(f"session '{name}': an until time from the open/close needs 'market open today'")
+        if u_where == where and u_v < at_v:
+            raise ValueError(f"session '{name}': until '{s['until']}' is before its time '{s['at']}'")
+    else:
+        s.pop("until", None)
+    return s
 
 
 def describe(s: dict) -> str:
     """'45 min before the open, Mon-Fri, market days' — for the pages and the Fox's prompt."""
     try:
-        where, v = parse_at(s.get("at", ""))
+        t = _say_at(s.get("at", ""))
+        if s.get("every"):
+            t = f"every {s['every']} min from {t} until {_say_at(s.get('until') or 'close-60')}"
     except ValueError:
         return "invalid time"
-    if where == "clock":
-        t = f"{v[0]:02d}:{v[1]:02d} MT"
-    else:
-        t = (f"{abs(v)} min {'before' if v < 0 else 'after'} the {where}" if v else f"at the {where}")
     days = s.get("days") or []
     d = ("Mon-Fri" if days == WEEKDAYS else "every day" if days == DAYS else ", ".join(days))
     w = {"market open today": "market days only", "market open tomorrow": "only before a market day",
@@ -130,11 +164,28 @@ def _utc(ts: str) -> datetime:
 
 
 def plan_day(sessions: dict, day: date, hours_today: dict | None, hours_tomorrow: dict | None, tz=None) -> dict:
-    """Pure: {name: local datetime} of the scheduled sessions that run on `day`.
+    """Pure: {name: local datetime} of the scheduled sessions that run on `day` (a repeating session: its first run).
     hours_*: Robinhood's market hours ({is_open, opens_at, closes_at}) for `day` and the next day."""
+    out = {}
+    for name, t in plan_runs(sessions, day, hours_today, hours_tomorrow, tz):
+        out.setdefault(name, t)
+    return out
+
+
+def plan_runs(sessions: dict, day: date, hours_today: dict | None, hours_tomorrow: dict | None, tz=None) -> list:
+    """Pure: every scheduled run on `day` as [(name, local datetime)], sorted by time. A repeating session gives
+    one run per `every` minutes from `at` to `until` (inclusive), minus repeats within CLASH_MIN minutes of another
+    session's run."""
     open_today = bool(hours_today and hours_today.get("is_open"))
     open_tomorrow = bool(hours_tomorrow and hours_tomorrow.get("is_open"))
-    out = {}
+
+    def when(at):
+        where, v = parse_at(at)
+        if where == "clock":
+            return datetime(day.year, day.month, day.day, v[0], v[1], tzinfo=MT).astimezone(tz)   # Mountain clock
+        return (_utc(hours_today["opens_at" if where == "open" else "closes_at"]) + timedelta(minutes=v)).astimezone(tz)
+
+    single, repeats = [], []
     for name, s in normalize(sessions).items():
         if name.startswith("_") or kind(name) != "scheduled" or not s.get("enabled", True):
             continue
@@ -144,15 +195,20 @@ def plan_day(sessions: dict, day: date, hours_today: dict | None, hours_tomorrow
            (s["when"] == "market open tomorrow" and not open_tomorrow):
             continue
         try:
-            where, v = parse_at(s["at"])
-        except ValueError:
+            t = when(s["at"])
+            every = int(s.get("every") or 0)
+            end = when(s.get("until") or "close-60") if every else t
+        except (ValueError, KeyError, TypeError):
             continue
-        if where == "clock":
-            t = datetime(day.year, day.month, day.day, v[0], v[1], tzinfo=MT).astimezone(tz)   # Mountain clock
-        else:
-            t = (_utc(hours_today["opens_at" if where == "open" else "closes_at"]) + timedelta(minutes=v)).astimezone(tz)
-        out[name] = t
-    return dict(sorted(out.items(), key=lambda kv: kv[1]))
+        if not every:
+            single.append((name, t))
+            continue
+        while t <= end:
+            repeats.append((name, t))
+            t += timedelta(minutes=every)
+    gap = timedelta(minutes=CLASH_MIN)
+    repeats = [(n, t) for n, t in repeats if not any(abs(t - t2) < gap for _, t2 in single)]
+    return sorted(single + repeats, key=lambda nt: nt[1])
 
 
 def runnable(sessions: dict) -> list:
