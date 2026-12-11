@@ -12,6 +12,8 @@ Triggers (settings in config.json -> "triggers"):
             Quick Strike targets are cancelled and the shares kept as holdings.
   windfall  rising prices opened room under the exposure ceiling (wards.py)
   Also: Brink Ward margin guard + daily loss limit (wards.py) and the Twilight Exit (twilight.py).
+  spell     an action spell the Fox cast on the user's command says to wake him (spell_rules.py); the watcher
+            also runs every action spell's sells / stops / buys itself on each poll
   scan      the sector scanner (every scanner.intraday.every_min in regular hours) found a strong new
             setup (score >= min_score) in a sector the War Council funds
 Also runs the Oath of the Iron Purse ratchet (dreadfox/ratchet.py) on every poll.
@@ -415,6 +417,12 @@ def main():
                 gadget_exec.tick(broker, positions, quotes, log=lambda m: print(f"watcher: {m}", flush=True))
             except Exception as e:
                 print(f"watcher: enchanted-item error {type(e).__name__}: {e}", flush=True)
+            try:                                   # action spells the Fox cast on the user's command
+                from dreadfox import spell_rules
+                pending += spell_rules.tick(broker, positions, quotes, log=lambda m: print(f"watcher: {m}", flush=True),
+                                            watchlist=lim["allowlist"])
+            except Exception as e:
+                print(f"watcher: spell error {type(e).__name__}: {e}", flush=True)
             # news on holdings / open raids wakes the Fox only with triggers.news_wakes_fox (off: the user,
             # 2026-12-02); otherwise the news desk keeps it and his next loop gets it (news.md --for-run)
             watch = set(positions) | {r["symbol"] for r in raids}

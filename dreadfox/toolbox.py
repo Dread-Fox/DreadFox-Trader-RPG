@@ -154,12 +154,22 @@ CATALOG = [
      "SPELL_ID on|off \"the user's words\"", "ON THE USER'S COMMAND (a Yes/No card): switch a spell (built-in or custom)", (C,)),
     ("Spells and skills", "dreadfox.spells set",
      "SPELL_ID KEY VALUE \"the user's words\"", "ON THE USER'S COMMAND (a Yes/No card): tune a built-in spell's number (e.g. brink_ward block_pct 8)", (C,)),
+    ("Spells and skills", "dreadfox.spells preview", "'<json>'",
+     "check a spell you drafted from the user's description: its plain words, the tickers it covers now, whether its "
+     "conditions hold on each and how often its strategy conditions held lately (run it before `spells create`)", (C,)),
     ("Spells and skills", "dreadfox.spells create",
-     "'<json>' \"the user's words\"", "ON THE USER'S COMMAND (a Yes/No card): cast a custom guard spell the broker enforces on every order: "
-     "{name, side buy|sell|both, tickers, sectors, window_et {from,to}, ONE of refuse / max_position_dollars / "
-     "max_position_pct, why}", (C,)),
+     "'<json>' \"the user's words\"", "ON THE USER'S COMMAND (a Yes/No card): cast ANY kind of spell the user described. "
+     "GUARD (the broker refuses orders): {kind guard, name, side buy|sell|both, tickers, sectors, window_et {from,to}, "
+     "when [conditions] (optional), ONE of refuse / max_position_dollars / max_position_pct, why}. ACTION (the watcher "
+     "acts by itself every poll): {kind action, name, targets holdings|watchlist, tickers, sectors, tf, when "
+     "[conditions, all must hold], then {do sell pct | trail pct trail_pct|auto | stop below_pct | buy dollars|"
+     "pct_of_equity | alert wake}, repeat daily|position|cooldown (+cooldown_min), max_per_day, hours "
+     "regular|extended, why}. Conditions: any strategy condition (compare / trend / named blocks: rsi_below, "
+     "pivot_bounce, fib_pullback, ... with tf), {block live_price, op, ind {...}, tf}, {block position, field "
+     "gain_pct|day_change_pct|value|weight_pct|shares|price, op, value}, {block account, field "
+     "day_change_pct|cash_pct|invested_pct|equity, op, value}, {block time, from, to, days}", (C,)),
     ("Spells and skills", "dreadfox.spells edit",
-     "CS-ID '<json>' \"the user's words\"", "ON THE USER'S COMMAND (a Yes/No card): replace a custom guard spell's rule", (C,)),
+     "CS-ID '<json>' \"the user's words\"", "ON THE USER'S COMMAND (a Yes/No card): replace a custom spell's rule (same format as create)", (C,)),
 
     # ---------------- inverse pairs and sizing ----------------
     ("Inverse pairs and sizing", "dreadfox.pairs status", "",

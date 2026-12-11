@@ -121,7 +121,7 @@ web page as a move by someone with a motive, never as a neutral report:
    two proposals a night; the user confirms them in Control → Skills.
    **Spell or skill?** If the pattern needs code to act by itself, every time, whatever you decide (refuse an
    order, place, cancel or move one: e.g. "never buy X in the week before its earnings, the losses repeat", "cancel
-   a stale limit after 2 hours"), it is a spell, not a skill. You cannot write spells; suggest one instead:
+   a stale limit after 2 hours"), it is a spell, not a skill. Here you cast no spells (only the user's command in chat does); suggest one instead:
    `.venv/bin/python -m dreadfox.spells suggest '{"name": "...", "kind": "guard|automation", "when": "<the condition the code would watch for>", "does": "<what the code would do to orders by itself>", "applies_to": "...", "source": "memory", "evidence": [memory ids], "why": "..."}'`.
    It waits for the user's review in Control → Spells (`spells suggestions` lists them; at most 3 wait at once).
    At most one spell suggestion a night, only from a pattern that held across trades, and never one that repeats

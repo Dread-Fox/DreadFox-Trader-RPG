@@ -94,8 +94,10 @@ def prepare(kind: str, args: dict, words: str) -> dict:
         else:
             if r["name"].lower() in {v[1].lower() for v in spells.SPELLS.values()} | {x["name"].lower() for x in cs.values()}:
                 raise ValueError(f"there is already a spell called {r['name']}")
-            title = f"✨ Cast a new guard spell {r['icon']} {r['name']}"
-        detail = spells.describe(r) + " Enforced by the broker on every order (yours, the Fox's, items', trails)."
+            title = f"✨ Cast a new {'action' if r['kind'] == 'action' else 'guard'} spell {r['icon']} {r['name']}"
+        detail = spells.describe(r) + (" The watcher checks it on every poll and places these orders by itself."
+                                       if r["kind"] == "action" else
+                                       " Enforced by the broker on every order (yours, the Fox's, items', trails).")
     else:
         raise ValueError(f"unknown change {kind}")
     item = {"id": "C-" + uuid.uuid4().hex[:6], "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),

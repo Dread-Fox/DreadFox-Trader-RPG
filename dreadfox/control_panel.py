@@ -646,12 +646,7 @@ class ControlPanel:
     def _spells(self, fr):
         from dreadfox import spells
         wrap = tkfont.Font(font=self.F(9)).measure("0") * 100
-        tk.Label(fr, text="Spells are code that acts by itself: the broker's guards and the watcher refuse, place or move "
-                          "orders whatever the Fox decides, on every order path (his own orders, virtual trailing "
-                          "orders, enchanted items). When you tell him to in chat, the Fox switches them, tunes their numbers "
-                          "and casts custom guard spells (your words are checked against your messages); otherwise "
-                          "he can only suggest new ones (below). "
-                          "Code that only gives the Fox numbers to weigh is a skill (Skills tab). Saved with Save.",
+        tk.Label(fr, text="Spells are code that acts by itself: the broker's guards and the watcher refuse, place or move orders whatever the Fox decides, on every order path (his own orders, virtual trailing orders, enchanted items). When you tell him to in chat, the Fox switches them, tunes their numbers and casts any kind of custom spell you describe: a guard (refuse or cap orders, optionally only while conditions hold) or an action (sell, trailing stop, raise the stop, buy or alert on your holdings or watchlist when its conditions hold). Each one waits for your Yes in the chat; every order an action spell places still passes every guard and the Oath. Code that only gives the Fox numbers to weigh is a skill (Skills tab). Saved with Save.",
                  bg=BG, fg=MUTED, font=self.F(9), justify="left", wraplength=wrap).pack(anchor="w", padx=10, pady=(10, 4))
         kind = None
         for sp in spells.listing(self.cfg):
@@ -687,10 +682,7 @@ class ControlPanel:
         wrap = tkfont.Font(font=self.F(9)).measure("0") * 100
         tk.Label(fr, text="— Suggested spells —", bg=BG, fg=GOLD, font=self.F(10, "bold")).pack(anchor="w", padx=10,
                                                                                               pady=(14, 2))
-        tk.Label(fr, text="The Fox suggests a spell when he finds a pattern in his memory that code should handle by "
-                          "itself, or when you talk one through with him. Nothing is saved as a spell until you "
-                          "review it here. Approve puts it on the to-build list: a spell is code, so it becomes real "
-                          "(with its own switch above) once it is built. Buttons here act at once.",
+        tk.Label(fr, text="When the Fox finds a pattern in his memory that code should handle by itself, or you ask for something custom spells can't express, he suggests a spell here. Nothing is saved as a spell until you review it. Approve puts it on the to-build list: it becomes real (with its own switch above) once it is built in code. Buttons here act at once.",
                  bg=BG, fg=MUTED, font=self.F(9), justify="left", wraplength=wrap).pack(anchor="w", padx=10, pady=(0, 4))
         rows = spells.suggestions()
         if not rows:

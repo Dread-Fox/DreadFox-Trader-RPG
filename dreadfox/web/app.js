@@ -1337,7 +1337,7 @@ function setCap(slot, j, v) {
 }
 // ---- Spells: the hard-coded powers; each switch is the setting the code reads (saved with Save) ----
 function spellsHtml() {
-  let h = `<div class="small muted" style="margin-bottom:8px">Spells are code that acts by itself: the broker's guards and the watcher refuse, place or move orders whatever the Fox decides, on every order path (his own orders, virtual trailing orders, enchanted items). When you tell him to in chat, the Fox switches them, tunes their numbers and casts custom guard spells (your words are checked against your messages); otherwise he can only suggest new ones (below). Code that only gives the Fox numbers to weigh is a skill (Skills tab). Saved with Save.</div>`, kind = null;
+  let h = `<div class="small muted" style="margin-bottom:8px">Spells are code that acts by itself: the broker's guards and the watcher refuse, place or move orders whatever the Fox decides, on every order path (his own orders, virtual trailing orders, enchanted items). When you tell him to in chat, the Fox switches them, tunes their numbers and casts any kind of custom spell you describe: a guard (refuse or cap orders, optionally only while conditions hold) or an action (sell, trailing stop, raise the stop, buy or alert on your holdings or watchlist when its conditions hold). Each one waits for your Yes in the chat; every order an action spell places still passes every guard and the Oath. Code that only gives the Fox numbers to weigh is a skill (Skills tab). Saved with Save.</div>`, kind = null;
   for (const sp of M.spells) {
     if (sp.kind !== kind) { kind = sp.kind; h += `<h2 class="sec">${esc(M.spell_kinds[kind])}</h2>`; }
     const v = sp.path in changes.values ? changes.values[sp.path][0] : sp.on, p = q(sp.path);
@@ -1352,7 +1352,7 @@ const SUG_ST = {waiting: ["warn", "waiting for your review"], approved: ["good",
                 built: ["good", "built"], rejected: ["muted", "rejected"]};
 function spellSugHtml() {
   const rows = M.spell_suggestions || [];
-  let h = `<h2 class="sec">Suggested spells</h2><div class="small muted" style="margin-bottom:8px">The Fox suggests a spell when he finds a pattern in his memory that code should handle by itself, or when you talk one through with him. Nothing is saved as a spell until you review it here. Approve puts it on the to-build list: a spell is code, so it becomes real (with its own switch above) once it is built. These buttons act at once.</div>`;
+  let h = `<h2 class="sec">Suggested spells</h2><div class="small muted" style="margin-bottom:8px">When the Fox finds a pattern in his memory that code should handle by itself, or you ask for something custom spells can't express, he suggests a spell here. Nothing is saved as a spell until you review it. Approve puts it on the to-build list: it becomes real (with its own switch above) once it is built in code. Buttons here act at once.</div>`;
   if (!rows.length) return h + `<div class="card muted">No suggestions yet. Ask the Fox in chat for a spell, or he will suggest one when his memory shows a pattern that needs code.</div>`;
   for (const x of rows) {
     const id = q(x.id), [cls, label] = SUG_ST[x.status] || ["muted", x.status];

@@ -23,18 +23,22 @@ it goes on the to-build list for whoever changes the code, and becomes a real sp
   python -m dreadfox.spells suggest '<json>'        the Fox suggests a spell (waits for the user's review)
   python -m dreadfox.spells built SUG-ID SPELL_ID   mark an approved suggestion as built (after the code change)
 
-On the user's command (the user's rule, 2026-12-09): when the user tells him to in chat, the Fox switches spells on
-and off, tunes their numbers, and creates or edits CUSTOM GUARD SPELLS; each waits as a card in the chat until the
-user presses Yes (dreadfox/confirmations.py). Each action quotes the
-user's words, and dreadfox/command.py checks they are really in the user's recent chat messages. A custom guard spell
-is a rule the broker's guard enforces on every order (the Fox's, enchanted items', virtual trailing orders): it
-refuses matching orders, or buys that would take a position past a cap. Spells that place or move orders by
-themselves are code: those still go through suggest -> the user's review -> built.
+On the user's command (the user's rules, 2026-12-09 and 2026-12-10): when the user tells him to in chat, the Fox
+switches spells on and off, tunes their numbers, and creates or edits ANY KIND of custom spell from the user's own
+description; each waits as a card in the chat until the user presses Yes (dreadfox/confirmations.py). Each action
+quotes the user's words, and dreadfox/command.py checks they are really in the user's recent chat messages. A custom
+spell is a RULE (dreadfox/spell_rules.py has the format), never code: a guard the broker's guard enforces on every
+order (refuse matching orders, or buys past a cap, optionally only while conditions hold), or an action the watcher
+runs by itself on every poll (sell, trailing stop, raise the stop, buy, or alert, on every holding or watchlist
+ticker whose conditions hold: strategy conditions such as pivots, Fibonacci, RSI, position and account facts,
+time). Every order an action spell places passes the broker's guards and the Oath. Only what the rule format can't
+express still goes through suggest -> the user's review -> built in code.
 ("WORDS" = the user's words from chat, quoted exactly):
   python -m dreadfox.spells switch SPELL_ID on|off "WORDS"
   python -m dreadfox.spells set SPELL_ID KEY VALUE "WORDS"      a number of the spell's (e.g. brink_ward block_pct 8)
-  python -m dreadfox.spells create '<json>' "WORDS"             a custom guard spell (format: CUSTOM_FORMAT below)
-  python -m dreadfox.spells edit CS-ID '<json>' "WORDS"         replace a custom guard spell's rule
+  python -m dreadfox.spells preview '<json>'                    what a spell would do (plain words, tickers, now)
+  python -m dreadfox.spells create '<json>' "WORDS"             a custom spell, guard or action (dreadfox/spell_rules.py)
+  python -m dreadfox.spells edit CS-ID '<json>' "WORDS"         replace a custom spell's rule
 """
 import json
 import sys
@@ -73,7 +77,8 @@ SPELLS = {
                                "the watcher places the orders (every guard and the Oath still apply)"),
 }
 KINDS = {"guard": "Guards (block, force or move orders)", "automation": "Automations (code trades by itself)",
-         "custom": "Custom guards (made on your command; the broker refuses matching orders)"}
+         "custom": "Custom guards (made on your command; the broker refuses matching orders)",
+         "custom_action": "Custom actions (made on your command; the watcher acts by itself)"}
 
 
 def _get(c: dict, path: str):
@@ -97,20 +102,20 @@ def listing(c: dict | None = None) -> list:
     c = c or game.cfg()
     rows = [{"id": k, "icon": v[0], "name": v[1], "kind": v[2], "path": v[3], "desc": v[4], "enforced_by": v[5],
              "on": _get(c, v[3])} for k, v in SPELLS.items()]
-    for k, r in _custom(c).items():
-        rows.append({"id": k, "icon": r.get("icon") or "🔮", "name": r["name"], "kind": "custom",
+    for k, r in sorted(_custom(c).items(), key=lambda kv: kv[1].get("kind") == "action"):
+        act = r.get("kind") == "action"
+        rows.append({"id": k, "icon": r.get("icon") or "🔮", "name": r["name"], "kind": "custom_action" if act else "custom",
                      "path": f"custom_spells.{k}.enabled", "desc": describe(r),
-                     "enforced_by": "broker guard refuses matching orders (every order path)"
+                     "enforced_by": ("the watcher checks it every poll and places the orders itself (every guard and "
+                                     "the Oath still apply)" if act else
+                                     "broker guard refuses matching orders (every order path)")
                      + (f" · made by the Fox on your command: “{r['user_words'][:120]}”" if r.get("user_words") else ""),
                      "on": bool(r.get("enabled", True))})
     return rows
 
 
 # ---------------- custom guard spells (the Fox makes them on the user's command) ----------------
-CUSTOM_FORMAT = ('{"name": "...", "side": "buy"|"sell"|"both", "tickers": [...], "sectors": [...] (empty = all), '
-                 '"window_et": {"from": "HH:MM", "to": "HH:MM"} (optional: only then), then ONE effect: '
-                 '"refuse": true (refuse matching orders) | "max_position_dollars": N | "max_position_pct": N '
-                 '(% of account value; buys past it are refused), "why": "..."}')
+CUSTOM_FORMAT = "see dreadfox/spell_rules.py (guards and actions, with conditions)"
 
 
 def _custom(c: dict | None = None) -> dict:
@@ -118,60 +123,14 @@ def _custom(c: dict | None = None) -> dict:
 
 
 def describe(r: dict) -> str:
-    who = ", ".join(r.get("tickers") or []) or ""
-    if r.get("sectors"):
-        who = (who + "; " if who else "") + "sectors " + ", ".join(r["sectors"])
-    who = who or "every ticker"
-    side = {"buy": "buys", "sell": "sells", "both": "orders"}[r.get("side", "buy")]
-    win = r.get("window_et")
-    when = f" between {win['from']} and {win['to']} ET" if win else ""
-    if r.get("max_position_dollars") is not None:
-        eff = f"Buys that would take a position past ${float(r['max_position_dollars']):,.0f} are refused"
-    elif r.get("max_position_pct") is not None:
-        eff = f"Buys that would take a position past {float(r['max_position_pct']):g}% of account value are refused"
-    else:
-        eff = f"{side.capitalize()} are refused"
-    return f"{eff} ({who}{when})." + (f" Why: {r['why']}" if r.get("why") else "")
-
-
-def _hhmm(x) -> str:
-    x = str(x or "").strip()
-    h, _, m = x.partition(":")
-    if not (h.isdigit() and m.isdigit() and 0 <= int(h) < 24 and 0 <= int(m) < 60):
-        raise ValueError(f"times are HH:MM (ET), not {x!r}")
-    return f"{int(h):02d}:{int(m):02d}"
+    from dreadfox import spell_rules
+    return spell_rules.describe(r)
 
 
 def validate_custom(p: dict) -> dict:
-    if not isinstance(p, dict):
-        raise ValueError("a custom spell is a JSON object: " + CUSTOM_FORMAT)
-    name = str(p.get("name", "")).strip()
-    if not 3 <= len(name) <= 80:
-        raise ValueError("name: 3-80 characters")
-    side = p.get("side", "buy")
-    if side not in ("buy", "sell", "both"):
-        raise ValueError("side: buy, sell or both")
-    out = {"name": name, "side": side, "enabled": bool(p.get("enabled", True)),
-           "tickers": sorted({str(t).upper().strip() for t in p.get("tickers") or [] if str(t).strip()}),
-           "sectors": sorted({str(t).strip() for t in p.get("sectors") or [] if str(t).strip()}),
-           "why": str(p.get("why", "")).strip()[:600], "icon": str(p.get("icon") or "🔮")[:4]}
-    if p.get("window_et"):
-        w = p["window_et"]
-        out["window_et"] = {"from": _hhmm(w.get("from")), "to": _hhmm(w.get("to"))}
-    effects = [k for k in ("refuse", "max_position_dollars", "max_position_pct") if p.get(k) not in (None, False)]
-    if len(effects) != 1:
-        raise ValueError("give exactly one effect: refuse, max_position_dollars or max_position_pct")
-    e = effects[0]
-    if e == "refuse":
-        out["refuse"] = True
-    else:
-        if side == "sell":
-            raise ValueError("a position cap limits buys: use side buy")
-        v = float(p[e])
-        if v <= 0 or (e == "max_position_pct" and v > 1000):
-            raise ValueError(f"{e} must be a positive number")
-        out[e] = v
-    return out
+    """Any kind of spell the user described: a guard or an action (dreadfox/spell_rules.py)."""
+    from dreadfox import spell_rules
+    return spell_rules.validate(p)
 
 
 def _in_window(w: dict | None, now=None) -> bool:
@@ -188,7 +147,7 @@ def custom_block(symbol: str, side: str, qty: float, price: float, held_qty=None
     c = c or game.cfg()
     sym = symbol.upper()
     for k, r in _custom(c).items():
-        if not r.get("enabled", True) or r.get("side", "buy") not in (side, "both"):
+        if not r.get("enabled", True) or r.get("kind", "guard") != "guard" or r.get("side", "buy") not in (side, "both"):
             continue
         if r.get("tickers") and sym not in r["tickers"]:
             continue
@@ -196,6 +155,10 @@ def custom_block(symbol: str, side: str, qty: float, price: float, held_qty=None
             continue
         if not _in_window(r.get("window_et"), now):
             continue
+        if r.get("when"):                               # only while its conditions hold
+            from dreadfox import spell_rules
+            if not spell_rules.guard_holds(r, sym, price, held_qty, equity, now):
+                continue
         tag = f"{r.get('icon') or '🔮'} spell {r['name']} ({k})"
         if r.get("refuse"):
             return f"{tag}: {describe(r)}"
@@ -443,6 +406,13 @@ def main(argv):
                 print(f"{x['status']:9} {x['id']}  {x['name']}  when: {x['when']}  does: {x['does']}")
         elif argv[0] == "suggest":
             print(json.dumps(suggest(json.loads(argv[1])), indent=1, ensure_ascii=False))
+        elif argv[0] == "preview":
+            from dreadfox import spell_rules
+            try:
+                import rh_individual.broker as broker
+            except Exception:
+                broker = None
+            print(spell_rules.preview(json.loads(argv[1]), broker))
         elif argv[0] in ("switch", "set", "create", "edit"):
             from dreadfox import confirmations as cf
             if argv[0] == "switch":
