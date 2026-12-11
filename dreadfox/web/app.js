@@ -1354,6 +1354,7 @@ async function settings(reload = false, top = null) {
   else if (sub === "Levels") h += levelsHtml();
   else if (sub === "Brain") h += brainHtml();
   else if (sub === "Robinhood") h += robinhoodHtml();
+  else if (sub === "Packs") h += packsHtml();
   else if (sub === "Sessions") h += sessionsHtml();
   else if (sub === "Spells") h += spellsHtml();
   else if (sub === "Skills") h += skillsHtml();
@@ -1646,6 +1647,29 @@ async function pollLogin() {
 
 // ---- Robinhood: the broker link (the same as Control → Robinhood in the desktop app; both use rh_link) ----
 let RH = null;
+// ---- Packs: share spells, skills and enchanted items (the same as the desktop app's Control → Packs) ----
+function packsHtml() {
+  return `<div class="card"><h2>Packs: share spells, skills and enchanted items</h2>
+    <div class="small muted" style="margin-bottom:8px">A pack holds your custom spells, your skills, your crowned and ON enchanted items (with their backtests) and the tickers and inverse pairs they use. Never your logins, account numbers, trades, memory, chat or standing orders.
+      Importing adds only what this install doesn't have yet and never changes what it has. <b>Everything arrives switched OFF</b>: spells off, skills off, items crowned but off, tickers with trading off. Nothing trades until you switch it on (Spells, Skills, Inventory, Sectors).</div>
+    <div class="field"><label>Import from</label><div><input id="packsrc" type="text" value="${esc(M.pack_url || "")}" autocapitalize="none"></div></div>
+    <div class="small muted">A file path on this PC or a link. The link already filled in is the owner's published pack (GitHub Release).</div>
+    <div class="btns" style="margin-top:8px"><button class="primary" onclick="packAct('import')">Import</button>
+      <button onclick="packAct('export')">Export my pack</button><a class="small" href="/api/pack" download="dreadfox-pack.json">Download my pack</a></div>
+    <div id="packout" class="small" style="margin-top:8px"></div></div>`;
+}
+async function packAct(what) {
+  if (what === "import" && !confirm("Add this pack's spells, skills, items and tickers to this install? Everything arrives switched OFF, and nothing you already have is changed.")) return;
+  const o = $("#packout"); o.innerHTML = `<span class="muted">${what === "import" ? "Importing" : "Exporting"}…</span>`;
+  try {
+    const r = await post("pack/" + what, what === "import" ? {src: $("#packsrc").value.trim()} : {});
+    if (r.added) {
+      const a = r.added, sk = Object.values(r.skipped).reduce((n, v) => n + v.length, 0);
+      o.textContent = `Import: added ${a.spells.length} spell(s), ${a.skills.length} skill(s), ${a.items.length} item(s), ${a.tickers.length} ticker(s), ${a.pairs.length} pair(s), all switched off${sk ? `; already here: ${sk}` : ""}`;
+      M = await get("settings");
+    } else o.textContent = `Exported: ${r.path} (${r.spells.length} spell(s), ${r.skills.length} skill(s), ${r.items.length} item(s), ${r.tickers.length} ticker(s), ${r.pairs.length} pair(s))`;
+  } catch (e) { o.innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+}
 function robinhoodHtml() {
   setTimeout(rhCard, 0);
   return `<div class="card" id="rhcard"><span class="muted">checking the Robinhood link…</span></div>

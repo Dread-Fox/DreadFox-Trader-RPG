@@ -336,7 +336,8 @@ def settings_model() -> dict:
                       "status": brain.claude_status(), "claude_account": b.get("claude_account", {})},
             "assets": assets, "sector_groups": cp.sector_groups(c), "exdiv": _exdiv(c), "item_types": list(c.get("item_types", {})),
             "slots": slots, "levels": c.get("levels", []), "unconfirmed": len(unconf),
-            "sessions": sessions_model(c), "spells": spell_rows, "spell_kinds": spells_mod.KINDS,
+            "sessions": sessions_model(c), "pack_url": __import__("dreadfox.pack", fromlist=["RELEASE_URL"]).RELEASE_URL,
+            "spells": spell_rows, "spell_kinds": spells_mod.KINDS,
             "skills": skills_mod.ranked(), "skill_layers": dict(skills_mod.LAYERS),
             "spell_suggestions": spells_mod.suggestions()}
 
@@ -440,6 +441,9 @@ def act(path: str, body: dict) -> dict:
     if path == "hunt":
         syms = str(body.get("tickers", "")).replace(",", " ").split()
         return {"ok": True, "message": actions.hunt_now(str(body.get("mode", "missing")), syms)}
+    if path in ("pack/export", "pack/import"):          # Control → Packs (dreadfox/pack.py)
+        from dreadfox import pack
+        return pack.export() if path == "pack/export" else pack.import_(str(body.get("src") or pack.RELEASE_URL))
     if path == "settings/save":
         return save_settings(body)
     if path == "universe/add":
@@ -920,6 +924,7 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/job": lambda: JOBS.get(q.get("id", ""), {"state": "unknown"}),
                 "/api/hunt_pending": lambda: __import__("dreadfox.warden_study", fromlist=["pending"]).pending(),
                 "/api/accounts": lambda: accounts_view(),
+                "/api/pack": lambda: __import__("dreadfox.pack", fromlist=["build"]).build(),   # Packs: download
                 "/api/robinhood": lambda: __import__("dreadfox.rh_link", fromlist=["info"]).info(),
                 "/api/setup": lambda: __import__("dreadfox.first_setup", fromlist=["status"]).status(),
                 "/api/robinhood/login": lambda: __import__("dreadfox.rh_link", fromlist=["login_poll"]).login_poll(

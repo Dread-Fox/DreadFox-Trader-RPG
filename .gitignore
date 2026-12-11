@@ -7,6 +7,15 @@ __pycache__/
 # private per-machine settings (account numbers, ntfy topics)
 local.json
 
+# each install's own settings, tickers, skills and spells (blank ones ship in dreadfox/defaults/; share yours as a
+# pack: python -m dreadfox.pack export)
+dreadfox/config.json
+dreadfox/skills.json
+dreadfox/universe.csv
+dreadfox/spell_suggestions.json
+dreadfox/*.json.tmp
+dreadfox/universe.tmp
+
 # live "save game" / runtime data (stays on the machine)
 dreadfox/journal.jsonl
 dreadfox/memory.db

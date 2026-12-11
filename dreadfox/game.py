@@ -25,6 +25,24 @@ HERE = Path(__file__).resolve().parent
 CONFIG = HERE / "config.json"
 JOURNAL = HERE / "journal.jsonl"
 STATE = HERE / "state"
+DEFAULTS = HERE / "defaults"
+# Each install's own settings, skills and tickers (not in git; the repo ships blank ones in dreadfox/defaults/,
+# copied here the first time; someone else's spells, skills and items come in a pack: dreadfox/pack.py).
+OWN_FILES = ("config.json", "skills.json", "universe.csv", "spell_suggestions.json")
+
+
+def ensure_files() -> list:
+    """Copy each missing per-install file from dreadfox/defaults/ (a new install). Returns the names copied."""
+    import shutil
+    made = []
+    for name in OWN_FILES:
+        if not (HERE / name).exists() and (DEFAULTS / name).exists():
+            shutil.copyfile(DEFAULTS / name, HERE / name)
+            made.append(name)
+    return made
+
+
+ensure_files()
 
 
 def cfg() -> dict:

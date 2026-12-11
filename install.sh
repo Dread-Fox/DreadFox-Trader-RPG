@@ -46,7 +46,7 @@ cd "$APP"
 .venv/bin/pip install -q --upgrade pip
 .venv/bin/pip install -q -r requirements.txt
 PY="$APP/.venv/bin/python"
-"$PY" -c 'from dreadfox import first_setup; first_setup.ensure_local()'      # private settings file, alert topic
+"$PY" -c 'from dreadfox import game, first_setup; game.ensure_files(); first_setup.ensure_local()'   # blank settings, tickers and skills of its own; private settings file, alert topic
 if [ "$FRESH" = 1 ]; then                       # nothing trades until the user presses Resume
   printf 'paused by the installer %s: press Control → Resume trading when ready\n' "$(date -Is)" > dreadfox/KILL
 fi

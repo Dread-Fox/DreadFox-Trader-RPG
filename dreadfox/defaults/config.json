@@ -1,0 +1,917 @@
+{
+  "mode": "live",
+  "start_hp": 2000,
+  "strategy": {
+    "dip_pct_below_20d_high": 5.0,
+    "require_close_above_prior_high": true,
+    "initial_stop_pct": 3.0,
+    "trail_trigger_pct": 6.0,
+    "trail_pct": 3.0,
+    "time_stop_days": 10,
+    "enabled": true
+  },
+  "sizing": {
+    "position_pct_of_hp": 20.0,
+    "wounded_multiplier": 0.5,
+    "_note": "per-order budget = position_pct_of_hp of HP (x wounded_multiplier), also capped by the sector's War Council budget and the exposure ceiling",
+    "allow_margin": true,
+    "_margin_note": "buys may use margin buying power, capped by the exposure ceiling (250% of HP) and each sector's War Council budget. Interest: 5.25%/yr above $1,000 (Robinhood app, 2026-11-26).",
+    "margin_borrow_limit": null
+  },
+  "health": {
+    "wounded_drawdown_pct": 10.0,
+    "critical_drawdown_pct": 20.0
+  },
+  "xp": {
+    "clean_trade": 10,
+    "per_r": 20,
+    "r_clip": 3.0,
+    "disciplined_stop": 5,
+    "rule_break": -100
+  },
+  "levels": [
+    {
+      "level": 1,
+      "title": "Apprentice of the Counting-House"
+    },
+    {
+      "level": 2,
+      "title": "Cutpurse"
+    },
+    {
+      "level": 3,
+      "title": "Outlaw"
+    },
+    {
+      "level": 4,
+      "title": "Sheriff-Bane"
+    },
+    {
+      "level": 5,
+      "title": "Legend of the Wood"
+    }
+  ],
+  "starting_grounds": {},
+  "level_curve": {
+    "first_threshold": 4000.0,
+    "step_growth": 1.5,
+    "demotion_buffer_pct": 15.0,
+    "_note": "L2 at first_threshold; each later step = previous step x step_growth. Based on REALIZED capital."
+  },
+  "promotion_gates": {
+    "min_closed_trades_at_level": 5,
+    "max_rule_breaks_at_level": 0,
+    "require_healthy": true
+  },
+  "memory": {
+    "budget_tokens": 8000,
+    "caps": {
+      "doctrine": 20,
+      "lesson": 100,
+      "pattern": 50,
+      "handoff_words": 300
+    },
+    "half_life_days": 60,
+    "archive_below_score": 0.05,
+    "compress_episodes_after_days": 90,
+    "review_confidence_factor": 0.7,
+    "pattern_to_lesson": {
+      "min_evidence": 5,
+      "min_confidence": 0.6
+    },
+    "doctrine_proposal": {
+      "min_evidence": 15,
+      "min_confidence": 0.75
+    }
+  },
+  "_universe_file": "universe.csv  (sectors/tickers the user has scoped; unlocks need user approval)",
+  "sessions": {
+    "_note": "Control -> Sessions. Scheduled sessions are booked every day at 00:05 MT by the scheduler; at = HH:MM (Mountain) or open/close +- minutes; days; when = market open today / market open tomorrow / any day; entries = may buy; focus = what the run is for (shown to the Fox). event/forge/manual are triggered, not timed.",
+    "premarket": {
+      "entries": false,
+      "focus": "overnight news & filings, pre-market moves on held/unlocked tickers, plan the day",
+      "enabled": true,
+      "at": "open-45",
+      "days": [
+        "Mon",
+        "Tue",
+        "Wed",
+        "Thu",
+        "Fri"
+      ],
+      "when": "market open today"
+    },
+    "open": {
+      "entries": false,
+      "focus": "how the open went: gaps, goal reached -> trailing, stops intact",
+      "enabled": true,
+      "at": "open+10",
+      "days": [
+        "Mon",
+        "Tue",
+        "Wed",
+        "Thu",
+        "Fri"
+      ],
+      "when": "market open today"
+    },
+    "preclose": {
+      "entries": true,
+      "focus": "main entry window: dip+bounce candidates, debate, raid",
+      "enabled": true,
+      "at": "close-30",
+      "days": [
+        "Mon",
+        "Tue",
+        "Wed",
+        "Thu",
+        "Fri"
+      ],
+      "when": "market open today"
+    },
+    "close": {
+      "entries": false,
+      "focus": "reconcile fills, memory episodes/patterns, handoff; Fridays consolidate",
+      "enabled": true,
+      "at": "close+10",
+      "days": [
+        "Mon",
+        "Tue",
+        "Wed",
+        "Thu",
+        "Fri"
+      ],
+      "when": "market open today"
+    },
+    "event": {
+      "entries": true,
+      "focus": "respond to the trigger: reassess the affected ticker, manage per rules, record news; entries allowed if the plan lists a candidate"
+    },
+    "forge": {
+      "entries": false,
+      "focus": "evening, after the Warden's hunt: read his notes and blueprints, crown the most effective strategy per ticker (backtest evidence, no paper trial), deploy/recall, tune his rules and settings"
+    },
+    "overnight": {
+      "entries": true,
+      "focus": "Sunday evening in Robinhood's 24 Hour Market: weekend news, limit buys/sells at half size, change/cancel orders, deploy/recall enchanted items before Monday",
+      "enabled": true,
+      "at": "18:15",
+      "days": [
+        "Sun"
+      ],
+      "when": "market open tomorrow"
+    },
+    "manual": {
+      "entries": true,
+      "focus": "started by the user from the app: a full trading loop on demand (news, holdings, enchanted items, virtual trails, plan, trades the rules call for)"
+    }
+  },
+  "triggers": {
+    "poll_quotes_sec": 60,
+    "poll_news_sec": 300,
+    "news_wakes_fox": false,
+    "active_hours_et": [
+      "04:00",
+      "20:00"
+    ],
+    "move_from_prev_close_pct": 3.0,
+    "move_step_pct": 2.0,
+    "position_pnl_marks_pct": [
+      5.0,
+      10.0
+    ],
+    "near_stop_pct": 1.0,
+    "min_minutes_between_event_runs": 15,
+    "cooldown_minutes_per_trigger": 30,
+    "max_event_runs_per_day": 12
+  },
+  "leveraged_exit": {
+    "enabled": true,
+    "applies_to": "leveraged ETFs without 24h trading",
+    "cutoff_mt": "18:00",
+    "scale_out_start_mt": "14:00",
+    "min_gain_pct": 0.0,
+    "price_band": "mid_to_ask",
+    "final_sweep_minutes": 10,
+    "ask_before_loss": true,
+    "no_reply_default": "hold",
+    "ask_minutes_before_cutoff": 30,
+    "_note": "Twilight Exit: profitable leveraged/inverse ETFs without 24h trading are sold before the cutoff (staggered above market, then a final sweep toward the bid, never below cost); at a loss the user is asked in the app; no reply = hold (the Oath)"
+  },
+  "orderbook": {
+    "use_for_exits": true,
+    "use_for_entries": true,
+    "window_pct": 1.0,
+    "ignore_levels_below_pct_of_largest": 5.0,
+    "seller_heavy_entry": "half_size_lower_in_spread"
+  },
+  "exposure": {
+    "max_total_invested_pct": 300.0,
+    "mode": "dynamic_sector_weights",
+    "_note": "total exposure ceiling (% of account value); >100 uses margin. Set to 250% by the user 2026-11-27 to cut margin use from ~340%."
+  },
+  "rotation": {
+    "auto_rotate": true,
+    "old_sector_must_be_in_gain": "every_position",
+    "indicators": [
+      "valid dip+bounce setup",
+      "20d relative strength beats old sector",
+      "price above 20d SMA",
+      "order book favors buyers"
+    ],
+    "require": "all"
+  },
+  "notifications": {
+    "channel": "ntfy",
+    "ntfy_topic": "from local.json",
+    "pushover_user": "",
+    "telegram_chat": "",
+    "reply_method": "ntfy_action_buttons",
+    "ntfy_reply_topic": "from local.json",
+    "ntfy_server": "https://ntfy.sh"
+  },
+  "slots": {
+    "weapon": {
+      "label": "Weapons",
+      "role": "single stocks",
+      "capacity_by_level": [
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "max_item_pct_of_ceiling": 35.0,
+      "max_total_pct_of_ceiling": 100.0
+    },
+    "amulet": {
+      "label": "Amulets",
+      "role": "dividend stocks",
+      "capacity_by_level": [
+        1,
+        2,
+        2,
+        3,
+        3
+      ]
+    },
+    "armor": {
+      "label": "Armor",
+      "role": "income ETFs",
+      "capacity_by_level": [
+        3,
+        3,
+        4,
+        4,
+        5
+      ]
+    },
+    "greaves": {
+      "label": "Greaves",
+      "role": "bond ETFs",
+      "capacity_by_level": [
+        1,
+        1,
+        2,
+        2,
+        3
+      ]
+    },
+    "shield": {
+      "label": "Shield",
+      "role": "commodity / broad ETFs",
+      "capacity_by_level": [
+        1,
+        2,
+        2,
+        3,
+        3
+      ]
+    },
+    "gauntlets": {
+      "label": "Gauntlets",
+      "role": "leveraged ETFs",
+      "capacity_by_level": [
+        1,
+        1,
+        2,
+        2,
+        3
+      ]
+    },
+    "helmet": {
+      "label": "Helmet",
+      "role": "inverse / hedge ETFs",
+      "capacity_by_level": [
+        1,
+        1,
+        1,
+        2,
+        2
+      ]
+    },
+    "_note": "Item type decides the slot; level decides how many of each slot are open. More items than slots = Encumbered: no new items of that type until one is sold.",
+    "_weight": "Weight (user, 2026-11-29): a slot may set max_item_pct_of_ceiling (one holding's value as a % of the exposure ceiling = equity x exposure.max_total_invested_pct) and max_total_pct_of_ceiling (all its holdings together). Over a limit = overweight: no new buys there, and the plan trims the excess by trailing stop when in profit (the Oath)."
+  },
+  "assets": {},
+  "dividends": {
+    "applies_to": "all holdings marked dividend",
+    "earn_xp": true,
+    "heal_hp_visual": true,
+    "xp_rule": "1 XP per $1 received (rounded)",
+    "xp_per_dollar": 1.0
+  },
+  "display": {
+    "mana_source": "buying_power_total",
+    "hp_cash_color": "green",
+    "mana_color": "blue",
+    "other_accounts": "shown separately",
+    "refresh": "hybrid",
+    "_mana_note": "mana = Robinhood buying power total (cash + margin available), from the connector's buying_power.buying_power. The connector's 'unleveraged_buying_power' is FUTURES buying power, not cash.",
+    "hp_bar_scale": "vs_peak_hp",
+    "mana_bar_scale": "vs_peak_mana",
+    "bar_segments": 40
+  },
+  "day_trading": {
+    "cap": null,
+    "note": "user (2026-11-26): no day-trade restrictions apply anymore",
+    "on_rejection": "stop scalping, Jidoka alert"
+  },
+  "web_game": {
+    "platform": "desktop app (Tk): dreadfox.app",
+    "world": "home den + sector map",
+    "trades_as": "quests/expeditions",
+    "battlefield": "per ticker: bulls (bids) vs bears (asks) from Level 2, live via robin_stocks (view only), a page of the desktop app",
+    "user_actions": [
+      "settings & controls",
+      "answer Fox questions",
+      "give quests",
+      "talk to the Fox"
+    ],
+    "access": "this PC only, in the desktop app (the browser version was retired 2026-11-27)",
+    "login": "none",
+    "art": "assistant-drawn placeholders"
+  },
+  "gadgets": {
+    "gate": "backtest evidence, the Fox confirms",
+    "build_rate": "at least 1 new gadget per day until the library is large",
+    "composition": "gadgets are combinable (permutations: e.g. entry + exit + filter gadgets)",
+    "live": {
+      "pct_of_hp": 5.0,
+      "trade_hours": "24h",
+      "extended_cost_bps": 10.0,
+      "weight_scaling": true,
+      "weight_mult_min": 0.25,
+      "weight_mult_max": 3.0,
+      "_note": "deployed gadgets are traded by the gadget watcher: each buy is at most pct_of_hp % of HP. trade_hours: regular, extended (+ pre-market 7:00-9:30 and after-hours 16:00-20:00 ET) or 24h (+ the overnight 24 Hour Market on tickers that have it); outside regular hours items use limit orders walked from the bid/ask midpoint (overnight: half size, spread limit), and the backtester fills them the same way at extended_cost_bps more per side",
+      "_sizing": "user (2026-12-09): no limit on open item trades. A buy on a ticker of an active inverse pair is sized from that ticker's share of the pair budget (pair_trading); any other item buy is pct_of_hp % of HP x the War Council weight; both x the item's backtest conviction (pair_trading.conviction_mult)"
+    },
+    "_gate": "no paper trial: a challenger that clears the evidence bar is crowned by the Fox in his forge"
+  },
+  "locked_settings": {
+    "_note": "user-only: the Fox and gadgets can never change these; in chat the Fox may only propose a change, applied when the user clicks Apply in the widget",
+    "paths": [
+      "exposure",
+      "strategy.initial_stop_pct",
+      "leveraged_exit",
+      "day_trading",
+      "kill_switch",
+      "locked_settings",
+      "warden.study.min_trades",
+      "warden.study.min_oos_trades",
+      "warden.study.beat_by",
+      "daily_loss_limit",
+      "slots",
+      "item_types",
+      "iron_purse",
+      "brain",
+      "gadgets.gate",
+      "universe",
+      "warden.study.stuck_weight",
+      "warden.study.max_open_loss_pct",
+      "level_ups",
+      "sessions",
+      "brink_ward",
+      "strategy.enabled",
+      "sector_weights.enabled",
+      "scanner.enabled",
+      "dividend_capture.enabled",
+      "scalping.enabled",
+      "scalping.autopilot",
+      "patience.enabled",
+      "patience.plan_enabled",
+      "gadgets.live.trade_hours",
+      "gadgets.live.extended_cost_bps",
+      "overnight.allow_direct_limits",
+      "pair_trading",
+      "custom_spells"
+    ],
+    "_unlocked_2026_12_09": "user (2026-12-09): give the Fox more editing privileges within reason. Unlocked for him: item sizing (gadgets.live.pct_of_hp, max_open, weight_scaling, weight_mult_min/max), overnight order tuning (size, spread, walk, wait, vtrail width) and his own War Council tilt range. Still the user's: the exposure ceiling, the Oath, the wards, Twilight Exit, the kill switch, the item evidence bar, skill on/off switches, the brain, sessions, slots and level-ups."
+  },
+  "loss_review": {
+    "required": true,
+    "rule": "after every losing close (raid, scalp or gadget): analyze why, record a memory episode + lesson/pattern on how to reduce the risk, cite the trade id"
+  },
+  "scalping": {
+    "enabled": true,
+    "tuned_by": "fox",
+    "start_profile": {
+      "take_profit_pct": 0.5,
+      "max_pct_of_hp_per_scalp": 10.0,
+      "max_scalps_per_day": 10,
+      "liquid_only": true,
+      "vwap_touch_pct": 0.15,
+      "lookback_days": 5
+    },
+    "bounds": "Oath holds: no stop; exits only at the take-profit limit; unfilled at eod_cancel_et -> kept as a holding",
+    "label": "Quick Strikes",
+    "top_sectors": 3,
+    "min_hit_rate": 0.6,
+    "min_touches": 3,
+    "min_price": 5,
+    "min_avg_volume": 1000000,
+    "every_min": 5,
+    "eod_cancel_et": "15:50",
+    "_executor": "fox = the watcher wakes the Fox to take a ready Quick Strike (Warden reviews; slower); watcher = the watcher places it at once by the rules (no debate)",
+    "autopilot": false
+  },
+  "daily_loss_limit": {
+    "pct_of_hp": 5.0,
+    "scope": "realized + open losses today",
+    "on_hit": "no new trades until next day; exits/stops still work; alert user",
+    "_note": "equity change since the day's first watcher poll; on hit no new buys today (exits and stops still work) + alert",
+    "enabled": false
+  },
+  "item_types": {
+    "stock": {
+      "label": "Blade (single stock)",
+      "slot": "weapon"
+    },
+    "dividend_stock": {
+      "label": "Charm (dividend stock)",
+      "slot": "amulet"
+    },
+    "income_etf": {
+      "label": "Mail (income ETF)",
+      "slot": "armor"
+    },
+    "bond_etf": {
+      "label": "Greaves (bond ETF)",
+      "slot": "greaves"
+    },
+    "fund": {
+      "label": "Shield (commodity/broad ETF)",
+      "slot": "shield"
+    },
+    "leveraged": {
+      "label": "Gauntlets (leveraged ETF)",
+      "slot": "gauntlets"
+    },
+    "hedge": {
+      "label": "Helm (inverse / hedge ETF)",
+      "slot": "helmet"
+    }
+  },
+  "elements": {
+    "Technology": {
+      "name": "Lightning",
+      "icon": "⚡",
+      "color": "#f2d64b"
+    },
+    "Defense": {
+      "name": "Steel",
+      "icon": "⚔",
+      "color": "#b8c4d0"
+    },
+    "Energy - Oil": {
+      "name": "Fire",
+      "icon": "🔥",
+      "color": "#e8622c"
+    },
+    "Metals - Gold": {
+      "name": "Sun",
+      "icon": "☀",
+      "color": "#f0b429"
+    },
+    "Metals - Silver": {
+      "name": "Moon",
+      "icon": "🌙",
+      "color": "#c9d3e0"
+    },
+    "Metals - Industrial": {
+      "name": "Iron",
+      "icon": "⛓",
+      "color": "#8a8f99"
+    },
+    "Nuclear": {
+      "name": "Radiant",
+      "icon": "☢",
+      "color": "#7cf06a"
+    },
+    "Cryptocurrency": {
+      "name": "Void",
+      "icon": "🌑",
+      "color": "#9b6cf0"
+    },
+    "Income": {
+      "name": "Tide",
+      "icon": "💧",
+      "color": "#4fb3e8"
+    },
+    "Income - Alternative": {
+      "name": "Grove",
+      "icon": "🌿",
+      "color": "#5fbf6a"
+    },
+    "Bonds": {
+      "name": "Frost",
+      "icon": "❄",
+      "color": "#a8e0f0"
+    },
+    "Healthcare": {
+      "name": "Life",
+      "icon": "🌱",
+      "color": "#7ed957"
+    },
+    "Financials": {
+      "name": "Gold-coin",
+      "icon": "🪙",
+      "color": "#d9a441"
+    },
+    "Utilities": {
+      "name": "Storm",
+      "icon": "🌩",
+      "color": "#6f8fd9"
+    },
+    "Real Estate": {
+      "name": "Stone",
+      "icon": "🪨",
+      "color": "#a0886a"
+    },
+    "Communications": {
+      "name": "Aether",
+      "icon": "✦",
+      "color": "#d98ff0"
+    },
+    "Consumer": {
+      "name": "Harvest",
+      "icon": "🍂",
+      "color": "#d9893a"
+    },
+    "Industrials": {
+      "name": "Forge",
+      "icon": "⚒",
+      "color": "#c0703a"
+    },
+    "Materials": {
+      "name": "Earth",
+      "icon": "⛰",
+      "color": "#9a7b4f"
+    },
+    "Broad Market": {
+      "name": "Wind",
+      "icon": "🌀",
+      "color": "#9fd0c8"
+    },
+    "Unclassified": {
+      "name": "Mundane",
+      "icon": "·",
+      "color": "#a08f9f"
+    },
+    "Gold & Silver Miners": {
+      "name": "Ore",
+      "icon": "⛏",
+      "color": "#c8a050"
+    },
+    "Agriculture": {
+      "name": "Verdant",
+      "icon": "🌾",
+      "color": "#9acd50"
+    }
+  },
+  "classify": {
+    "dividend_stock_min_yield_pct": 2.5,
+    "auto_add_traded_tickers": true,
+    "_note": "universe.csv sector always wins; else Robinhood industry (stocks) or description (funds)"
+  },
+  "iron_purse": {
+    "label": "Oath of the Iron Purse",
+    "enabled": true,
+    "desc": "Never sell below cost. No stop until a position is up activate_pct; then a stop that locks a growing share of the best gain, only ever raised.",
+    "activate_pct": 3.0,
+    "lock_ladder": [
+      [
+        3.0,
+        0.5
+      ],
+      [
+        6.0,
+        0.6
+      ],
+      [
+        10.0,
+        0.75
+      ]
+    ],
+    "min_lock_pct": 0.5,
+    "min_raise_pct": 0.5,
+    "auto_ratchet": true,
+    "_off_mode": "Blood Price: classic stop at strategy.initial_stop_pct below cost",
+    "stop_mode": "trend_atr",
+    "_stop_mode": "trend_atr = Hunter's Patience ATR trail scaled by trend (activate at 1x daily ATR gain); ladder = old fixed +3% / lock 50-75% of peak"
+  },
+  "sector_weights": {
+    "label": "War Council",
+    "mode": "dynamic",
+    "lookback_days": 20,
+    "exclude_leveraged_from_score": true,
+    "fox_tilt_range": [
+      0.5,
+      1.5
+    ],
+    "overweight_trim_pct": 25.0,
+    "_note": "each sector's share of the exposure ceiling follows its 20-day strength; the Fox may tilt within fox_tilt_range (journaled with a reason)",
+    "rotation_max_pct": 50,
+    "rotation_cooldown_trading_days": 5,
+    "_rotation": "a weak sector's holding in gain is rotated only partly: enough to fund the stronger sectors' open room or to bring the margin cushion back to brink_ward.block_pct, at most rotation_max_pct % of the position per rotation, then a cooldown (the Fox may tune these)",
+    "enabled": false
+  },
+  "atr": {
+    "interval": "hour",
+    "span": "week",
+    "bounds": "regular",
+    "period": 14,
+    "trail_mult": 2.0,
+    "min_trail_pct": 0.75,
+    "max_trail_pct": 15.0,
+    "min_trail_pct_oath": 0.5,
+    "_note": "trailing stops = trail_mult x ATR(period) of HOURLY bars (robin_stocks, regular hours), % of price, clamped; computed live at order time; the Oath may narrow it"
+  },
+  "scale_out": {
+    "mode": "to_budget",
+    "order": "trailing_stop",
+    "_note": "sell only the shares that put a sector over its War Council budget (+ overweight_trim_pct), via an ATR trailing stop; rotate_out sells all, same way"
+  },
+  "dividend_capture": {
+    "label": "Tide Harvest",
+    "enabled": true,
+    "item_types": [
+      "income_etf"
+    ],
+    "buy_window_trading_days": 3,
+    "budget": "income sectors' War Council budget",
+    "sell_rule": "strict_oath",
+    "applies_to_user_holdings": true,
+    "_note": "buy income ETFs only in the last N trading days before the ex-dividend date (shares must be owned before the ex-date); otherwise avoid them. After the ex-date sell with an ATR trailing stop once price alone is above cost, unless the next ex-date window is already open."
+  },
+  "warden": {
+    "label": "The Warden",
+    "enabled": true,
+    "strictness": "standard",
+    "earnings_blackout_trading_days": 3,
+    "veto_structural_news": true,
+    "veto_doctrine": true,
+    "veto_memory_lessons": true,
+    "review_tide_harvest": true,
+    "review_war_council_sells": true,
+    "review_chat_orders": false,
+    "xp_correct_veto": 5,
+    "xp_wrong_veto": -5,
+    "_strictness": "lenient = only earnings blackout and structural news; standard = + doctrine and evidenced lessons; strict = + any concrete red flag he can cite (e.g. gap-and-fade, thin volume, sector news shock)",
+    "xp_neutral_veto": 0,
+    "judge_after_trading_days": 10,
+    "level_xp": [
+      0,
+      25,
+      60,
+      120,
+      200
+    ],
+    "titles": [
+      "Night Watch",
+      "Keeper of the Ledger",
+      "Grand Auditor",
+      "Owl of the Iron Gate",
+      "Elder Warden"
+    ],
+    "_judging": "a veto is judged on the vetoed setup as a classic raid from its reference price: +trail_trigger_pct first = the raid would have worked (veto wrong); -initial_stop_pct first = veto right; neither within judge_after_trading_days: close >= +1% wrong, <= -1% right, else neutral",
+    "study": {
+      "scope": "universe",
+      "_scope": "held = the Fox's positions; universe = enabled tickers in the universe; both = both",
+      "tickers_per_session": 8,
+      "max_sessions_per_night": 10,
+      "stop_before_open_min": 60,
+      "min_trades": 10,
+      "beat_by": 5.0,
+      "_beat_by": "a strategy may take over a ticker (after the Fox confirms it) when, on the same history, it beats the ticker's champion by beat_by points, also out-of-sample (positive), with at least min_trades trades and min_oos_trades out-of-sample trades. No paper trial.",
+      "cost_bps": 5.0,
+      "min_history_days": {
+        "1m": 3,
+        "5m": 5,
+        "10m": 5,
+        "30m": 20,
+        "1h": 40,
+        "1d": 250
+      },
+      "min_oos_trades": 3,
+      "stuck_weight": 1.0,
+      "max_open_loss_pct": 10.0,
+      "_open_loss": "under the Oath an item never sells below cost, so a backtest trade still open under water is a real loss: it counts in full in the score (stuck_weight) and a strategy whose open trade is below -max_open_loss_pct % cannot be crowned (and a champion that now has one steps down)",
+      "extended_hours_indicators": true,
+      "_extended_hours_indicators": "on: the hunt, the lab and `workshop test` try every intraday strategy twice, with regular-hours indicators and with around-the-clock indicators (Robinhood's pre-market, after-hours and overnight bars), and keep the better on the same calendar window; a 24h strategy shows '24h indicators' in its rules. Every strategy keeps the session it was proven on, in backtests and live. Trades always stay in regular hours (decisions at bars ending 9:30-16:00 ET, fills and stops on regular-session bars). off: regular-hours indicators only for new strategies.",
+      "min_trades_by_tf": {
+        "1m": 5,
+        "5m": 5,
+        "10m": 5,
+        "30m": 7,
+        "1h": 8
+      },
+      "min_oos_trades_by_tf": {
+        "1m": 2,
+        "5m": 2,
+        "10m": 2,
+        "30m": 2,
+        "1h": 2
+      },
+      "_min_trades_by_tf": "short charts hold only weeks of history, so a good intraday strategy may make just 5 or 7 trades: these lower the crowning bar's trade counts per bar size (min_trades / min_oos_trades for a bar size not listed and for daily). Around-the-clock (24h) strategies use their bar size's count."
+    },
+    "xp_gadget_graduated": 10,
+    "xp_gadget_retired_live": -5,
+    "_role": "the owl hunts while the market is closed: one new strategy per universe ticker before the next trading day (evolution engine + the workshop tool), then stops; notes for the Fox"
+  },
+  "patience": {
+    "label": "Hunter's Patience",
+    "enabled": true,
+    "adx_strong": 25.0,
+    "activate_atr_mult": 1.0,
+    "k_by_trend": {
+      "strong_up": 3.0,
+      "up": 2.5,
+      "weakening": 1.5,
+      "down": 1.0
+    },
+    "protect_in_uptrend": {
+      "trims": true,
+      "time_stop": true,
+      "harvest_exit": true,
+      "rotation": true
+    },
+    "stretch": {
+      "enabled": true,
+      "rsi_above": 80.0,
+      "ema20_atr_above": 2.5,
+      "fraction": 0.3333,
+      "cooldown_trading_days": 5
+    },
+    "pyramid": {
+      "enabled": true,
+      "max_adds": 2,
+      "size_fraction_of_original": 0.5,
+      "ema20_touch_pct": 1.0
+    },
+    "_note": "rules for positions the Fox already holds: daily trend health (Supertrend 10x3, ADX14, EMA20/50, RSI14, MACD) drives a trend-scaled ATR stop, protects winners in uptrends, takes 1/3 at extreme stretch, and adds on pullbacks",
+    "plan_enabled": true
+  },
+  "scanner": {
+    "enabled": false,
+    "benchmark": "SPY",
+    "rs_lookbacks": [
+      20,
+      60
+    ],
+    "breakout": {
+      "lookback": 20,
+      "volume_mult": 1.5
+    },
+    "pullback": {
+      "ema20_touch_pct": 1.0
+    },
+    "reversal": {
+      "selloff_ret60_pct": -15,
+      "oversold_rsi": 35,
+      "rsi_lookback_days": 10,
+      "rsi_turn_points": 5,
+      "min_sector_share": 0.3,
+      "min_weight": 0.1,
+      "selloff_ret20_pct": -8
+    },
+    "volume_surge_mult": 2.0,
+    "strong_trend": {
+      "enabled": true,
+      "min_adx": 25,
+      "max_rsi": 75,
+      "min_rs20": 0.0,
+      "_note": "a plan candidate without a dip: a strong uptrend (strong_up, or up with ADX >= min_adx), above the 20/50-day EMAs, Supertrend up, beating the benchmark over 20 days, RSI not above max_rsi"
+    },
+    "intraday": {
+      "wake_fox": true,
+      "every_min": 15,
+      "min_score": 70
+    },
+    "board_size": 15,
+    "_note": "ranks the universe and its sectors; setups feed the plan; the watcher rescans intraday and wakes the Fox on strong new setups; sectors 'finding support' get min_weight in the War Council"
+  },
+  "brink_ward": {
+    "label": "Brink Ward",
+    "enabled": false,
+    "block_pct": 10.0,
+    "sell_pct": 3.0,
+    "overrides_patience": false,
+    "_note": "cushion = equity - maintenance requirement (Robinhood's ratio per stock). Below block_pct of equity: no new buys + alert; below sell_pct: sell positions IN GAIN (trailing stops, biggest gains first) until back at block_pct. Hunter's Patience OVERRIDES the ward (user, 2026-11-30): winners in a strong uptrend are not sold; if only those are left in gain, a small slice (last_resort_step_pct %, at least 1 share) of the largest winner per check. Never at a loss.",
+    "last_resort_step_pct": 10.0
+  },
+  "windfall": {
+    "enabled": true,
+    "min_room_dollars": 150.0,
+    "_note": "wake the Fox when rising prices open room under the exposure ceiling"
+  },
+  "brain": {
+    "_note": "which model answers for each job (Control → Brain). Claude Code stays the harness; local providers (LM Studio / Ollama) are optional and off for trading runs unless allowed",
+    "run": {
+      "provider": "claude",
+      "model": "claude-opus-5-5",
+      "effort": "medium",
+      "fallback_model": "sonnet"
+    },
+    "chat": {
+      "provider": "claude",
+      "model": "claude-opus-5-5",
+      "effort": "default",
+      "fallback_model": ""
+    },
+    "local": {
+      "lmstudio_url": "http://localhost:1234",
+      "ollama_url": "http://localhost:11434",
+      "allow_trading_runs": false
+    },
+    "warden": {
+      "provider": "claude",
+      "model": "sonnet",
+      "effort": "medium",
+      "fallback_model": ""
+    },
+    "_backup": "Backup section: a local model per job (run = trading loops, forge, chat, warden) used automatically while Claude is unavailable (usage limit, outage), until a 10-minute re-check finds Claude reachable again (user, 2026-11-29)",
+    "backup": {
+      "run": {
+        "provider": "lmstudio",
+        "model": "huihui-qwen3.6-35b-a3b-abliterated-mtp"
+      },
+      "forge": {
+        "provider": "lmstudio",
+        "model": "huihui-qwen3.6-35b-a3b-abliterated-mtp"
+      },
+      "chat": {
+        "provider": "lmstudio",
+        "model": "huihui-qwen3.6-35b-a3b-abliterated-mtp"
+      },
+      "warden": {
+        "provider": "lmstudio",
+        "model": "huihui-qwen3.6-35b-a3b-abliterated-mtp"
+      }
+    },
+    "claude_account": {
+      "auto_switch": true,
+      "_note": "Which Claude account pays for the brains is switched in Control → Brain (state/claude_account.json). auto_switch: when the main account is out of usage and the backup is signed in, move the brains to the backup at once (the run retries there); the main account is re-checked every 30 minutes and taken back when it answers. Off = switch by hand."
+    }
+  },
+  "universe": {
+    "_note": "the Fox may add tickers himself (tradable right away if classified confidently; uncertain ones come in with trading off for your review); no daily limit (removed by the user, 2026-12-02)"
+  },
+  "overnight": {
+    "size_pct": 50,
+    "max_spread_pct": 1.0,
+    "walk_steps": 3,
+    "wait_s": 45,
+    "_note": "Sunday-evening overnight session (user, 2026-11-29): limit orders only (overnight-buy/overnight-sell), at most size_pct % of the normal per-order cap, priced at the bid/ask midpoint and walked toward the far side in walk_steps steps (wait_s each); no buy when the spread is wider than max_spread_pct %. Stops and trailing stops do not trigger overnight.",
+    "vtrail_default_pct": 1.0,
+    "allow_direct_limits": false,
+    "_vtrail": "outside regular hours the Fox buys and sells only through virtual trailing orders (vtrail-buy/vtrail-sell), default trail vtrail_default_pct %; allow_direct_limits=true would allow immediate overnight/extended limit orders again"
+  },
+  "app": {
+    "live_refresh_s": 15,
+    "_live_refresh": "the app reads positions, cash and live prices from Robinhood every live_refresh_s seconds while it is open (Overview, Brink Ward)"
+  },
+  "level_ups": {
+    "automatic": true,
+    "_note": "the user's choice (2026-11-30): the WATCHER levels the Fox up as soon as every promotion gate is met (capital threshold, closed trades at the level, no rule breaks, healthy); no approval step; announced in chat and by phone alert. Not something the Fox thinks about or changes (user-only setting). Demotion still applies."
+  },
+  "pair_trading": {
+    "label": "Inverse pairs",
+    "enabled": true,
+    "pairs": [],
+    "default_bull_pct": {
+      "bull": 60.0,
+      "neutral": 50.0
+    },
+    "conviction_mult": [
+      0.5,
+      2.0
+    ],
+    "fox_prob_mult": [
+      0.5,
+      2.0
+    ],
+    "_note": "user (2026-12-09): a pair is active when items are switched on for both tickers; the exposure ceiling is split evenly across active pairs, the Fox decides each pair's bull/bear split (bull-leaning pairs start 60/40: tech and precious metals appreciate over time, so favour the bull side), items size from their ticker's share x their backtest conviction, the Fox's own buys x the probability he gives the trade; at most 4x between weakest and strongest. Other skills' buys share the same ceiling."
+  },
+  "custom_spells": {}
+}

@@ -44,8 +44,19 @@ systemctl --user enable --now dreadfox-watcher.service dreadfox-scheduler.timer
 ```
 Details, every page of the app, and the settings reference are in the [manual](MANUAL.md).
 
+## Starts blank; packs are optional
+A new install starts with no tickers, skills, spells or enchanted items (the blank files in `dreadfox/defaults/` are
+copied on first start). To start from the owner's setup, import the published pack: **Control → Packs → Import**
+(the owner's pack link is filled in), or
+```bash
+.venv/bin/python -m dreadfox.pack import     # the owner's pack from the latest GitHub Release
+```
+Everything in a pack arrives **switched off** (spells, skills, items, ticker trading); nothing trades until you switch
+it on. Share your own with **Export my pack** (or `python -m dreadfox.pack export`).
+
 ## Not in the repo (by design)
-`local.json`, credentials, the trade journal, memory database, runtime state and logs stay on the machine.
+`local.json`, credentials, the trade journal, memory database, runtime state and logs stay on the machine, and so do
+each install's own `dreadfox/config.json`, `skills.json`, `universe.csv` and `spell_suggestions.json`.
 
 ## Tests
 ```bash

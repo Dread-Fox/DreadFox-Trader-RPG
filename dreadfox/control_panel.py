@@ -203,7 +203,7 @@ FIELDS = [
     ("Alerts", "notifications.pushover_user", "Pushover user key", "text", None),
     ("Alerts", "notifications.telegram_chat", "Telegram chat id", "text", None),
 ]
-TABS = ["Controls", "Sessions", "Spells", "Skills", "Strategy", "Iron Purse", "Patience", "Warden", "Risk", "After hours", "Levels", "Sectors",
+TABS = ["Controls", "Sessions", "Spells", "Skills", "Packs", "Strategy", "Iron Purse", "Patience", "Warden", "Risk", "After hours", "Levels", "Sectors",
         "Triggers", "Alerts", "Robinhood", "Brain", "All settings"]
 
 # settings that exist in config.json but that no code acts on yet (shown with a warning in the panel)
@@ -461,6 +461,7 @@ class ControlPanel:
         self._sessions(self.frames["Sessions"])
         self._brain(self.frames["Brain"])
         self._robinhood(self.frames["Robinhood"])
+        self._packs(self.frames["Packs"])
         self._all_settings(self.frames["All settings"])
         self._assets(self.frames["Sectors"])
         self._levels_table(self.frames["Levels"])
@@ -815,6 +816,66 @@ class ControlPanel:
                      font=self.F(9), justify="left", anchor="w", wraplength=wrap).pack(anchor="w", padx=8, pady=(4, 6))
 
     # ---------- Robinhood: the broker link ----------
+    def _packs(self, fr):
+        """Share spells, skills and enchanted items (dreadfox.pack): export yours, import someone's (all arrive OFF).
+        The same as Control → Packs in the browser app."""
+        from dreadfox import pack
+        wrap = tkfont.Font(font=self.F(9)).measure("0") * 100
+
+        def note(text, fg=MUTED):
+            tk.Label(fr, text=text, bg=BG, fg=fg, font=self.F(9), justify="left", wraplength=wrap).pack(
+                anchor="w", padx=10, pady=(0, 4))
+        tk.Label(fr, text="— Packs: share spells, skills and enchanted items —", bg=BG, fg=GOLD,
+                 font=self.F(10, "bold")).pack(anchor="w", padx=10, pady=(10, 2))
+        note("A pack holds your custom spells, your skills, your crowned and ON enchanted items (with their backtests) "
+             "and the tickers and inverse pairs they use. Never your logins, account numbers, trades, memory, chat or "
+             "standing orders. Importing adds only what this install doesn't have yet and never changes what it has. "
+             "Everything arrives switched OFF: spells off, skills off, items crowned but off, tickers with trading "
+             "off. Nothing trades until you switch it on (Spells, Skills, Inventory, Sectors).")
+        out = tk.Label(fr, text="", bg=BG, fg=TEXT, font=self.F(9), justify="left", anchor="w", wraplength=wrap)
+
+        def show(title, r):
+            if "added" in r:
+                a = r["added"]
+                txt = (f"{title}: added {len(a['spells'])} spell(s), {len(a['skills'])} skill(s), {len(a['items'])} "
+                       f"item(s), {len(a['tickers'])} ticker(s), {len(a['pairs'])} pair(s), all switched off"
+                       + (f"; already here: {sum(len(v) for v in r['skipped'].values())}" if any(r["skipped"].values())
+                          else ""))
+            else:
+                txt = (f"{title}: {r['path']}\n{len(r['spells'])} spell(s), {len(r['skills'])} skill(s), "
+                       f"{len(r['items'])} item(s), {len(r['tickers'])} ticker(s), {len(r['pairs'])} pair(s)")
+            out.config(text=txt, fg=TEXT)
+
+        def run(title, fn):
+            out.config(text=f"{title}…", fg=MUTED)
+
+            def work():
+                try:
+                    r = fn()
+                    self.top.after(0, lambda: show(title, r))
+                except Exception as e:
+                    msg = f"{title} failed: {e}"
+                    self.top.after(0, lambda: out.config(text=msg, fg=WARN))
+            threading.Thread(target=work, daemon=True).start()
+        row = tk.Frame(fr, bg=BG)
+        row.pack(fill="x", padx=10, pady=(6, 2))
+        tk.Label(row, text="Import from", bg=BG, fg=TEXT, font=self.F(10)).pack(side="left")
+        src = tk.StringVar(value=pack.RELEASE_URL)
+        tk.Entry(row, textvariable=src, bg=PANEL, fg=TEXT, insertbackground=TEXT,
+                 font=self.F(9)).pack(side="left", fill="x", expand=True, padx=6)
+        tk.Button(row, text="Import", bg=GOLD, fg=BG, font=self.F(10, "bold"),
+                  command=lambda: messagebox.askyesno(
+                      "Import a pack", "Add this pack's spells, skills, items and tickers to this install? Everything "
+                      "arrives switched OFF, and nothing you already have is changed.", parent=self.top)
+                  and run("Import", lambda: pack.import_(src.get()))).pack(side="left")
+        note("A file path or a link. The link already filled in is the owner's published pack (GitHub Release).")
+        row = tk.Frame(fr, bg=BG)
+        row.pack(fill="x", padx=10, pady=(8, 2))
+        tk.Button(row, text="Export my pack", bg=PANEL, fg=TEXT, font=self.F(10),
+                  command=lambda: run("Exported", pack.export)).pack(side="left")
+        tk.Label(row, text=f"  writes {pack.DEFAULT_OUT}", bg=BG, fg=MUTED, font=self.F(9)).pack(side="left")
+        out.pack(anchor="w", padx=10, pady=(8, 10))
+
     def _robinhood(self, fr):
         """Log the broker in (Robinhood email + password, then a texted/emailed code or an app approval) or out.
         The same as Control → Robinhood in the browser app (both use dreadfox.rh_link)."""
