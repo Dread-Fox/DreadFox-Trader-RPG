@@ -1,0 +1,545 @@
+{
+ "AADX": {
+  "sectors": [
+   "Defense"
+  ],
+  "leveraged": false,
+  "inverse": false,
+  "item_type": "stock",
+  "trades_24h": null,
+  "dividend": false,
+  "enabled": true
+ },
+ "ADM": {
+  "sectors": [
+   "Agriculture"
+  ],
+  "leveraged": false,
+  "inverse": false,
+  "item_type": "dividend_stock",
+  "trades_24h": null,
+  "dividend": true,
+  "enabled": true
+ },
+ "AEM": {
+  "sectors": [
+   "Gold & Silver Miners"
+  ],
+  "group": "Gold & Silver Miners",
+  "item_type": "stock",
+  "leveraged": false,
+  "inverse": false,
+  "dividend": true,
+  "trades_24h": null,
+  "enabled": true
+ },
+ "AGQ": {
+  "sectors": [
+   "Metals - Silver"
+  ],
+  "leveraged": true,
+  "trades_24h": null,
+  "dividend": false,
+  "enabled": true,
+  "item_type": "leveraged",
+  "inverse": false,
+  "group": "Metals & Commodity Leverage"
+ },
+ "ANT": {
+  "sectors": [
+   "Technology"
+  ],
+  "leveraged": false,
+  "inverse": false,
+  "item_type": "stock",
+  "trades_24h": null,
+  "dividend": false,
+  "enabled": true
+ },
+ "AU": {
+  "sectors": [
+   "Gold & Silver Miners",
+   "Income"
+  ],
+  "leveraged": false,
+  "trades_24h": null,
+  "dividend": true,
+  "enabled": true,
+  "special": "metal + gold + dividend hybrid (amulet)",
+  "powers": {
+   "exempt_from_sector_limit": true
+  },
+  "item_type": "dividend_stock",
+  "inverse": false,
+  "group": "Gold & Silver Miners"
+ },
+ "AVAV": {
+  "sectors": [
+   "Defense"
+  ],
+  "leveraged": false,
+  "trades_24h": null,
+  "dividend": false,
+  "enabled": true,
+  "item_type": "stock",
+  "inverse": false,
+  "group": "Defense"
+ },
+ "B": {
+  "sectors": [
+   "Gold & Silver Miners"
+  ],
+  "group": "Gold & Silver Miners",
+  "item_type": "dividend_stock",
+  "leveraged": false,
+  "inverse": false,
+  "dividend": true,
+  "trades_24h": null,
+  "enabled": true
+ },
+ "BAH": {
+  "sectors": [
+   "Unclassified"
+  ],
+  "leveraged": false,
+  "inverse": false,
+  "item_type": "dividend_stock",
+  "trades_24h": null,
+  "dividend": true,
+  "enabled": false
+ },
+ "BITO": {
+  "sectors": [
+   "Cryptocurrency"
+  ],
+  "leveraged": false,
+  "trades_24h": null,
+  "dividend": true,
+  "enabled": true,
+  "item_type": "fund",
+  "inverse": false,
+  "group": "Bitcoin Leverage"
+ },
+ "BWXT": {
+  "sectors": [
+   "Nuclear"
+  ],
+  "group": "Nuclear",
+  "item_type": "stock",
+  "leveraged": false,
+  "inverse": false,
+  "dividend": true,
+  "trades_24h": null,
+  "enabled": true
+ },
+ "CCJ": {
+  "sectors": [
+   "Nuclear"
+  ],
+  "leveraged": false,
+  "trades_24h": null,
+  "dividend": true,
+  "enabled": true,
+  "item_type": "stock",
+  "inverse": false,
+  "group": "Nuclear"
+ },
+ "CF": {
+  "sectors": [
+   "Agriculture"
+  ],
+  "group": "Agriculture",
+  "item_type": "stock",
+  "leveraged": false,
+  "inverse": false,
+  "dividend": true,
+  "trades_24h": null,
+  "enabled": true
+ },
+ "CL": {
+  "sectors": [
+   "Consumer"
+  ],
+  "leveraged": false,
+  "inverse": false,
+  "item_type": "stock",
+  "trades_24h": null,
+  "dividend": true,
+  "enabled": true
+ },
+ "COP": {
+  "sectors": [
+   "Energy - Oil"
+  ],
+  "leveraged": false,
+  "inverse": false,
+  "item_type": "stock",
+  "trades_24h": null,
+  "dividend": true,
+  "enabled": true
+ },
+ "DIA": {
+  "sectors": [
+   "Broad Market"
+  ],
+  "leveraged": false,
+  "inverse": false,
+  "item_type": "fund",
+  "trades_24h": null,
+  "dividend": true,
+  "enabled": true
+ },
+ "DIVO": {
+  "sectors": [
+   "Income"
+  ],
+  "leveraged": false,
+  "trades_24h": null,
+  "dividend": true,
+  "enabled": true,
+  "item_type": "income_etf",
+  "inverse": false,
+  "group": "Income ETFs"
+ },
+ "DNN": {
+  "sectors": [
+   "Nuclear"
+  ],
+  "group": "Nuclear",
+  "item_type": "stock",
+  "leveraged": false,
+  "inverse": false,
+  "dividend": false,
+  "trades_24h": null,
+  "enabled": true
+ },
+ "GD": {
+  "sectors": [
+   "Defense"
+  ],
+  "leveraged": false,
+  "trades_24h": null,
+  "dividend": true,
+  "enabled": true,
+  "item_type": "stock",
+  "inverse": false,
+  "group": "Defense"
+ },
+ "GDX": {
+  "sectors": [
+   "Gold & Silver Miners"
+  ],
+  "leveraged": false,
+  "inverse": false,
+  "item_type": "fund",
+  "trades_24h": null,
+  "dividend": true,
+  "enabled": true
+ },
+ "GLD": {
+  "sectors": [
+   "Metals - Gold"
+  ],
+  "leveraged": false,
+  "inverse": false,
+  "item_type": "fund",
+  "trades_24h": null,
+  "dividend": false,
+  "enabled": true
+ },
+ "HL": {
+  "sectors": [
+   "Gold & Silver Miners"
+  ],
+  "group": "Gold & Silver Miners",
+  "item_type": "stock",
+  "leveraged": false,
+  "inverse": false,
+  "dividend": true,
+  "trades_24h": null,
+  "enabled": true
+ },
+ "JEPI": {
+  "sectors": [
+   "Income"
+  ],
+  "leveraged": false,
+  "trades_24h": null,
+  "dividend": true,
+  "enabled": true,
+  "item_type": "income_etf",
+  "inverse": false,
+  "group": "Income ETFs"
+ },
+ "KO": {
+  "sectors": [
+   "Consumer"
+  ],
+  "leveraged": false,
+  "inverse": false,
+  "item_type": "stock",
+  "trades_24h": null,
+  "dividend": true,
+  "enabled": true
+ },
+ "KTOS": {
+  "sectors": [
+   "Defense"
+  ],
+  "leveraged": false,
+  "trades_24h": null,
+  "dividend": false,
+  "enabled": true,
+  "item_type": "stock",
+  "inverse": false,
+  "group": "Defense"
+ },
+ "LHX": {
+  "sectors": [
+   "Defense"
+  ],
+  "leveraged": false,
+  "trades_24h": null,
+  "dividend": true,
+  "enabled": true,
+  "item_type": "stock",
+  "inverse": false,
+  "group": "Defense"
+ },
+ "LMT": {
+  "sectors": [
+   "Defense"
+  ],
+  "group": "Defense",
+  "item_type": "stock",
+  "leveraged": false,
+  "inverse": false,
+  "dividend": true,
+  "trades_24h": null,
+  "enabled": true
+ },
+ "MOS": {
+  "sectors": [
+   "Agriculture"
+  ],
+  "group": "Agriculture",
+  "item_type": "dividend_stock",
+  "leveraged": false,
+  "inverse": false,
+  "dividend": true,
+  "trades_24h": null,
+  "enabled": true
+ },
+ "MU": {
+  "sectors": [
+   "Technology"
+  ],
+  "leveraged": false,
+  "trades_24h": null,
+  "dividend": true,
+  "enabled": true,
+  "item_type": "stock",
+  "inverse": false,
+  "group": "Technology (discussed)"
+ },
+ "NOC": {
+  "sectors": [
+   "Defense"
+  ],
+  "leveraged": false,
+  "trades_24h": null,
+  "dividend": true,
+  "enabled": true,
+  "item_type": "stock",
+  "inverse": false,
+  "group": "Defense"
+ },
+ "NVDA": {
+  "sectors": [
+   "Technology"
+  ],
+  "leveraged": false,
+  "trades_24h": null,
+  "dividend": true,
+  "enabled": true,
+  "item_type": "stock",
+  "inverse": false,
+  "group": "Technology (discussed)"
+ },
+ "NXE": {
+  "sectors": [
+   "Nuclear"
+  ],
+  "group": "Nuclear",
+  "item_type": "stock",
+  "leveraged": false,
+  "inverse": false,
+  "dividend": false,
+  "trades_24h": null,
+  "enabled": true
+ },
+ "PLTR": {
+  "sectors": [
+   "Defense"
+  ],
+  "group": "Defense",
+  "item_type": "stock",
+  "leveraged": false,
+  "inverse": false,
+  "dividend": false,
+  "trades_24h": null,
+  "enabled": true
+ },
+ "QQQ": {
+  "sectors": [
+   "Broad Market"
+  ],
+  "leveraged": false,
+  "inverse": false,
+  "item_type": "fund",
+  "trades_24h": null,
+  "dividend": true,
+  "enabled": true
+ },
+ "SCHD": {
+  "sectors": [
+   "Income"
+  ],
+  "leveraged": false,
+  "trades_24h": null,
+  "dividend": true,
+  "enabled": true,
+  "item_type": "income_etf",
+  "inverse": false,
+  "group": "Income ETFs"
+ },
+ "SCO": {
+  "sectors": [
+   "Energy - Oil"
+  ],
+  "leveraged": true,
+  "trades_24h": null,
+  "dividend": false,
+  "enabled": true,
+  "item_type": "hedge",
+  "inverse": true,
+  "group": "Oil Leverage"
+ },
+ "SLV": {
+  "sectors": [
+   "Metals - Silver"
+  ],
+  "leveraged": false,
+  "trades_24h": null,
+  "dividend": false,
+  "enabled": true,
+  "item_type": "fund",
+  "inverse": false,
+  "group": "Metals & Commodity Leverage"
+ },
+ "SPCX": {
+  "sectors": [
+   "Technology"
+  ],
+  "leveraged": false,
+  "trades_24h": null,
+  "dividend": false,
+  "enabled": true,
+  "item_type": "stock",
+  "inverse": false,
+  "group": "Technology (discussed)"
+ },
+ "SQQQ": {
+  "sectors": [
+   "Technology"
+  ],
+  "leveraged": true,
+  "trades_24h": null,
+  "dividend": true,
+  "enabled": true,
+  "item_type": "hedge",
+  "inverse": true,
+  "group": "Technology / Index Leverage"
+ },
+ "TQQQ": {
+  "sectors": [
+   "Technology"
+  ],
+  "leveraged": true,
+  "trades_24h": null,
+  "dividend": true,
+  "enabled": true,
+  "item_type": "leveraged",
+  "inverse": false,
+  "group": "Technology / Index Leverage"
+ },
+ "UCO": {
+  "sectors": [
+   "Energy - Oil"
+  ],
+  "leveraged": true,
+  "trades_24h": null,
+  "dividend": false,
+  "enabled": true,
+  "item_type": "leveraged",
+  "inverse": false,
+  "group": "Oil Leverage"
+ },
+ "UVIX": {
+  "sectors": [
+   "Unclassified"
+  ],
+  "leveraged": true,
+  "inverse": false,
+  "item_type": "leveraged",
+  "trades_24h": null,
+  "dividend": false,
+  "enabled": false
+ },
+ "WMT": {
+  "sectors": [
+   "Unclassified"
+  ],
+  "leveraged": false,
+  "inverse": false,
+  "item_type": "stock",
+  "trades_24h": null,
+  "dividend": true,
+  "enabled": false
+ },
+ "WPM": {
+  "sectors": [
+   "Gold & Silver Miners"
+  ],
+  "group": "Gold & Silver Miners",
+  "item_type": "stock",
+  "leveraged": false,
+  "inverse": false,
+  "dividend": true,
+  "trades_24h": null,
+  "enabled": true
+ },
+ "XOM": {
+  "sectors": [
+   "Energy - Oil"
+  ],
+  "leveraged": false,
+  "inverse": false,
+  "item_type": "dividend_stock",
+  "trades_24h": null,
+  "dividend": true,
+  "enabled": true
+ },
+ "ZSL": {
+  "sectors": [
+   "Metals - Silver"
+  ],
+  "leveraged": true,
+  "trades_24h": null,
+  "dividend": false,
+  "enabled": true,
+  "item_type": "hedge",
+  "inverse": true,
+  "group": "Metals & Commodity Leverage"
+ }
+}

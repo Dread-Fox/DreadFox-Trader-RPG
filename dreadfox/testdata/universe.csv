@@ -1,0 +1,47 @@
+Sector,Ticker,Company_or_Fund,Group,Status
+Nuclear,CCJ,Cameco,Nuclear,test data
+Nuclear,BWXT,BWX Technologies,Nuclear,test data
+Nuclear,DNN,Denison Mines,Nuclear,test data
+Nuclear,NXE,NexGen Energy,Nuclear,test data
+Defense,LMT,Lockheed,Defense,test data
+Defense,GD,General Dynamics,Defense,test data
+Defense,LHX,L3Harris,Defense,test data
+Defense,NOC,Northrop Grumman,Defense,test data
+Defense,PLTR,Palantir Technologies,Defense,test data
+Defense,KTOS,Kratos Defense & Security Solutions,Defense,test data
+Defense,AVAV,AeroVironment,Defense,test data
+Gold & Silver Miners,AEM,Agnico Eagle Mines,Gold & Silver Miners,test data
+Gold & Silver Miners,B,Barrick Mining,Gold & Silver Miners,test data
+Gold & Silver Miners,AU,AngloGold Ashanti plc,Gold & Silver Miners,test data
+Gold & Silver Miners,HL,Hecla Mining,Gold & Silver Miners,test data
+Gold & Silver Miners,WPM,Wheaton Precious Metals,Gold & Silver Miners,test data
+Agriculture,CF,CF Industries,Agriculture,test data
+Agriculture,MOS,Mosaic Co.,Agriculture,test data
+Metals - Silver,SLV,iShares Silver Trust,Metals & Commodity Leverage,test data
+Metals - Silver,AGQ,ProShares Ultra Silver,Metals & Commodity Leverage,test data
+Metals - Silver,ZSL,ProShares UltraShort Silver,Metals & Commodity Leverage,test data
+Energy - Oil,UCO,ProShares Ultra Bloomberg Crude Oil ETF,Oil Leverage,test data
+Energy - Oil,SCO,ProShares UltraShort Bloomberg Crude Oil,Oil Leverage,test data
+Technology,TQQQ,ProShares UltraPro QQQ,Technology / Index Leverage,test data
+Technology,SQQQ,ProShares UltraPro Short QQQ,Technology / Index Leverage,test data
+Cryptocurrency,BITO,ProShares Bitcoin ETF,Bitcoin Leverage,test data
+Income,SCHD,Schwab US Dividend Equity ETF,Income ETFs,test data
+Income,JEPI,JPMorgan Equity Premium Income,Income ETFs,test data
+Income,DIVO,Amplify CWP Enhanced Dividend Income ETF,Income ETFs,test data
+Technology,MU,Micron Technology,Technology (discussed),test data
+Technology,NVDA,NVIDIA,Technology (discussed),test data
+Technology,SPCX,SpaceX,Technology (discussed),test data
+Technology,ANT,,stock,test data
+Unclassified,BAH,,dividend_stock,test data
+Defense,AADX,,stock,test data
+Consumer,KO,,stock,test data
+Consumer,CL,,stock,test data
+Unclassified,WMT,,stock,test data
+Energy - Oil,XOM,,dividend_stock,test data
+Energy - Oil,COP,,stock,test data
+Metals - Gold,GLD,,fund,test data
+Gold & Silver Miners,GDX,,fund,test data
+Agriculture,ADM,,dividend_stock,test data
+Broad Market,QQQ,,fund,test data
+Broad Market,DIA,,fund,test data
+Unclassified,UVIX,,leveraged,test data
