@@ -1,5 +1,5 @@
 """Script spells (the user's rule, 2026-12-10): the Fox writes Python tools that use outside APIs, sandboxed, pinned
-to the exact code the user said Yes to; they publish shared facts and ask for orders that go through the broker."""
+to the exact code the user said Yes to; they read the account live, publish shared facts and trade as approved, every order through the broker."""
 import json
 import shutil
 from datetime import date, datetime, timezone
@@ -45,7 +45,7 @@ def sbox(box, monkeypatch):  # noqa: F811
 
 def test_validation_and_plain_words():
     r = ss.validate_script(SPELL)
-    assert r["max_orders_per_day"] == 3 and r["timeout_s"] == 30 and r["publishes"] == ["dividend:"]
+    assert r["max_orders_per_day"] == 3 and r["timeout_s"] == 60 and r["order_hours"] == "regular" and r["publishes"] == ["dividend:"]
     d = ss.describe(r)
     assert "TEST_KEY" in d and "dividend:" in d
     assert "def run(ctx)" in ss.card_detail(r)                     # the card shows the whole code
@@ -164,3 +164,90 @@ def test_the_users_yes_shows_the_whole_code(sbox, monkeypatch):
     blob = json.dumps(it)
     assert "def run(ctx)" in blob and "script" in blob
     assert not (game.cfg().get("custom_spells") or {})               # nothing until Yes
+
+
+class LiveBroker(FakeBroker):
+    """A FakeBroker with the reads a script spell may call."""
+
+    def live_account(self):
+        return {"cash": 5000.0, "buying_power": 5000.0, "total_value": 15000.0,
+                "positions": [{"symbol": "NVDA", "qty": 10, "avg_cost": 120.0, "price": 100.0},
+                              {"symbol": "GDX", "qty": 50, "avg_cost": 80.0, "price": 100.0}]}
+
+    def price(self, sym):
+        return 100.0
+
+    def quote(self, sym):
+        return {"bid": 99.9, "ask": 100.1, "mid": 100.0}
+
+    def historicals(self, sym, interval, span):
+        return [{"date": "2026-12-08", "close": 98.0}, {"date": "2026-12-09", "close": 100.0}]
+
+    def open_orders_brief(self):
+        return [{"id": "abcdef12-3456", "symbol": "NVDA", "side": "sell", "type": "limit"}]
+
+    def cancel(self, oid, why):
+        return self._do("cancel", oid)
+
+    def limit_sell(self, sym, qty, px, why, extended=False, tif="gtc"):
+        return self._do("limit_sell", sym, qty, px, extended)
+
+
+LIVE = '''
+import spell
+def run(ctx):
+    acct = spell.account()
+    pos = spell.positions()
+    bars = spell.bars("NVDA", "day", "month")
+    out = []
+    if pos["NVDA"]["price"] < pos["NVDA"]["avg_cost"] and bars[-1]["close"] >= bars[-2]["close"]:
+        out.append(spell.sell("NVDA", qty=3, why="bounce below cost"))
+    out.append(spell.buy("GDX", dollars=250))
+    out.append(spell.limit_sell("GDX", 10, 110))
+    out.append(spell.cancel(spell.open_orders()[0]["id"]))
+    out.append(spell.trail("GDX", trail_pct=5, pct=50))
+    return {"notes": [f"cash {acct['cash']:.0f}; " + " | ".join(r.get("done") or "NO: " + r["error"] for r in out)]}
+'''
+
+
+@BWRAP
+def test_an_approved_script_reads_the_account_and_trades_live(sbox):
+    tmp, said = sbox
+    spells.fox_create({**SPELL, "code": LIVE, "secrets": [], "publishes": [], "max_orders_per_day": 4}, WORDS)
+    b = LiveBroker(scope="any")
+    ss.tick(b, {}, {}, log=lambda *a: None, now=NOW)
+    assert b.calls[:4] == [("sell", "NVDA", 3), ("buy", "GDX", 2), ("limit_sell", "GDX", 10, 110.0, False),
+                           ("cancel", "abcdef12-3456")]
+    assert len(b.calls) == 4                                      # the 5th is over its approved 4 a day
+    note = [t for t in said if "cash 5000" in t][0]
+    assert "sold 3 NVDA" in note and "daily limit of 4" in note
+    assert sum("Script spell" in t and "sold 3 NVDA" in t for t in said) == 1      # each trade told in chat
+
+
+@BWRAP
+def test_trading_follows_the_approved_design(sbox):
+    tmp, said = sbox
+    code = 'import spell\ndef run(ctx):\n    return {"notes": [str(spell.sell("NVDA", qty=1))]}\n'
+    spells.fox_create({**SPELL, "code": code, "secrets": [], "may_order": False}, WORDS)
+    b = LiveBroker(scope="any")
+    ss.tick(b, {}, {}, log=lambda *a: None, now=NOW)
+    assert b.calls == [] and any("without trading" in t for t in said)
+    c = game.cfg()
+    c["custom_spells"] = {}                                       # start over with two trading spells
+    game.CONFIG.write_text(json.dumps(c))
+    ext = spells.fox_create({**SPELL, "code": code, "secrets": [], "order_hours": "extended"}, WORDS)["id"]
+    reg = spells.fox_create({**SPELL, "name": "Regular only", "code": code, "secrets": []}, WORDS)["id"]
+    evening = datetime(2026, 12, 9, 22, 0, tzinfo=timezone.utc)   # 17:00 ET: after-hours
+    ss.tick(b, {}, {}, log=lambda *a: None, now=evening)
+    assert b.calls == [("session_sell", "NVDA", 1)]               # only the extended-hours spell traded
+    assert any(reg in t and "outside this spell's approved trading hours" in t for t in said)
+    assert ext
+
+
+@BWRAP
+def test_the_foxs_test_run_never_trades(sbox):
+    code = 'import spell\ndef run(ctx):\n    return {"notes": [spell.sell("NVDA", pct=50)["done"], str(spell.can_trade())]}\n'
+    b = LiveBroker(scope="any")
+    b.login = lambda: None
+    out = ss.test({**SPELL, "code": code, "secrets": []}, b, now=NOW)
+    assert b.calls == [] and "TEST: would sell NVDA" in out and "orders_left" in out

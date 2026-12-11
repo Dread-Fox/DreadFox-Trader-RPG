@@ -178,9 +178,11 @@ CATALOG = [
      "gain_pct|day_change_pct|value|weight_pct|shares|price, op, value}, {block account, field "
      "day_change_pct|cash_pct|invested_pct|equity, op, value}, {block time, from, to, days}, {block fact, key x:{SYM}, "
      "field?, op?, value?}. SCRIPT (a Python tool, any outside API; test it first with `spells script-test`): {kind "
-     "script, name, code (defines run(ctx) -> {facts, ttl_min, notes, wake, orders}), every_min, hours "
-     "market|always, domains [hosts it calls], secrets [names], publishes [fact key prefixes], may_order, "
-     "max_orders_per_day, timeout_s, why}", (C,)),
+     "script, name, code (defines run(ctx) -> {facts, ttl_min, notes, wake, orders}; `import spell` reads the live "
+     "account: spell.account/positions/price/quote/bars/open_orders/facts, and if may_order trades at once: "
+     "spell.buy/sell/trail/stop/limit_sell/cancel), every_min, hours market|always, domains [hosts it calls], secrets "
+     "[names], publishes [fact key prefixes], may_order, order_hours regular|extended, max_orders_per_day, "
+     "timeout_s, why}", (C,)),
     ("Spells and skills", "dreadfox.spells edit",
      "CS-ID '<json>' \"the user's words\"", "ON THE USER'S COMMAND (a Yes/No card): replace a custom spell's rule (same format as create)", (C,)),
 

@@ -5,27 +5,35 @@ tools and logical loops").
 
 What keeps them safe enough to run on a real-money account:
   * the user's Yes covers the EXACT code: the card in the chat shows it in full, with the hosts it may reach, the
-    secrets it gets and whether it may ask for orders; the saved file is pinned by its SHA-256 and a changed file
+    secrets it gets and whether it may trade; the saved file is pinned by its SHA-256 and a changed file
     never runs (an edit is a new card);
   * it runs in a bubblewrap sandbox: the home directory (Robinhood session, local.json, the app's state and
     config) does not exist in there, the environment is empty but for the secrets it declared, it reaches only its
     declared hosts (enforced in the sandbox's Python), with CPU, memory, file and time limits; no bwrap = it doesn't run;
-  * it never trades by itself: it RETURNS order requests, which the app places through rh_individual.broker, i.e.
-    every guard (kill switch, allowlist, wards, slots, sell scope, enchanted items' shares, custom guards) and the
-    Oath of the Iron Purse, at most max_orders_per_day, regular hours only, and only if the user allowed orders;
+  * it trades and reads the account AS APPROVED: inside the sandbox `import spell` gives it the live account
+    (spell.account(), positions(), price(), quote(), bars(), open_orders(), facts) and, if the user approved
+    trading (may_order), spell.buy / sell / trail / stop / limit_sell / cancel, placed at once by the app (the
+    Robinhood login never enters the sandbox) through rh_individual.broker: every guard (kill switch, allowlist,
+    wards, slots, sell scope, enchanted items' shares, custom guards) and the Oath of the Iron Purse, within its
+    approved order_hours (regular, or extended too) and max_orders_per_day;
   * what it publishes are FACTS (dreadfox/facts.py) under the key prefixes the user approved: data for rule spells
     ("fact" conditions), Tide Harvest (dividend:<SYM>), the Fox's loops and chat. Never instructions.
 
 The spell:
   {"name": "...", "kind": "script", "code": "<python>", "every_min": 60, "hours": "market"|"always",
    "domains": ["api.example.com"], "secrets": ["EXAMPLE_KEY"], "publishes": ["dividend:"], "may_order": false,
-   "max_orders_per_day": 3, "timeout_s": 30, "why": "..."}
+   "order_hours": "regular"|"extended", "max_orders_per_day": 3, "timeout_s": 60, "why": "..."}
 The code defines run(ctx) -> dict. ctx: {"now", "phase", "spell", "holdings": {SYM: {qty, avg_cost, price}},
 "account": {equity, cash, invested}, "universe": {SYM: {sector, item_type}}, "facts": {key: value},
 "secrets": {NAME: value}}. It returns any of:
   {"facts": {key: value}, "ttl_min": 1440, "notes": ["told to the user in chat"], "wake": "why the Fox should look",
    "orders": [{"do": "sell"|"trail"|"stop"|"buy", "symbol": "SYM", ...the action spell's settings (pct, trail_pct,
               below_pct, dollars, pct_of_equity)..., "why": "..."}]}
+Live calls (import spell): data calls return the value or raise spell.SpellError; trade calls return
+{"ok": true, "done": "sold 5 NVDA"} or {"ok": false, "error": "why it was refused"}:
+  spell.buy(SYM, qty= | dollars= | pct_of_equity=)   spell.sell(SYM, qty= | pct=)   spell.trail(SYM, trail_pct=
+  "auto"|N, pct=100)   spell.stop(SYM, below_pct=N)   spell.limit_sell(SYM, qty, price)   spell.cancel(order_id)
+  spell.can_trade() -> {ok, reason, phase, orders_left}
 print() goes to its log (stderr), not to the result. Python's standard library and the app's virtualenv packages
 (requests, ...) are available; nothing of the app itself.
 
@@ -54,7 +62,7 @@ VENV = HERE.parent / ".venv"
 HOST = re.compile(r"^(\*\.)?[a-z0-9]([a-z0-9\-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9\-]*[a-z0-9])?)+$")
 SECRET = re.compile(r"^[A-Z][A-Z0-9_]{1,40}$")
 MAX_CODE = 30000
-MARK = "\x1e@@SPELL-RESULT@@"
+MARK = "\x1e@@SPELL@@"
 
 BOOT = r'''
 import io, json, os, socket, sys, ipaddress
@@ -85,14 +93,51 @@ def connect_ex(self, addr):
         raise PermissionError(f"spell sandbox: connecting to {addr[0]} directly is not allowed")
     return _cex(self, addr)
 socket.socket.connect_ex = connect_ex
-ctx = json.loads(sys.stdin.read())
+MARK = "\x1e@@SPELL@@"
+_in = sys.stdin
+ctx = json.loads(_in.readline())
 real = sys.stdout
 sys.stdout = sys.stderr
-ns = {"__name__": "spell"}
+import types
+spell = types.ModuleType("spell")
+class SpellError(Exception):
+    pass
+def _call(op, **args):
+    real.write(MARK + "REQ" + json.dumps({"op": op, "args": args}, default=str) + "\n")
+    real.flush()
+    line = _in.readline()
+    if not line:
+        raise SpellError("the app stopped answering")
+    return json.loads(line)
+def _data(op, **args):
+    r = _call(op, **args)
+    if not r.get("ok"):
+        raise SpellError(r.get("error", "failed"))
+    return r.get("value")
+spell.SpellError = SpellError
+spell.account = lambda: _data("account")
+spell.positions = lambda: _data("positions")
+spell.price = lambda symbol: _data("price", symbol=symbol)
+spell.quote = lambda symbol: _data("quote", symbol=symbol)
+spell.bars = lambda symbol, interval="day", span="3month": _data("bars", symbol=symbol, interval=interval, span=span)
+spell.open_orders = lambda: _data("open_orders")
+spell.fact = lambda key: _data("fact", key=key)
+spell.facts = lambda prefix="": _data("facts", prefix=prefix)
+spell.can_trade = lambda: _data("can_trade")
+spell.buy = lambda symbol, qty=None, dollars=None, pct_of_equity=None, why="": _call(
+    "buy", symbol=symbol, qty=qty, dollars=dollars, pct_of_equity=pct_of_equity, why=why)
+spell.sell = lambda symbol, qty=None, pct=None, why="": _call("sell", symbol=symbol, qty=qty, pct=pct, why=why)
+spell.trail = lambda symbol, trail_pct="auto", pct=100, why="": _call("trail", symbol=symbol, trail_pct=trail_pct,
+                                                                     pct=pct, why=why)
+spell.stop = lambda symbol, below_pct, why="": _call("stop", symbol=symbol, below_pct=below_pct, why=why)
+spell.limit_sell = lambda symbol, qty, price, why="": _call("limit_sell", symbol=symbol, qty=qty, price=price, why=why)
+spell.cancel = lambda order_id, why="": _call("cancel", order_id=order_id, why=why)
+sys.modules["spell"] = spell
+ns = {"__name__": "spell_main"}
 code = open("/spell/main.py").read()
 exec(compile(code, "spell.py", "exec"), ns)
 out = ns["run"](ctx)
-real.write("\x1e@@SPELL-RESULT@@" + json.dumps(out if out is not None else {}, default=str))
+real.write(MARK + "RESULT" + json.dumps(out if out is not None else {}, default=str) + "\n")
 real.flush()
 '''
 
@@ -146,11 +191,14 @@ def validate_script(p: dict) -> dict:
     hours = p.get("hours", "market")
     if hours not in ("market", "always"):
         raise ValueError("hours: market (the watcher's active hours) or always")
+    order_hours = p.get("order_hours", "regular")
+    if order_hours not in ("regular", "extended"):
+        raise ValueError("order_hours: regular (9:30-16:00 ET) or extended (also pre-market and after-hours)")
     out = {"name": name, "kind": "script", "enabled": bool(p.get("enabled", True)), "code": code,
            "every_min": _num(p.get("every_min", 60), "every_min", 1, 10080, int), "hours": hours,
-           "domains": domains, "secrets": secrets, "publishes": pubs, "may_order": may,
-           "max_orders_per_day": _num(p.get("max_orders_per_day", 3), "max_orders_per_day", 1, 20, int),
-           "timeout_s": _num(p.get("timeout_s", 30), "timeout_s", 5, 120, int),
+           "domains": domains, "secrets": secrets, "publishes": pubs, "may_order": may, "order_hours": order_hours,
+           "max_orders_per_day": _num(p.get("max_orders_per_day", 3), "max_orders_per_day", 1, 50, int),
+           "timeout_s": _num(p.get("timeout_s", 60), "timeout_s", 5, 300, int),
            "why": str(p.get("why", "")).strip()[:600], "icon": str(p.get("icon") or "📜")[:4],
            "tickers": [], "sectors": []}
     return out
@@ -161,8 +209,10 @@ def describe(r: dict) -> str:
     what = []
     if r.get("publishes"):
         what.append("publishes facts under " + ", ".join(r["publishes"]))
-    what.append(f"may ask for up to {r['max_orders_per_day']} orders a day (placed by the app through every guard "
-                "and the Oath, regular hours only)" if r.get("may_order") else "never asks for orders")
+    what.append("reads your account live (holdings, cash, prices, bars, open orders)")
+    what.append(f"TRADES: up to {r['max_orders_per_day']} orders a day (buy, sell, trailing stops, stops, limit "
+                f"sells, cancels), {'regular and extended hours' if r.get('order_hours') == 'extended' else 'regular hours'}"
+                ", each through every guard and the Oath" if r.get("may_order") else "never trades")
     st = (_load().get(r.get("id", "")) or {}) if r.get("id") else {}
     last = ""
     if st.get("last_run"):
@@ -246,8 +296,14 @@ def sandbox_cmd(work: Path) -> list:
     return cmd
 
 
-def run_code(code: str, r: dict, ctx: dict, secrets: dict) -> dict:
-    """Run the code once in the sandbox: {"ok", "result"?, "error"?, "log"} (log = its stderr, last 4000 chars)."""
+def run_code(code: str, r: dict, ctx: dict, secrets: dict, handler=None) -> dict:
+    """Run the code once in the sandbox: {"ok", "result"?, "error"?, "log"} (log = its stderr, last 4000 chars).
+    handler(op, args) -> reply answers the script's live calls (the `spell` module: account data, trades);
+    without one every call is refused."""
+    import selectors
+    import threading
+    import time
+    timeout = int(r.get("timeout_s", 60))
     with tempfile.TemporaryDirectory(prefix="spell-") as td:
         work = Path(td)
         (work / "main.py").write_text(code)
@@ -258,27 +314,244 @@ def run_code(code: str, r: dict, ctx: dict, secrets: dict) -> dict:
         for k, v in env.items():
             cmd += ["--setenv", k, v]
         cmd += ["/venv/bin/python", "-I", "/spell/_boot.py"]
-        payload = json.dumps({**ctx, "secrets": secrets}, default=str)
+        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                             bufsize=1, preexec_fn=_limits(timeout))
+        err = []
+        th = threading.Thread(target=lambda: err.append(p.stderr.read()), daemon=True)
+        th.start()
+        result, error, calls = None, None, 0
+        deadline = time.monotonic() + timeout
         try:
-            p = subprocess.run(cmd, input=payload, capture_output=True, text=True, timeout=r.get("timeout_s", 30),
-                               preexec_fn=_limits(int(r.get("timeout_s", 30))))
-        except subprocess.TimeoutExpired:
-            return {"ok": False, "error": f"timed out after {r.get('timeout_s', 30)} s", "log": ""}
-        log = (p.stderr or "")
+            p.stdin.write(json.dumps({**ctx, "secrets": secrets}, default=str) + "\n")
+            p.stdin.flush()
+            sel = selectors.DefaultSelector()
+            sel.register(p.stdout, selectors.EVENT_READ)
+            while True:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    error = f"timed out after {timeout} s"
+                    break
+                if not sel.select(timeout=left):
+                    continue
+                line = p.stdout.readline()
+                if not line:
+                    break
+                if not line.startswith(MARK):
+                    continue                             # stray output on the real stdout
+                body = line[len(MARK):]
+                if body.startswith("RESULT"):
+                    try:
+                        result = json.loads(body[6:])
+                    except ValueError as e:
+                        error = f"result is not JSON: {e}"
+                    break
+                if body.startswith("REQ"):
+                    calls += 1
+                    try:
+                        req = json.loads(body[3:])
+                        reply = ({"ok": False, "error": "too many calls in one run (500)"} if calls > 500 else
+                                 handler(str(req.get("op")), req.get("args") or {}) if handler else
+                                 {"ok": False, "error": "no live access in this run"})
+                    except Exception as e:
+                        reply = {"ok": False, "error": f"{type(e).__name__}: {e}"[:400]}
+                    p.stdin.write(json.dumps(reply, default=str) + "\n")
+                    p.stdin.flush()
+        except (BrokenPipeError, OSError) as e:
+            error = error or f"the sandbox stopped: {e}"
+        finally:
+            if p.poll() is None:
+                try:
+                    p.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+                    p.wait()
+            th.join(timeout=2)
+        log = "".join(err)
         for v in secrets.values():                       # never echo a secret into logs or chat
             if v and len(v) >= 4:
                 log = log.replace(v, "***")
         log = log[-4000:]
-        if MARK not in (p.stdout or ""):
+        if error is None and result is None:
             last = [x for x in log.strip().splitlines() if x.strip()][-1:] or [f"exit {p.returncode}"]
-            return {"ok": False, "error": last[0][:300], "log": log}
+            error = last[0][:300]
+        if error is None and not isinstance(result, dict):
+            error = "run(ctx) must return a dict"
+        if error:
+            return {"ok": False, "error": error, "log": log}
+        return {"ok": True, "result": result, "log": log}
+
+
+SYM = re.compile(r"^[A-Z][A-Z.\-]{0,9}$")
+INTERVALS = ("5minute", "10minute", "hour", "day", "week")
+SPANS = ("day", "week", "month", "3month", "year", "5year")
+TRADES = ("buy", "sell", "trail", "stop", "limit_sell", "cancel")
+
+
+class Gate:
+    """Answers a script's live calls. Account data always; trades only as the approved spell allows them
+    (may_order, order_hours, max_orders_per_day), every order through rh_individual.broker's guards and the Oath.
+    live=False (the Fox's test before the Yes): real data, trades only described, never placed."""
+
+    def __init__(self, broker, r: dict, sid: str, day_row: dict, now=None, live: bool = True, log=print):
+        self.b, self.r, self.sid, self.row, self.live, self.log = broker, r, sid, day_row, live, log
+        self.now = now
+        self.done = []                                  # [(op, args, reply)]
+        self._acct = None
+
+    # ---- data ----
+    def _account(self) -> dict:
+        if self._acct is None:
+            if self.b is not None and hasattr(self.b, "live_account"):
+                a = self.b.live_account()
+            else:                                       # the app's latest snapshot
+                a = json.loads((game.STATE / "account.json").read_text())
+                a = {"cash": a.get("cash"), "total_value": a.get("equity") or a.get("total_value"),
+                     "positions": a.get("positions", [])}
+            self._acct = a
+        return self._acct
+
+    def _positions(self) -> dict:
+        return {x["symbol"]: {"qty": float(x["qty"]), "avg_cost": float(x.get("avg_cost") or 0),
+                              "price": float(x.get("price") or 0)} for x in self._account().get("positions", [])}
+
+    def _sym(self, a) -> str:
+        sym = str(a.get("symbol", "")).upper().strip()
+        if not SYM.match(sym):
+            raise ValueError(f"not a ticker: {sym!r}")
+        return sym
+
+    def _phase(self) -> str:
+        from dreadfox import recipes
+        return recipes.phase_of(self.now or datetime.now(timezone.utc))
+
+    def trade_block(self) -> str | None:
+        """Why the approved design does not allow a trade right now (None = allowed)."""
+        if not self.r.get("may_order"):
+            return "this spell was approved without trading (may_order false)"
+        ph = self._phase()
+        if ph != "regular" and not (ph == "extended" and self.r.get("order_hours") == "extended"):
+            return f"outside this spell's approved trading hours ({self.r.get('order_hours', 'regular')}; now {ph})"
+        if self.row.get("orders", 0) >= self.r["max_orders_per_day"]:
+            return f"this spell's daily limit of {self.r['max_orders_per_day']} orders is used up"
+        return None
+
+    def __call__(self, op: str, a: dict) -> dict:
         try:
-            res = json.loads(p.stdout.rsplit(MARK, 1)[1])
-        except ValueError as e:
-            return {"ok": False, "error": f"result is not JSON: {e}", "log": log}
-        if not isinstance(res, dict):
-            return {"ok": False, "error": "run(ctx) must return a dict", "log": log}
-        return {"ok": True, "result": res, "log": log}
+            v = self._trade(op, a) if op in TRADES else self._data(op, a)
+            reply = {"ok": True, "value" if op not in TRADES else "done": v}
+        except Exception as e:
+            reply = {"ok": False, "error": f"{type(e).__name__}: {e}"[:400] if not isinstance(e, ValueError)
+                     else str(e)[:400]}
+        if op in TRADES:
+            self.done.append((op, a, reply))
+        return reply
+
+    def _data(self, op: str, a: dict):
+        from dreadfox import facts
+        if op == "account":
+            x = self._account()
+            return {k: x.get(k) for k in ("cash", "buying_power", "total_value", "pending_deposits")}
+        if op == "positions":
+            return self._positions()
+        if op == "price":
+            sym = self._sym(a)
+            if self.b is not None and hasattr(self.b, "price"):
+                return float(self.b.price(sym))
+            return self._positions().get(sym, {}).get("price")
+        if op == "quote":
+            return self.b.quote(self._sym(a))
+        if op == "bars":
+            iv, sp = a.get("interval", "day"), a.get("span", "3month")
+            if iv not in INTERVALS or sp not in SPANS:
+                raise ValueError(f"bars: interval {'|'.join(INTERVALS)}, span {'|'.join(SPANS)}")
+            return self.b.historicals(self._sym(a), iv, sp)
+        if op == "open_orders":
+            return self.b.open_orders_brief()
+        if op == "fact":
+            return facts.get(str(a.get("key", "")))
+        if op == "facts":
+            return {k: v["value"] for k, v in facts.all_(str(a.get("prefix", ""))).items()}
+        if op == "can_trade":
+            why = self.trade_block()
+            return {"ok": why is None, "reason": why, "phase": self._phase(),
+                    "orders_left": max(0, self.r["max_orders_per_day"] - self.row.get("orders", 0)),
+                    "live": self.live}
+        raise ValueError(f"unknown call {op!r}")
+
+    def _trade(self, op: str, a: dict) -> str:
+        from dreadfox import spell_rules
+        why_block = self.trade_block()
+        if why_block:
+            raise ValueError(why_block)
+        ph = self._phase()
+        ext = ph != "regular"
+        why = f"script spell {self.r['name']} ({self.sid})" + (f": {str(a['why'])[:120]}" if a.get("why") else "")
+        if op == "cancel":
+            oid = str(a.get("order_id", ""))
+            if not re.match(r"^[0-9a-fA-F\-]{8,64}$", oid):
+                raise ValueError("cancel: order_id")
+            desc = f"cancelled order {oid}"
+            action = lambda: self.b.cancel(oid, why)                                  # noqa: E731
+            sym = ""
+        else:
+            sym = self._sym(a)
+            qty = a.get("qty")
+            if qty is not None:
+                qty = int(float(qty))
+                if qty < 1:
+                    raise ValueError("qty: a whole number of shares, at least 1")
+            if op == "limit_sell":
+                px = float(a.get("price") or 0)
+                if qty is None or px <= 0:
+                    raise ValueError("limit_sell: qty and price")
+                desc = f"limit sell {qty} {sym} at {px:.2f}"
+                action = lambda: self.b.limit_sell(sym, qty, px, why, extended=ext,  # noqa: E731
+                                                   tif="gfd" if ext else "gtc")
+            elif op in ("buy", "sell") and qty is not None:
+                desc = f"{'bought' if op == 'buy' else 'sold'} {qty} {sym}"
+                if ext:
+                    action = lambda: self.b.session_order(op, sym, qty, why)             # noqa: E731
+                elif op == "buy":
+                    action = lambda: self.b.buy_market(sym, qty, why)                    # noqa: E731
+                else:
+                    action = lambda: self.b.exit_market(sym, qty, why)                   # noqa: E731
+            else:
+                then = {"do": op}
+                for k in ("dollars", "pct_of_equity", "pct", "trail_pct", "below_pct"):
+                    if a.get(k) is not None:
+                        then[k] = a[k]
+                if op == "sell" and "pct" not in then:
+                    raise ValueError("sell: qty or pct")
+                if op == "buy" and not ({"dollars", "pct_of_equity"} & set(then)):
+                    raise ValueError("buy: qty, dollars or pct_of_equity")
+                if op == "stop" and ext:
+                    raise ValueError("stops are placed in regular hours only")
+                then = spell_rules.validate({"name": self.r["name"], "kind": "action",
+                                             "targets": "watchlist" if op == "buy" else "holdings",
+                                             "when": [{"block": "time", "days": list(spell_rules.DAYS)}],
+                                             "then": then})["then"]
+                desc = f"{op} {sym} {json.dumps({k: v for k, v in then.items() if k != 'do'})}"
+                rule = {"name": self.r["name"], "then": then}
+
+                def action():
+                    ctx = spell_rules.Ctx(now=self.now or datetime.now(timezone.utc), positions=self._positions(),
+                                          price_fn=getattr(self.b, "price", None))
+                    return spell_rules._act(self.b, rule, self.sid, sym, ctx, ph)
+        if not self.live:
+            self.row["orders"] = self.row.get("orders", 0) + 1
+            return f"TEST: would {desc} (not placed)"
+        res = action()
+        done = res if isinstance(res, str) else desc
+        if done.startswith("skipped"):
+            return done
+        self.row["orders"] = self.row.get("orders", 0) + 1
+        self._acct = None                               # the account changed
+        game.append("spell_fired", spell=self.sid, name=self.r["name"], symbol=sym, action=op, done=done,
+                    why=str(a.get("why", ""))[:200])
+        _chat(f"📜 Script spell {self.r['name']} ({self.sid}): {done}"
+              + (f" ({str(a['why'])[:200]})" if a.get("why") else ""))
+        self.log(f"script spell {self.sid}: {done}")
+        return done
 
 
 def context(r: dict, sid: str, positions: dict, quotes: dict, now) -> dict:
@@ -325,7 +598,7 @@ def check_result(res: dict, r: dict) -> dict:
         out["wake"] = str(res["wake"])[:500]
     for o in (res.get("orders") or [])[:20]:
         if not r.get("may_order"):
-            out["rejected"].append(("order", "this spell may not ask for orders"))
+            out["rejected"].append(("order", "this spell was approved without trading (may_order false)"))
             continue
         try:
             sym = str(o.get("symbol", "")).upper().strip()
@@ -361,9 +634,10 @@ def script_spells(c: dict | None = None) -> dict:
 
 
 def tick(broker, positions: dict, quotes: dict, log=print, now=None, trading: bool = True) -> list:
-    """Run every script spell that is due. trading=False (the watcher's off-hours loop): only hours=always spells,
-    and their orders are dropped. Returns the triggers that wake the Fox."""
-    from dreadfox import facts, recipes, spell_rules
+    """Run every script spell that is due. trading=False (the watcher's off-hours loop): only hours=always spells
+    run. Each one reads the account live and trades as its approved design allows (Gate). Returns the triggers
+    that wake the Fox."""
+    from dreadfox import facts, spell_rules
     spells_ = script_spells()
     if not spells_:
         return []
@@ -380,9 +654,11 @@ def tick(broker, positions: dict, quotes: dict, log=print, now=None, trading: bo
         if s.get("day") != today:
             s.update({"day": today, "orders": 0})
         s["last_run"] = now.isoformat(timespec="seconds")
+        gate = Gate(broker, r, sid, s, now=now, live=True, log=log)
         try:
             code = code_of(sid, r)
-            out = run_code(code, r, context(r, sid, positions, quotes, now), _secrets(r.get("secrets") or []))
+            out = run_code(code, r, context(r, sid, positions, quotes, now), _secrets(r.get("secrets") or []),
+                           handler=gate)
             if not out["ok"]:
                 raise RuntimeError(out["error"])
             res = check_result(out["result"], {**r, "code": code})
@@ -393,6 +669,7 @@ def tick(broker, positions: dict, quotes: dict, log=print, now=None, trading: bo
             game.append("spell_script_failed", spell=sid, error=s["error"])
             if first:                                    # say it once, not every run
                 _chat(f"📜 Script spell {r['name']} ({sid}) failed: {s['error']}")
+            _save(st)                                    # trades it made before failing are counted
             continue
         s.update({"ok": True, "error": None})
         if res["facts"]:
@@ -401,33 +678,14 @@ def tick(broker, positions: dict, quotes: dict, log=print, now=None, trading: bo
             _chat(f"📜 {r['name']} ({sid}): {n}")
         for what, why in res["rejected"]:
             log(f"script spell {sid}: rejected {what}: {why}")
-        ph = recipes.phase_of(now)
-        for o in res["orders"]:
-            if not trading or ph != "regular":
-                log(f"script spell {sid}: order {o['then']['do']} {o['symbol']} dropped (outside regular hours)")
-                continue
-            if s["orders"] >= r["max_orders_per_day"]:
-                log(f"script spell {sid}: daily order limit reached")
-                break
-            sym = o["symbol"]
-            if o["then"]["do"] != "buy" and sym not in positions:
-                log(f"script spell {sid}: {o['then']['do']} {sym}: not held")
-                continue
-            rule = {"name": r["name"], "then": o["then"]}
-            ctx = spell_rules.Ctx(now=now, quotes=quotes, positions=positions,
-                                  price_fn=getattr(broker, "price", None))
-            try:
-                done = spell_rules._act(broker, rule, sid, sym, ctx, ph)
-            except Exception as e:
-                log(f"script spell {sid}: {o['then']['do']} {sym} refused: {e}")
-                game.append("spell_refused", spell=sid, symbol=sym, action=o["then"]["do"], error=str(e)[:300])
-                continue
-            if done.startswith("skipped"):
-                continue
-            s["orders"] += 1
-            game.append("spell_fired", spell=sid, name=r["name"], symbol=sym, action=o["then"]["do"], done=done,
-                        why=o["why"])
-            _chat(f"📜 Script spell {r['name']} ({sid}): {done}" + (f" ({o['why']})" if o["why"] else ""))
+        for o in res["orders"]:                          # orders it returned instead of placing them itself
+            rep = gate(o["then"]["do"], {"symbol": o["symbol"], "why": o["why"],
+                                         **{k: v for k, v in o["then"].items() if k != "do"}})
+            if not rep["ok"]:
+                log(f"script spell {sid}: {o['then']['do']} {o['symbol']} refused: {rep['error']}")
+        for op, a, rep in gate.done:
+            if not rep["ok"]:
+                game.append("spell_refused", spell=sid, symbol=a.get("symbol"), action=op, error=rep["error"][:300])
         if res["wake"]:
             wake.append({"kind": "spell", "symbol": sid, "detail": f"script spell {r['name']} ({sid}): {res['wake']}"})
     _save(st)
@@ -444,25 +702,28 @@ def _chat(text: str):
 
 def test(p: dict, broker=None, now=None) -> str:
     """The Fox tries a script he drafted, before the user's Yes: runs it once in the sandbox with the user's
-    secrets, publishes nothing and places nothing; shows what it would publish and ask for, and its log."""
+    secrets and the live account data; publishes nothing and places nothing (trades are described, not sent)."""
     r = validate_script(p)
     now = now or datetime.now(timezone.utc)
     positions, quotes = {}, {}
     if broker is not None:
         try:
             broker.login()
-            for s_, q in (broker.positions() or {}).items():
-                positions[s_] = {"qty": float(q), "avg_cost": broker.avg_cost(s_) or 0}
-                quotes[s_] = {"price": broker.price(s_)}
+            for x in broker.live_account()["positions"]:
+                positions[x["symbol"]] = {"qty": x["qty"], "avg_cost": x["avg_cost"]}
+                quotes[x["symbol"]] = {"price": x["price"]}
         except Exception as e:
-            positions = {}
             print(f"(holdings unavailable: {e})")
     try:
         sec = _secrets(r["secrets"])
     except ValueError as e:
         return f"NOT RUN: {e}"
-    out = run_code(r["code"], r, context(r, "TEST", positions, quotes, now), sec)
+    gate = Gate(broker, r, "TEST", {"orders": 0}, now=now, live=False)
+    out = run_code(r["code"], r, context(r, "TEST", positions, quotes, now), sec, handler=gate)
     lines = [f"📜 {r['name']}: {describe(r)}"]
+    for op, a, rep in gate.done:
+        lines.append(f"trade call {op}({', '.join(f'{k}={v}' for k, v in a.items() if v not in (None, ''))}): "
+                     + (rep.get("done") if rep["ok"] else f"REFUSED: {rep['error']}"))
     if not out["ok"]:
         lines.append(f"FAILED: {out['error']}")
     else:
@@ -475,7 +736,10 @@ def test(p: dict, broker=None, now=None) -> str:
             for k, v in list(res["facts"].items())[:20]:
                 lines.append(f"  {k} = {json.dumps(v, ensure_ascii=False)[:200]}")
             for o in res["orders"]:
-                lines.append(f"would ask for: {o['then']} on {o['symbol']} ({o['why']})")
+                rep = gate(o["then"]["do"], {"symbol": o["symbol"], "why": o["why"],
+                                             **{k: v for k, v in o["then"].items() if k != "do"}})
+                lines.append(f"returned order {o['then']['do']} {o['symbol']}: "
+                             + (rep.get("done") if rep["ok"] else f"REFUSED: {rep['error']}"))
             for what, why in res["rejected"]:
                 lines.append(f"rejected: {what}: {why}")
             for n in res["notes"]:

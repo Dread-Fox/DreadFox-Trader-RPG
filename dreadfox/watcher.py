@@ -334,7 +334,7 @@ def main():
                 except Exception as e:
                     print(f"watcher: level-up check failed: {e}", flush=True)
             _overnight_items(broker)
-            try:                                   # script spells that run around the clock (no orders now)
+            try:                                   # script spells that run around the clock (they trade only in their approved hours)
                 from dreadfox import spell_scripts
                 spell_scripts.tick(broker, {}, {}, log=lambda m: print(f"watcher: {m}", flush=True), trading=False)
             except Exception as e:
