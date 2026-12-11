@@ -258,9 +258,17 @@ def _tick(broker, positions: dict, quotes: dict, log=print, now: datetime | None
         last = base[-1]["date"]
         if tf == "1d":
             if s.get("judged_day") == et.date().isoformat():
+                if s.get("want_buy") == last and not tr and a is not None:     # today's signal still stands
+                    if _try_entry(broker, log, g, lib, sym, s, st, k, rec, px, ph, cfg, fresh,
+                                  recipes.Multi(data, tf), len(base) - 1, now):
+                        open_trades += 1
                 continue
             s["judged_day"] = et.date().isoformat()
         elif s.get("last_bar") == last:
+            if s.get("want_buy") == last and not tr and a is not None:     # the signal of this bar stands
+                if _try_entry(broker, log, g, lib, sym, s, st, k, rec, px, ph, cfg, fresh,
+                              recipes.Multi(data, tf), len(base) - 1, now):
+                    open_trades += 1
             continue
         prev, s["last_bar"] = s.get("last_bar"), last
         ms = recipes.Multi(data, tf)
@@ -301,6 +309,8 @@ def _tick(broker, positions: dict, quotes: dict, log=print, now: datetime | None
                     _add_layer(broker, log, g, lib, sym, tr, px, cfg, L, ph, fresh)
                 s["sig"] = sig
             continue
+        for x in ("want_buy", "want_why", "retry_at"):     # a new bar decides afresh
+            s.pop(x, None)
         if s.get("cool"):                              # cooldown after a sell, counted in decision bars
             s["cool"] -= 1
             continue
@@ -308,50 +318,73 @@ def _tick(broker, positions: dict, quotes: dict, log=print, now: datetime | None
         s["sig"] = sig
         if not sig:
             continue
-        busy = next((k2.split("|")[0] for k2, v2 in st.items()
-                     if k2 != k and k2.split("|")[1] == sym and v2.get("trade")), None)
-        if busy:                                       # one item per ticker: another item's trade is still open there
-            log(f"gadget {g} {sym}: entry fired but {busy}'s trade on {sym} is still open")
-            continue
-        try:
-            from dreadfox import wards
-            ward = wards.blocking()
-        except Exception:
-            ward = None
-        if ward:
-            log(f"gadget {g} {sym}: entry fired but a ward blocks buys ({ward})")
-            continue
-        want, mwhy = _want(g, sym, ex.get("max_layers", 1), cfg, fresh)   # pair share or base size, x conviction
-        dollars, cut = _budget(sym, want, px, fresh)        # whole shares within the War Council's room
-        qty = _size(broker, dollars, px, ph)
-        if qty >= 1:
-            qty, mcut = _afford(broker, sym, qty, px)
-            cut = mcut or cut
-        if qty < 1:
-            if cut:
-                log(f"gadget {g} {sym}: entry fired but {cut}: no whole share fits (${px:,.2f} each)")
-            continue
-        if cut:
-            log(f"gadget {g} {sym}: buy cut to {qty} share(s) ({cut})")
-        try:
-            qty, fill, oid = _order(broker, "buy", sym, qty, f"gadget {g} {gadgets.title(g, lib)}: entry", ph, px)
-            if qty < 1:
-                log(f"gadget {g} {sym}: entry fired but the {ph} limit order did not fill")
-                continue
-            from dreadfox import raid
-            tid = raid.record_open(sym, qty, fill, "none", oid,
-                                   rationale=f"gadget:{g} {gadgets.title(g, lib)}")
-            _spent(sym, qty * fill, fresh)
-            s["trade"] = {"trade_id": tid, "qty": qty, "entry": fill, "peak": fill, "bars": 0, "opened": now.isoformat(),
-                          "layers": [{"trade_id": tid, "qty": qty, "entry": fill, "bar": 0}], "orig_qty": qty,
-                          "atr": float(ms.b.atr(ex.get("atr_period", 14))[i] or 0.0)}   # for atr_stop
+        s["want_buy"] = last                           # the buy this signal calls for, until it goes through
+        s.pop("want_why", None)
+        if _try_entry(broker, log, g, lib, sym, s, st, k, rec, px, ph, cfg, fresh, ms, i, now):
             open_trades += 1
-            _tell(f"{gadgets.title(g, lib)} bought {qty} {sym} at {fill:.2f} (its {tf} entry fired"
-                  + ("" if ph == "regular" else f", {ph} session") + (f"; size {mwhy}" if mwhy else "") + ")")
-            log(f"gadget {g} {sym}: bought {qty} at {fill:.2f}")
-        except Exception as e:
-            log(f"gadget {g} {sym}: buy refused: {e}")
     _save(st)
+
+
+def _try_entry(broker, log, g: str, lib: dict, sym: str, s: dict, st: dict, k: str, rec: dict, px: float, ph: str,
+               cfg: dict, fresh: dict, ms, i: int, now: datetime) -> bool:
+    """Buy on an entry signal: checks (another item on the ticker, wards), size (pair/base x conviction, War
+    Council room, this ticker's margin requirement), the order, the journal. True when shares were bought.
+    A buy that does not go through stays wanted (s["want_buy"]) and is tried again every watcher pass (each
+    minute) until shares are bought or the next bar decides again; a reason is logged once, not every minute."""
+    ex, tf = rec["exit"], rec.get("tf", "1d")
+    if s.get("retry_at", 0) > now.timestamp():
+        return False
+
+    def wait(why: str) -> bool:
+        if s.get("want_why") != why:
+            log(f"gadget {g} {sym}: {why}" + ("; trying again each minute while the signal stands"
+                                             if s.get("want_buy") else ""))
+            s["want_why"] = why
+        return False
+    busy = next((k2.split("|")[0] for k2, v2 in st.items()
+                 if k2 != k and k2.split("|")[1] == sym and v2.get("trade")), None)
+    if busy:                                           # one item per ticker: another item's trade is still open there
+        return wait(f"entry fired but {busy}'s trade on {sym} is still open")
+    try:
+        from dreadfox import wards
+        ward = wards.blocking()
+    except Exception:
+        ward = None
+    if ward:
+        return wait(f"entry fired but a ward blocks buys ({ward})")
+    want, mwhy = _want(g, sym, ex.get("max_layers", 1), cfg, fresh)   # pair share or base size, x conviction
+    dollars, cut = _budget(sym, want, px, fresh)        # whole shares within the War Council's room
+    qty = _size(broker, dollars, px, ph)
+    if qty >= 1:
+        qty, mcut = _afford(broker, sym, qty, px)
+        cut = mcut or cut
+    if qty < 1:
+        return wait(f"entry fired but {cut}: no whole share fits (${px:,.2f} each)" if cut
+                    else "entry fired but the size rounds to no whole share")
+    if cut:
+        log(f"gadget {g} {sym}: buy cut to {qty} share(s) ({cut})")
+    try:
+        qty, fill, oid = _order(broker, "buy", sym, qty, f"gadget {g} {gadgets.title(g, lib)}: entry", ph, px)
+    except Exception as e:
+        s["retry_at"] = now.timestamp() + 300          # refused anyway: not every minute at Robinhood
+        s.pop("want_why", None)
+        log(f"gadget {g} {sym}: buy refused: {e}" + ("; trying again in 5 min while the signal stands"
+                                                    if s.get("want_buy") else ""))
+        return False
+    if qty < 1:
+        return wait(f"entry fired but the {ph} order did not fill")
+    from dreadfox import raid
+    tid = raid.record_open(sym, qty, fill, "none", oid, rationale=f"gadget:{g} {gadgets.title(g, lib)}")
+    _spent(sym, qty * fill, fresh)
+    s["trade"] = {"trade_id": tid, "qty": qty, "entry": fill, "peak": fill, "bars": 0, "opened": now.isoformat(),
+                  "layers": [{"trade_id": tid, "qty": qty, "entry": fill, "bar": 0}], "orig_qty": qty,
+                  "atr": float(ms.b.atr(ex.get("atr_period", 14))[i] or 0.0)}   # for atr_stop
+    for x in ("want_buy", "want_why", "retry_at"):
+        s.pop(x, None)
+    _tell(f"{gadgets.title(g, lib)} bought {qty} {sym} at {fill:.2f} (its {tf} entry fired"
+          + ("" if ph == "regular" else f", {ph} session") + (f"; size {mwhy}" if mwhy else "") + ")")
+    log(f"gadget {g} {sym}: bought {qty} at {fill:.2f}")
+    return True
 
 
 def _hours(rec: dict, sym: str, broker, cfg: dict) -> set:

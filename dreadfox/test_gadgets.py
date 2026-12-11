@@ -423,6 +423,24 @@ def test_a_refused_buy_retries_at_robinhoods_limit_and_never_records_a_phantom(s
     assert b2.orders == [("buy", "ABC", 5)] and recorded == []                 # rejected after sending: no trade
 
 
+def test_a_buy_that_did_not_go_through_is_tried_each_minute_while_the_bar_signal_stands(sandbox, tmp_path,
+                                                                                          monkeypatch):
+    recorded = []
+    now = _one_item(sandbox, tmp_path, monkeypatch, recorded)
+    b = FakeBroker()
+    room = {"n": 0}
+    b.margin_buy_qty = lambda sym, px, reserve_pct=0.0: (room["n"], f"margin carries {room['n']} share(s)")
+    logs = []
+    gadget_exec.tick(b, {}, {"ABC": {"price": 100.0}}, log=logs.append, now=now)           # bar close: no room
+    gadget_exec.tick(b, {}, {"ABC": {"price": 100.0}}, log=logs.append, now=now + timedelta(minutes=1))
+    assert b.orders == [] and sum("no whole share fits" in m for m in logs) == 1           # said once, not each minute
+    room["n"] = 2                                                                          # margin freed up
+    gadget_exec.tick(b, {}, {"ABC": {"price": 100.0}}, log=logs.append, now=now + timedelta(minutes=2))
+    assert b.orders == [("buy", "ABC", 2)] and recorded == [2]
+    gadget_exec.tick(b, {"ABC": {"qty": 2}}, {"ABC": {"price": 100.0}}, log=logs.append, now=now + timedelta(minutes=3))
+    assert len(b.orders) == 1                                                              # bought: waits for its sell
+
+
 # ---------------- the uptrend-swing style and the lab ----------------
 
 def _is_trend(c):
