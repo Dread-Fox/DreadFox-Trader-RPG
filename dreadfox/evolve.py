@@ -45,6 +45,10 @@ FAMILIES = {
     "heikin_ashi": "Heikin-Ashi candles: bullish / bearish runs, flips, strong candles without a wick",
     "rel_volume": "relative volume: this bar's volume against its average (spikes, droughts, rising)",
     "ribbon": "moving-average ribbon (short / medium / long, SMA / EMA / WMA, stacked or not) and average slopes",
+    "pivots": "pivot points (classic / Fibonacci / Camarilla from the previous day, week or month): bounces off "
+              "support, breakouts through resistance, rejections, breakdowns, position among the lines",
+    "fibonacci": "Fibonacci retracements of the recent swing: pullbacks holding the 38.2 / 50 / 61.8% lines after a "
+                 "rise, rallies failing at them after a fall, position on the scale",
     "compound": "compound setups, several indicators in one tunable rule: RSI pullback in an uptrend, squeeze "
                 "breakout, Bollinger reversion, MACD turn below zero, Stochastic oversold cross, Donchian+ADX "
                 "breakout, volume breakout, ATR dip in a trend, higher-low bounce, oscillator confluence, chandelier exit",
@@ -138,6 +142,26 @@ def _forge_templates(fam: str, rnd: random.Random):
     if fam == "ma" and rnd.random() < 0.2:
         x = R("ma_slope", ma_type=ri(0, 2), period=ri(5, 200), lag=ri(1, 10))
         return ch([C(x, ">", round(u(0, 1), 3)), C(x, "crosses_above", 0)])
+    if fam == "pivots":
+        pv = dict(period=ch([0, 1, 1, 1, 2]), style=ch([0, 0, 0, 1, 2]), session=ch([1, 1, 0]))
+        if rnd.random() < 0.6:
+            return _rblock(ch(_forge_blocks("pivot_")), rnd, **pv, level=ch([0, 1, 1, 2]),
+                           touch_pct=round(u(0, 0.6), 2))
+        L = lambda n: R(n, **pv)
+        return ch([C(R("close"), "crosses_above", L(ch(["pivot_p", "pivot_r1"]))),
+                   C(R("close"), ">", L("pivot_p")), C(R("close"), "<", L(ch(["pivot_s1", "pivot_s2"]))),
+                   C(L("pivot_pos"), "<", -round(u(0.3, 1.5), 2)), C(L("pivot_pos"), ">", round(u(0.3, 1.5), 2)),
+                   C(L("pivot_pos"), "crosses_above", round(u(-1, 0), 2))])
+    if fam == "fibonacci":
+        sw = dict(lookback=ri(20, 300), session=ch([0, 0, 1]))
+        if rnd.random() < 0.6:
+            return _rblock(ch(_forge_blocks("fib_")), rnd, **sw, level=ch([2, 3, 4, 4, 5]),
+                           touch_pct=round(u(0, 0.8), 2), min_move_pct=round(u(2, 20), 1))
+        d = ch([0, 1])
+        return ch([C(R("fib_pos", **sw, direction=d), "<", round(u(0.2, 0.7), 2)),
+                   C(R("fib_pos", **sw, direction=d), ">", round(u(0.3, 0.8), 2)),
+                   C(R("close"), "crosses_above", R("fib_level", **sw, direction=d, level=ch([2, 3, 4]))),
+                   C(R("fib_move", **sw), ">", 0)])
     if fam == "volume" and rnd.random() < 0.4:
         return C(R("rel_volume", period=ri(5, 50)), ">", round(u(1.2, 3.5), 2))
     return None

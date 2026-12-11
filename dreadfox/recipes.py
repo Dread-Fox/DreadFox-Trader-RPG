@@ -148,6 +148,8 @@ _RB = {"short": (3, 100, 30, int), "medium": (5, 200, 78, int), "long": (10, 250
        "stacked": (0, 1, 1, int)}
 _BB = {"period": (5, 60, 20, int), "mult": (1, 3.5, 2, float)}
 _DC = {"period": (5, 120, 20, int), "bars": (1, 30, 5, int)}
+_PV = {"period": (0, 2, 1, int), "style": (0, 2, 0, int), "session": (0, 1, 1, int)}    # as ta.PIV
+_FB = {"lookback": (5, 500, 100, int), "session": (0, 1, 0, int), "min_move_pct": (0, 50, 5, float)}
 FORGE = {
     # TTM Squeeze
     "ttm_squeeze_on": ("TTM Squeeze on: Bollinger Bands inside the Keltner Channel (volatility coiled)", dict(_TT)),
@@ -248,6 +250,20 @@ FORGE = {
     "donchian_up_below_mid": ("the channel rises and close dipped into its lower half (a pullback in an uptrend)", dict(_DC)),
     "donchian_down_above_mid": ("the channel falls and close bounced into its upper half (a rally in a downtrend)", dict(_DC)),
     "donchian_down_below_mid": ("the channel falls and close is in its lower half (weakness)", dict(_DC)),
+    # Pivot points (level 0 = the pivot P, 1..3 = S1..S3 for supports, R1..R3 for resistances)
+    "pivot_bounce": ("the low came within touch_pct % of support `level` (0 = P, 1-3 = S1-S3) and close held above it",
+                     {**_PV, "level": (0, 3, 1, int), "touch_pct": (0, 2, 0.2, float)}),
+    "pivot_breakout": ("close crosses above resistance `level` (0 = P, 1-3 = R1-R3)", {**_PV, "level": (0, 3, 1, int)}),
+    "pivot_rejection": ("the high came within touch_pct % of resistance `level` (0 = P, 1-3 = R1-R3) and close stayed "
+                        "below it", {**_PV, "level": (0, 3, 1, int), "touch_pct": (0, 2, 0.2, float)}),
+    "pivot_breakdown": ("close crosses below support `level` (0 = P, 1-3 = S1-S3)", {**_PV, "level": (0, 3, 1, int)}),
+    # Fibonacci retracement of the swing over the previous `lookback` bars (level 1..5 = 23.6 / 38.2 / 50 / 61.8 / 78.6%)
+    "fib_pullback": ("after a rise of at least min_move_pct % (the swing high came after its low), the low pulled back "
+                     "to within touch_pct % of the `level` retracement and close held above it",
+                     {**_FB, "level": (1, 5, 4, int), "touch_pct": (0, 2, 0.3, float)}),
+    "fib_rejection": ("after a fall of at least min_move_pct % (the swing low came after its high), the high rallied "
+                      "to within touch_pct % of the `level` retracement and close stayed below it",
+                      {**_FB, "level": (1, 5, 4, int), "touch_pct": (0, 2, 0.3, float)}),
 }
 BLOCKS.update(FORGE)
 ICHIMOKU = tuple(k for k in BLOCKS if k.startswith("ichimoku_"))
@@ -284,6 +300,12 @@ def catalog() -> str:
     lines = ["Indicators (for compare / trend; params with ranges):"]
     for k, (ps, kind, _) in ta.IND.items():
         lines.append(f"- {k} [{kind}]" + (" " + ", ".join(f"{n} {lo}..{hi}" for n, (lo, hi, _, _) in ps.items()) if ps else ""))
+    lines.append("Pivot settings (pivot_* indicators and blocks): period 0 = day, 1 = week, 2 = month (the previous "
+                 "FINISHED one); style 0 = classic, 1 = Fibonacci, 2 = Camarilla; session 0 = regular-hours bars only, "
+                 "1 = every bar the strategy reads. Fibonacci settings (fib_*): the swing is the highest high and "
+                 "lowest low of the previous `lookback` bars; level 0..6 = 0 / 23.6 / 38.2 / 50 / 61.8 / 78.6 / 100 %; "
+                 "direction 0 = measured up from the swing low, 1 = a retracement of the latest move (after a rise, "
+                 "down from the high); session 0 = the swing from regular-hours bars only, 1 = every bar.")
     lines.append("compare: {block: compare, tf?, left: {ind,...}, op: < > crosses_above crosses_below, "
                  "right: number | {ind,..., scale?}}; trend: {block: trend, tf?, ind: {...}, dir: rising|falling, bars}")
     lines.append("Named conditions:")
@@ -1153,6 +1175,37 @@ class Series:
             if b.startswith("donchian_up") and not rising or b.startswith("donchian_down") and not m1 < m0:
                 return False
             return cl[i] > m1 if b.endswith("above_mid") else cl[i] < m1
+        if b.startswith("pivot_"):
+            pv = {k: c[k] for k in ("period", "style", "session")}
+            side = "s" if b in ("pivot_bounce", "pivot_breakdown") else "r"
+            name = "pivot_p" if c["level"] == 0 else f"pivot_{side}{c['level']}"
+            x1, x0 = V(i, name, **pv), V(i - 1, name, **pv)
+            if x1 is None:
+                return False
+            t = c.get("touch_pct", 0) / 100
+            if b == "pivot_bounce":
+                return l[i] <= x1 * (1 + t) and cl[i] > x1
+            if b == "pivot_rejection":
+                return h[i] >= x1 * (1 - t) and cl[i] < x1
+            if x0 is None:
+                return False
+            if b == "pivot_breakout":
+                return cl[i] > x1 and cl[i - 1] <= x0
+            return cl[i] < x1 and cl[i - 1] >= x0                          # pivot_breakdown
+        if b.startswith("fib_"):
+            sw = ta._fib_swing(self, c["lookback"], c["session"])[i]
+            if sw is None:
+                return False
+            hi, lo = sw[0], sw[2]
+            rise = sw[1] > sw[3]
+            if lo <= 0 or (hi / lo - 1) * 100 < c["min_move_pct"] or rise != (b == "fib_pullback"):
+                return False
+            f, t = ta.FIB[c["level"]], c["touch_pct"] / 100
+            if b == "fib_pullback":
+                x = hi - f * (hi - lo)                                       # measured down from the high
+                return l[i] <= x * (1 + t) and cl[i] > x
+            x = lo + f * (hi - lo)                                           # measured up from the low
+            return h[i] >= x * (1 - t) and cl[i] < x
         raise ValueError(f"unknown block {b}")
 
     def _ichimoku(self, b: str, c: dict, i: int) -> bool:
@@ -1422,6 +1475,11 @@ IND_NAMES = {
     "cmf": "Chaikin Money Flow", "atr": "ATR", "atr_pct": "ATR % of price", "obv": "on-balance volume",
     "obv_ema": "average on-balance volume", "macd": "MACD line", "macd_signal": "MACD signal line",
     "macd_hist": "MACD histogram", "supertrend": "Supertrend direction (+1 up / -1 down)",
+    "pivot_p": "pivot point (P)", "pivot_r1": "pivot resistance R1", "pivot_r2": "pivot resistance R2",
+    "pivot_r3": "pivot resistance R3", "pivot_s1": "pivot support S1", "pivot_s2": "pivot support S2",
+    "pivot_s3": "pivot support S3", "pivot_pos": "position among the pivot lines (0 P, +1 R1, -1 S1)",
+    "fib_level": "Fibonacci retracement level", "fib_pos": "position on the Fibonacci scale (0.618 = the 61.8% line)",
+    "fib_move": "the Fibonacci swing's direction (+1 rise / -1 fall)",
 }
 OP_WORDS = {"<": "is below", ">": "is above", "crosses_above": "crosses above", "crosses_below": "crosses below"}
 

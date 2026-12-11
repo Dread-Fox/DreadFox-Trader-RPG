@@ -2,7 +2,8 @@
 
 The industry-standard set: moving averages (SMA, EMA, WMA), MACD, RSI, Stochastic, StochRSI,
 Williams %R, CCI, MFI, ROC, ADX/+DI/-DI, Aroon, Parabolic SAR, Bollinger Bands (%B, bandwidth),
-Keltner Channels, Donchian Channels, Ichimoku, OBV, Chaikin Money Flow, ATR, Supertrend, VWAP, volume.
+Keltner Channels, Donchian Channels, Ichimoku, OBV, Chaikin Money Flow, ATR, Supertrend, VWAP, volume,
+pivot points (classic / Fibonacci / Camarilla; daily, weekly, monthly) and Fibonacci retracement levels.
 Formulas follow the usual definitions (Wilder smoothing for RSI/ATR/ADX).
 
 Every indicator is in IND: name -> (params {name: (min, max, default, type)}, kind, fn(S, **params)).
@@ -593,7 +594,162 @@ def i_vwap(S):
     return out
 
 
+# ---- pivot points: support / resistance from the previous finished day, week or month ----
+# period 0 = day, 1 = week, 2 = month; style 0 = classic, 1 = Fibonacci, 2 = Camarilla; session 0 = regular-hours bars
+# only, 1 = every bar the strategy reads (pre-market / after-hours / overnight too on around-the-clock strategies; on
+# regular-hours strategies both are the same). Webull's pivot lines are classic, weekly, session 1.
+PIVOT_LEVELS = ("p", "r1", "r2", "r3", "s1", "s2", "s3")
+
+
+def _period_key(d: str, period: int) -> str:
+    """The day / week / month a bar trades in. Intraday bars belong to their trading day (4:00 ET to 4:00 ET, as
+    VWAP), and Sunday-night overnight bars to the Monday they lead into."""
+    from datetime import date, timedelta
+    day = date.fromisoformat(d[:10] if len(d) <= 10 else _vwap_day(d))
+    if day.weekday() >= 5:
+        day += timedelta(days=7 - day.weekday())
+    if period == 0:
+        return day.isoformat()
+    if period == 1:
+        y, w, _ = day.isocalendar()
+        return f"{y}-W{w:02d}"
+    return day.isoformat()[:7]
+
+
+def _memo(S, key, fn):
+    m = getattr(S, "_memo", None)
+    return m(key, fn) if m else fn()
+
+
+def _pivot_hlc(S, period, session):
+    """Per bar, (high, low, close) of the previous FINISHED period (None until one is complete: the first period in
+    the data is usually partial, so it never counts). A period with no counted bars keeps the one before it."""
+    def f():
+        keys = [_period_key(d, period) for d in S.d]
+        out, prev, cur, key, started = [], None, None, keys[0] if keys else None, False
+        for i, k in enumerate(keys):
+            if k != key:
+                if started and cur:
+                    prev = cur
+                started, key, cur = True, k, None
+            out.append(prev)
+            if session == 0 and not S.rth[i]:
+                continue
+            h, l, c = S.h[i], S.l[i], S.c[i]
+            cur = (h, l, c) if cur is None else (max(cur[0], h), min(cur[1], l), c)
+        return out
+    return _memo(S, ("pivot_hlc", period, session), f)
+
+
+def _pivot_set(hlc, style):
+    h, l, c = hlc
+    p, r = (h + l + c) / 3, h - l
+    if style == 1:                                   # Fibonacci pivots
+        return {"p": p, "r1": p + 0.382 * r, "r2": p + 0.618 * r, "r3": p + r,
+                "s1": p - 0.382 * r, "s2": p - 0.618 * r, "s3": p - r}
+    if style == 2:                                   # Camarilla
+        return {"p": p, "r1": c + r * 1.1 / 12, "r2": c + r * 1.1 / 6, "r3": c + r * 1.1 / 4,
+                "s1": c - r * 1.1 / 12, "s2": c - r * 1.1 / 6, "s3": c - r * 1.1 / 4}
+    return {"p": p, "r1": 2 * p - l, "r2": p + r, "r3": h + 2 * (p - l),     # classic (floor) pivots
+            "s1": 2 * p - h, "s2": p - r, "s3": l - 2 * (h - p)}
+
+
+def _pivots(S, period, session, style):
+    return _memo(S, ("pivots", period, session, style),
+                 lambda: [None if x is None else _pivot_set(x, style) for x in _pivot_hlc(S, period, session)])
+
+
+def _pivot_fn(level):
+    def f(S, period=1, style=0, session=1):
+        return [None if x is None else x[level] for x in _pivots(S, period, session, style)]
+    f.__name__ = f"i_pivot_{level}"
+    return f
+
+
+def i_pivot_pos(S, period=1, style=0, session=1):
+    """Where close sits among the pivot lines: 0 = the pivot, +1 = R1, -1 = S1 (beyond: above 1 / below -1)."""
+    out = []
+    for x, c in zip(_pivots(S, period, session, style), S.c):
+        if x is None:
+            out.append(None)
+            continue
+        p = x["p"]
+        span = (x["r1"] - p) if c >= p else (p - x["s1"])
+        out.append((c - p) / span if span > 0 else 0.0)
+    return out
+
+
+# ---- Fibonacci retracement over the swing of the previous `lookback` bars ----
+# level 0..6 = 0%, 23.6%, 38.2%, 50%, 61.8%, 78.6%, 100% (fixed ratios, so breeding can't tune them to noise);
+# direction 0 = measured up from the swing low (0% = low, 100% = high: how Webull labels a drawn retracement);
+# direction 1 = a true retracement of the latest move: after a rise (the high came last) measured DOWN from the high,
+# after a fall measured UP from the low; session 0 = the swing's high / low from regular-hours bars only (a bad
+# after-hours print can't move the anchors), 1 = from every bar the strategy reads.
+FIB = (0.0, 0.236, 0.382, 0.5, 0.618, 0.786, 1.0)
+
+
+def _fib_swing(S, lookback, session):
+    """Per bar: (high, its index, low, its index) over the previous `lookback` bars (this bar excluded, like the
+    Donchian channel, so a decision never sees its own bar's extremes), or None. Monotonic queues: O(n)."""
+    def f():
+        from collections import deque
+        n, out, qh, ql = len(S.c), [], deque(), deque()
+        for i in range(n):
+            j = i - 1
+            if j >= 0 and (session == 1 or S.rth[j]):
+                while qh and S.h[qh[-1]] <= S.h[j]:
+                    qh.pop()
+                qh.append(j)
+                while ql and S.l[ql[-1]] >= S.l[j]:
+                    ql.pop()
+                ql.append(j)
+            while qh and qh[0] < i - lookback:
+                qh.popleft()
+            while ql and ql[0] < i - lookback:
+                ql.popleft()
+            out.append((S.h[qh[0]], qh[0], S.l[ql[0]], ql[0]) if i >= lookback and qh and ql else None)
+        return out
+    return _memo(S, ("fib_swing", lookback, session), f)
+
+
+def _fib_from_high(sw, direction):
+    """True when levels are measured down from the high (direction 1 after a rise)."""
+    return direction == 1 and sw[1] > sw[3]
+
+
+def i_fib_level(S, lookback=100, level=4, direction=0, session=0):
+    f = FIB[max(0, min(6, int(level)))]
+    out = []
+    for sw in _fib_swing(S, lookback, session):
+        if sw is None:
+            out.append(None)
+            continue
+        hi, lo = sw[0], sw[2]
+        out.append(hi - f * (hi - lo) if _fib_from_high(sw, direction) else lo + f * (hi - lo))
+    return out
+
+
+def i_fib_pos(S, lookback=100, direction=0, session=0):
+    """Where close sits on the Fibonacci scale, as a fraction on the same scale as fib_level (0.618 = at the 61.8%
+    line; below 0 or above 1 = outside the swing)."""
+    out = []
+    for sw, c in zip(_fib_swing(S, lookback, session), S.c):
+        if sw is None or sw[0] == sw[2]:
+            out.append(None)
+            continue
+        hi, lo = sw[0], sw[2]
+        out.append((hi - c) / (hi - lo) if _fib_from_high(sw, direction) else (c - lo) / (hi - lo))
+    return out
+
+
+def i_fib_move(S, lookback=100, session=0):
+    """The swing's direction: +1 when its high came after its low (a rise), -1 after a fall."""
+    return [None if sw is None else (1 if sw[1] > sw[3] else -1) for sw in _fib_swing(S, lookback, session)]
+
+
 P, LEN = "price", (2, 250, 20, int)
+PIV = {"period": (0, 2, 1, int), "style": (0, 2, 0, int), "session": (0, 1, 1, int)}
+FIBP = {"lookback": (5, 500, 100, int), "direction": (0, 1, 0, int), "session": (0, 1, 0, int)}
 ICHI = {"tenkan": (5, 30, 9, int), "kijun": (10, 60, 26, int), "senkou": (20, 120, 52, int),
         "displacement": (10, 60, 26, int)}
 OSC = (3, 50, 14, int)                   # oscillator lengths
@@ -663,4 +819,9 @@ IND = {
     "macd_signal": (MACD, "osc", i_macd_signal),
     "macd_hist": (MACD, "osc", i_macd_hist),
     "supertrend": ({"period": (3, 50, 10, int), "mult": (0.5, 6, 3, float)}, "dir", i_supertrend),
+    **{f"pivot_{lv}": (PIV, P, _pivot_fn(lv)) for lv in PIVOT_LEVELS},
+    "pivot_pos": (PIV, "osc", i_pivot_pos),
+    "fib_level": ({**FIBP, "level": (0, 6, 4, int)}, P, i_fib_level),
+    "fib_pos": (FIBP, "osc", i_fib_pos),
+    "fib_move": ({"lookback": FIBP["lookback"], "session": FIBP["session"]}, "dir", i_fib_move),
 }
